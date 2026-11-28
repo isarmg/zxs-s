@@ -292,13 +292,14 @@ export async function submitDirectory(app, directory) {
 
 export async function initBundle(app) {
   const { folder } = app.state;
-  const expected = target;
+  const origin = { target, dialog: getDialogVersion() };
   const { path } = await api("init_bundle", { path: folder });
-  if (target !== expected || app.state.view !== "workspace") return;
+  if (target !== origin.target || app.state.view !== "workspace") return;
   const current = app.state.folder;
   await (current === folder || current.startsWith(folder + "/")
-    ? app.select("workspace", path + current.slice(folder.length)) : app.load());
-  if (target === expected) show("已创建 .zxsignore。");
+    ? app.select("workspace", path + current.slice(folder.length), origin.dialog)
+    : app.load(false, origin.dialog));
+  if (target === origin.target) show("已创建 .zxsignore。");
 }
 
 export function submitLocal(app, path, expectedContainer = null) {

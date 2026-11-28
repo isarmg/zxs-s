@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use serde::Serialize;
@@ -269,14 +269,14 @@ impl Workspace {
                 return Ok(SyncResult::Current);
             }
             case_rename = moved.filter(|target| track.path.eq_ignore_case(target));
+            if let Some(parent) = case_rename.as_ref().and_then(LocalPath::parent) {
+                self.layout.checkout_path(&parent, true)?;
+            }
         }
         let request = CheckoutRequest {
             id: container.container_id.clone(),
             version: Some(container.latest_version),
-            destination: track
-                .as_ref()
-                .filter(|track| !track.mirrored || case_rename.is_some())
-                .map(|track| PathBuf::from(track.path.as_str())),
+            destination: None,
             choice: Checkout::Sync,
         };
         let version = DownloadVersion {

@@ -1096,6 +1096,48 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual([p.name for p in (t.b / "disk1").iterdir()], ["Notes.txt"])
         self.assertEqual((t.b / "disk1/Notes.txt").read_bytes(), b"new bytes")
 
+    def test_sync_rejects_a_conflicting_parent_before_updating_versions(self):
+        t = self.zxs
+        source, target = "/disk1/docs", "/disk1/Docs"
+        rules = "*.local\n"
+        original = bundle_bytes(rules, {"member.txt": "first version"})
+        cid = self.create(source, "project.zip", original)["container"]["container_id"]
+        note_id = self.create(source, "note.txt", b"first note")["container"]["container_id"]
+        payloads = []
+
+        def trace(request, _response, _body):
+            if request.command == "GET" and request.path.endswith("/payload"):
+                payloads.append(request.path)
+            return True
+
+        with proxy_requests(t.port, trace) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            local = t.b / self.checkout(cid)["local"]
+            renamed = t.b / target.lstrip("/")
+            if renamed.exists():
+                self.skipTest("requires a case-sensitive workspace filesystem")
+            note = t.b / self.checkout(note_id)["local"]
+            (local / "private.local").write_bytes(b"workspace only")
+            payloads.clear()
+            self.append(cid, 1, bundle_bytes(rules, {"member.txt": "second version"}))
+            self.append(note_id, 1, b"second note")
+            t.http("PATCH", "/folders", 200, {"from": source, "to": target})
+
+            report = t.cli(t.b, "sync", expected=1)
+            self.assertEqual(report["updated"], 0)
+            paths = ["disk1/docs/note.txt", "disk1/docs/project.zip"]
+            self.assertCountEqual([issue["path"] for issue in report["issues"]], paths)
+            for issue in report["issues"]:
+                self.assertIn("大小写不一致", issue["reason"])
+            self.assertEqual(note.read_bytes(), b"first note")
+            self.assertEqual((local / "member.txt").read_bytes(), b"first version")
+            self.assertEqual((local / "private.local").read_bytes(), b"workspace only")
+            self.assertFalse(renamed.exists())
+            rows = t.cli(t.b, "status")["entries"]
+            self.assertCountEqual([(row["path"], row["version"], row["state"]) for row in rows],
+                                  [(path, 1, "clean") for path in paths])
+            self.assertEqual(payloads, [])
+
     def test_workspace_operations_follow_unicode_case_only_rename(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

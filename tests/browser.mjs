@@ -2177,6 +2177,67 @@ test("a late bundle initialization cannot notify a different workspace", { timeo
   }
 });
 
+test("a late bundle refresh error leaves a newer workspace form alone", { timeout: 30_000 }, async t => {
+  let holdUpload = false;
+  const uploading = Promise.withResolvers();
+  const finishUpload = Promise.withResolvers();
+  const fixture = await startFixture(t, { async observeServer(request) {
+    if (holdUpload && request.method === "POST" && request.url === "/containers") {
+      uploading.resolve();
+      await finishUpload.promise;
+    }
+  } });
+  const { browser, entrance, mirror, root } = fixture;
+  const name = "等待新建目录包";
+  const directory = `disk0/${name}`;
+  const upload = "disk0/上传中.txt";
+  const draft = join(root, "我的工作区草稿");
+  await mkdir(join(mirror, directory));
+  await writeFile(join(mirror, directory, "成员.txt"), "packed member");
+  await writeFile(join(mirror, upload), "independent upload");
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await button("disk0").click();
+  await button(name).click();
+  await button("成员.txt").waitFor();
+
+  const { response, release } = await holdApiResponse(page, request => request.action === "init_bundle");
+  let commit;
+  try {
+    await button("创建 .zxsignore").click();
+    assert.equal(await response, 200);
+    assert.ok((await stat(join(mirror, directory + ".zip", ".zxsignore"))).isFile());
+    await button("选择工作区").click();
+    const field = dialog.getByRole("textbox", { name: "工作区目录" });
+    await field.fill(draft);
+    holdUpload = true;
+    commit = fixture.cliAsync(mirror, "commit", upload);
+    await uploading.promise;
+
+    const browse = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().directory === directory + ".zip");
+    release();
+    assert.equal((await browse).status(), 409);
+    await page.waitForFunction(() => !document.getElementById("init-bundle").hasAttribute("aria-busy"));
+    assert.equal(await dialog.getByRole("heading").textContent(), "选择工作区");
+    assert.equal(await field.inputValue(), draft);
+    assert.equal(await page.locator("#notice p").textContent(), "已创建 .zxsignore。");
+    assert.ok(await dialog.getByRole("alert").isHidden());
+
+    finishUpload.resolve();
+    assert.equal((await commit).data.container.name, "上传中.txt");
+  } finally {
+    release();
+    finishUpload.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+    await commit?.catch(() => {});
+  }
+});
+
 async function checkConflictDialog(t, failUpload) {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, root } = fixture;
