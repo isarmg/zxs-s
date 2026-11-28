@@ -212,7 +212,16 @@ impl Workspace {
             .as_ref()
             .and_then(|path| path.strip_prefix(&self.layout.root).ok())
             .map(Path::to_path_buf);
-        self.db.start_checkout(&InterruptedCheckout {
+        let reserved = job.install.kind == EntryKind::Directory && !job.install.owns_target();
+        let path = &job.install.path;
+        if reserved {
+            fs::create_dir_all(parent(path)?)?;
+            fs::create_dir(path).map_err(|error| match error.kind() {
+                std::io::ErrorKind::AlreadyExists => occupied_path(path),
+                _ => error.into(),
+            })?;
+        }
+        let saved = self.db.start_checkout(&InterruptedCheckout {
             path: job.install.local.clone(),
             container_id: job.id.clone(),
             version: job.version.number,
@@ -222,7 +231,11 @@ impl Workspace {
             payload_hash: Some(job.version.blake3.clone()),
             restored_against: job.restored_against.clone(),
             backup: relative,
-        })?;
+        });
+        if reserved && saved.is_err() {
+            let _ = fs::remove_dir(path);
+        }
+        saved?;
         Ok(backup)
     }
 
@@ -306,3 +319,6 @@ impl Retirement {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

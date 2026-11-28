@@ -6,7 +6,7 @@ use crate::store::{
     fs_ops::{atomic_json, container_meta},
 };
 
-use super::{Layout, Store, rename};
+use super::{Layout, Store, rename, sync_rename};
 
 enum Staging {
     Upload,
@@ -77,7 +77,13 @@ impl Store {
         let staged = self.paths.prepared_metadata(&container.folder.disk()?, tx);
         if staged.try_exists()? {
             rename(&staged, &metadata)?;
+        } else {
+            sync_rename(&staged, &metadata)?;
         }
+        Self::check_metadata(destination, container)
+    }
+
+    pub(super) fn check_metadata(destination: &Path, container: &Container) -> Result<()> {
         let installed = container_meta(destination)?;
         if installed != container.metadata(installed.first_retained_version) {
             return Err(Error::Recovery);

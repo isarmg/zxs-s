@@ -125,7 +125,13 @@ pub fn child(parent: &str, name: &str) -> String {
     }
 }
 
-pub fn slash_path(path: &str) -> Cow<'_, str> {
+pub fn relative_path(path: &str) -> Cow<'_, str> {
+    let prefix = if cfg!(windows) && path.starts_with(".\\") {
+        ".\\"
+    } else {
+        "./"
+    };
+    let path = path.strip_prefix(prefix).unwrap_or(path);
     if cfg!(windows) && path.contains('\\') {
         Cow::Owned(path.replace('\\', "/"))
     } else {

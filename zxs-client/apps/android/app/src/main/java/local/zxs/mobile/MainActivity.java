@@ -198,7 +198,9 @@ public final class MainActivity extends Activity {
     }
 
     void reloadList() {
-        showList();
+        if (files == null) {
+            showList();
+        }
         if (bundle == null) browse(folder, null);
         else browseBundle(bundle, null);
     }

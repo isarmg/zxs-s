@@ -1,6 +1,6 @@
-# ZXS 运维、命令行、构建与协议手册
+# zxs-s 运维、命令行、构建与协议手册
 
-本文档收录 ZXS 的完整命令行用法、服务端离线维护流程、全平台源码离线构建、发行签名说明及 HTTP/1.1 通信契约。快速上手与磁盘布局概览请参见根目录 [README](../README.md)，底层事务恢复与架构约束详见 [系统设计规格书](../zxs-design-document.md)。
+本文档收录 zxs-s 的完整命令行用法、服务端离线维护流程、全平台源码离线构建、发行签名说明及 HTTP/1.1 通信契约。快速上手与磁盘布局概览请参见根目录 [README](../README.md)，底层事务恢复与架构约束详见 [系统设计规格书](../zxs-design-document.md)。
 
 ---
 
@@ -75,7 +75,7 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 - **依赖同步**：需 Python 3.11+。运行各自目录下的 `python3 tools/sync_vendor.py --check` 校验离线依赖；升级依赖时先更新 `Cargo.lock` 再运行各自的 `tools/sync_vendor.py`。
 - **测试执行**：根目录运行 `python3 tests/run.py`（支持 `--suite rust|integration|desktop|browser|android`），详见 [测试说明](../tests/README.md)。CI 对全部工程强制执行 `cargo clippy --all-targets --all-features -- -D clippy::pedantic -D warnings`。
 - **发行标签与签名**：
-  - 标签须与对应 `Cargo.toml` 版本一致：`v*` 发布 Linux 服务端包（内含 `zxs-prepare`）与全套 5 个客户端包；`client-v*` 仅发布 5 个客户端包；`prepare-v*` 独立发布三平台磁盘准备工具包。桌面与服务端归档内含 `BUILD.txt` 记录版本、提交与编译器信息。
+  - 标签须与对应 `Cargo.toml` 版本一致。`v*` 联合发布 5 个客户端包、Linux x86_64 服务端包和单独的 Linux x86_64 磁盘准备工具包。`client-v*` 发布 5 个客户端包。`prepare-v*` 发布三平台磁盘准备工具包。桌面客户端、服务端与准备工具的归档内含 `BUILD.txt`，记录版本、提交与编译器信息。
   - GitHub Actions 构建正式签名 Android APK 需配置仓库 Secrets：`ZXS_ANDROID_KEYSTORE_BASE64`（签名密钥库 Base64）、`ZXS_ANDROID_KEYSTORE_PASSWORD`、`ZXS_ANDROID_KEY_ALIAS` 与 `ZXS_ANDROID_KEY_PASSWORD`，每次发布沿用同一密钥库与别名以支持覆盖升级。
 
 ---

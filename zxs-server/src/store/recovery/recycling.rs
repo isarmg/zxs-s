@@ -139,14 +139,14 @@ impl Store {
                 return Err(Error::Recovery);
             }
             sync_rename(&source, &destination)?;
-            self.install_metadata(&destination, container, tx)?;
+            Self::check_metadata(&destination, container)?;
             return Ok(None);
         }
         require_container(&source, &container.id)?;
         mkdir(parent(&destination)?)?;
         let detached = self.trash_entry(entry, tx)?;
         rename(&source, &destination)?;
-        self.install_metadata(&destination, container, tx)?;
+        Self::check_metadata(&destination, container)?;
         Ok(Some(detached))
     }
 

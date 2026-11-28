@@ -595,6 +595,54 @@ test("cancelling login after a password reset leaves the account disconnected", 
   await button("disk0").waitFor();
 });
 
+test("a rejected workspace sync reconnects without blocking local search", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror } = fixture;
+  const [file] = fixture.list("/" + folder);
+  await rm(join(mirror, folder, ".zxsignore"));
+  fixture.cli(mirror, "checkout", file.container_id);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").waitFor();
+  await button("工作区").click();
+  await row("disk0").click();
+  await row("资料").click();
+  const sessions = requests("session").length;
+  await button("同步已追踪").click();
+  await page.getByText("没有需要同步的项目。", { exact: true }).waitFor();
+  assert.equal(requests("session").length, sessions);
+
+  const password = "different-fixture-password";
+  await fixture.restart(password);
+  await button("同步已追踪").click();
+  await dialog.getByRole("heading", { name: "连接服务器", exact: true }).waitFor();
+  assert.equal(await dialog.getByRole("textbox", { name: "服务器地址" }).inputValue(), fixture.endpoint);
+  assert.equal(requests("session").length, sessions + 1);
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal(await page.locator("#server").textContent(), "尚未连接");
+  assert.equal(await page.locator("#crumbs [aria-current=location]").textContent(), "资料");
+  await page.getByRole("searchbox", { name: "搜索文件名" }).fill(file.name);
+  await row(file.name).waitFor();
+  assert.equal(await readFile(join(mirror, folder, file.name), "utf8"), "published content");
+
+  await button("连接服务器").click();
+  await dialog.getByRole("textbox", { name: "服务器地址" }).fill(fixture.endpoint);
+  const passwordField = dialog.getByLabel("口令");
+  await passwordField.fill("wrong-fixture-password");
+  await button("登录").click();
+  await dialog.getByRole("alert").waitFor();
+  assert.equal(await page.locator("#server").textContent(), "尚未连接");
+  await passwordField.fill(password);
+  await button("登录").click();
+  await dialog.waitFor({ state: "hidden" });
+  await button("同步已追踪").waitFor();
+});
+
 test("saving unchanged tags preserves tags added elsewhere", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
@@ -830,13 +878,13 @@ test("synchronizing a batch reports both updated files and retained local change
   assert.equal(await readFile(join(mirror, secondPath), "utf8"), "after sync");
 });
 
-async function checkLateSync(t, failSync, changeWorkspace = true) {
+async function checkLateSync(t, failure = null, changeWorkspace = true) {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, root } = fixture;
   const [file] = fixture.list("/" + folder);
   const synchronized = "contents synchronized in the first workspace";
   fixture.cli(mirror, "checkout", file.container_id);
-  if (!failSync) await fixture.updateOriginal(synchronized);
+  if (!failure) await fixture.updateOriginal(synchronized);
   const other = join(root, "第二个工作区");
   const otherFile = join(other, "disk0", "保持.txt");
   await mkdir(join(other, "disk0"), { recursive: true });
@@ -853,18 +901,19 @@ async function checkLateSync(t, failSync, changeWorkspace = true) {
   const dialog = page.getByRole("dialog");
   const warning = page.locator("#bundle-warning");
   await disk.waitFor();
-  if (failSync) {
+  if (failure === 502) {
     await fixture.stopServer();
     await sync.click();
     await dialog.getByRole("heading", { name: "操作失败", exact: true }).waitFor();
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
   }
+  if (failure === 401) await fixture.restart("different-fixture-password");
   const { response, release } = await holdApiResponse(page, request => request.action === "sync");
   try {
     await sync.click();
-    assert.equal(await response, failSync ? 502 : 200);
-    assert.equal(await readFile(join(mirror, folder, file.name), "utf8"), failSync ? "published content" : synchronized);
+    assert.equal(await response, failure ?? 200);
+    assert.equal(await readFile(join(mirror, folder, file.name), "utf8"), failure ? "published content" : synchronized);
     await button("选择工作区").click();
     const path = dialog.getByRole("textbox", { name: "工作区目录" });
     const draft = join(root, "尚未保存的草稿");
@@ -896,11 +945,13 @@ async function checkLateSync(t, failSync, changeWorkspace = true) {
 }
 
 test("a late sync response leaves the new workspace's warnings and list alone", { timeout: 30_000 },
-  t => checkLateSync(t, false));
+  t => checkLateSync(t));
 test("a late sync failure does not open a dialog in the new workspace", { timeout: 30_000 },
-  t => checkLateSync(t, true));
+  t => checkLateSync(t, 502));
 test("a late sync failure does not add an error to a newer form in the same workspace", { timeout: 30_000 },
-  t => checkLateSync(t, true, false));
+  t => checkLateSync(t, 502, false));
+test("a late sync authentication failure keeps the newer workspace form intact", { timeout: 30_000 },
+  t => checkLateSync(t, 401, false));
 
 test("a late sync report with file issues leaves a newer form alone", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);

@@ -90,7 +90,7 @@ pub fn scan(path: &Path, within: &str) -> Result<Scan> {
 }
 
 fn browse(root: &Path, within: &str) -> Result<(Status, Vec<Listed>)> {
-    let within = paths::slash_path(within);
+    let within = paths::relative_path(within);
     let within = paths::without_trailing_separator(&within);
     let directory = paths::within(root, within)?;
     let entries = paths::entries(&directory, within.is_empty())?;

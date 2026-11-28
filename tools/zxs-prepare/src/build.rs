@@ -52,7 +52,7 @@ pub fn stage(root: &Path, output: &Path, mount: &str, selected: &[String]) -> Re
 }
 
 fn selection(root: &Path, input: &str) -> Result<String> {
-    let input = paths::slash_path(input);
+    let input = paths::relative_path(input);
     let path = paths::without_trailing_separator(&input);
     let mut parts = path.rsplit('/');
     let leaf = parts.next().unwrap_or_default();

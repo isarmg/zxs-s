@@ -210,7 +210,7 @@ impl Store {
                 &container.folder.child(container.name.as_str())?,
                 tx,
             )?;
-            self.install_metadata(&self.paths.container(container), container, tx)?;
+            Self::check_metadata(&self.paths.container(container), container)?;
             return Ok(detached);
         }
         self.paths.data_disk(&container.folder)?;
