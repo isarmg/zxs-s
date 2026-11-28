@@ -5,7 +5,7 @@ const views = {
   files: { columns: [["名称", "name"], ["标签", "tags"], ["版本", "version"], ["更新时间", "time"], ["操作", "action"]] },
   workspace: { columns: [["名称", "name"], ["版本", "version"], ["状态", "status"], ["操作", "action"]] },
   bundle: { columns: [["名称", "name"]] },
-  recycle: { columns: [["名称", "name"], ["回收时间", "time"], ["操作", "action"]] },
+  recycle: { columns: [["名称", "name"], ["标签", "tags"], ["版本", "version"], ["回收时间", "time"], ["操作", "action"]] },
 };
 
 export function renderView(viewName) {
@@ -89,18 +89,16 @@ function row(view, { key, name, kind, subtitle }, cells, open) {
   tr.addEventListener("click", event => {
     if (!event.target.closest("button")) label.click();
   });
-  const first = create("td");
-  first.append(label);
-  tr.append(first);
+  tr.insertCell().append(label);
   for (const [index, cell] of cells.entries()) {
     const [, field] = views[view].columns[index + 1];
-    const td = create("td", null, columnClass(field));
+    const td = tr.insertCell();
+    td.className = columnClass(field);
     if (typeof cell === "string") {
       const text = create("span", cell, "ellipsis");
       text.title = cell;
       td.append(text);
     } else { td.append(cell); }
-    tr.append(td);
   }
   return tr;
 }
@@ -198,7 +196,7 @@ function recycleRows(app, page) {
     const actions = create("div", null, "row-actions");
     actions.append(action("还原", job),
       action("彻底删除", () => purge(app, entry), { variant: "ghost danger", glyph: "trash", iconOnly: true }));
-    return row("recycle", file, [time(recycle.recycled_at), actions], job);
+    return row("recycle", file, [tagList(container.tags), versionLabel(container.latest_version), time(recycle.recycled_at), actions], job);
   });
 }
 

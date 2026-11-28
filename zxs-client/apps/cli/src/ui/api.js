@@ -9,12 +9,12 @@ export function onSessionRejected(recover) {
   recoverSession = recover;
 }
 
-export function setTarget(current) {
+export function setTarget(current, keepNotice = false) {
   if (target?.key === current) return false;
   target = { key: current };
   closeDialog();
   $("transfers").replaceChildren();
-  show("");
+  if (!keepNotice) show("");
   return true;
 }
 
@@ -149,7 +149,9 @@ export function deleteFolder(app, folder) {
 
 export function purge(app, entry = null) {
   const title = entry ? "彻底删除" : "清空回收站";
-  const message = entry ? "将彻底删除「" + entry.container.name + "」的全部版本。" : "将彻底删除回收站中的所有项目及其版本。";
+  const item = entry?.container;
+  const summary = item && [item.name, `v${item.latest_version}`, ...item.tags].join(" · ");
+  const message = summary ? `将彻底删除「${summary}」的全部版本。` : "将彻底删除回收站中的所有项目及其版本。";
   dialog(title, [create("p", message)], { label: title, danger: true,
     submit: () => update(app, "purge", { id: entry?.recycle.recycle_id ?? null }),
   });

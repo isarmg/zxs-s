@@ -10,8 +10,8 @@ const state = {
 const app = { state, select, setConnection, load, detail, closeDetail };
 let filterTimer;
 
-function setConnection(info) {
-  const changed = setTarget(info.target);
+function setConnection(info, recovering = false) {
+  const changed = setTarget(info.target, recovering && !info.server && info.workspace === state.workspace);
   if (changed) state.bundleWarnings = [];
   state.server = info.server;
   state.workspace = info.workspace;
@@ -115,7 +115,7 @@ async function recoverConnection(current) {
   }
   const server = state.server;
   const session = await api("session").catch(() => null);
-  if (!current() || !session || !setConnection(session)) {
+  if (!current() || !session || !setConnection(session, true)) {
     return;
   }
   const recovered = getTarget();

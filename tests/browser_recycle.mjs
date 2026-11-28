@@ -335,7 +335,9 @@ test("recycle confirmation distinguishes same-name files on different disks", { 
   const secondPath = `${secondFolder}/${first.name}`;
   await mkdir(join(source, secondFolder), { recursive: true });
   await writeFile(join(source, secondPath), "other disk data");
-  const { data: { container: second } } = fixture.cli(source, "commit", secondPath);
+  const { data: { container: second } } = fixture.cli(source, "commit", secondPath, "--tag", "备用");
+  await writeFile(join(source, secondPath), "updated on the other disk");
+  fixture.cli(source, "commit", secondPath);
   const page = await browser.newPage();
   page.setDefaultTimeout(8_000);
   const button = name => page.getByRole("button", { name, exact: true });
@@ -355,9 +357,60 @@ test("recycle confirmation distinguishes same-name files on different disks", { 
     }
   }
   await dialog.getByRole("button", { name: "移入回收站", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
   await row(folders[1]).waitFor({ state: "hidden" });
   assert.equal(fixture.list(folders[0])[0].container_id, first.container_id);
   assert.deepEqual(fixture.cli(source, "recycle", "ls").entries.map(entry => entry.container.container_id), [second.container_id]);
+
+  fixture.cli(source, "recycle", "move", first.container_id);
+  await button("回收站").click();
+  const archives = page.getByRole("row").filter({ has: button(first.name) });
+  const backup = archives.filter({ has: page.getByText("备用", { exact: true }) });
+  await archives.filter({ has: page.getByText("v1", { exact: true }) }).waitFor();
+  await backup.getByText("v2", { exact: true }).waitFor();
+  await backup.getByRole("button", { name: "彻底删除", exact: true }).click();
+  assert.equal(await dialog.locator("#dialog-body").textContent(), `将彻底删除「${first.name} · v2 · 备用」的全部版本。`);
+  await dialog.getByRole("button", { name: "彻底删除", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await backup.waitFor({ state: "hidden" });
+  assert.deepEqual(fixture.cli(source, "recycle", "ls").entries.map(entry => entry.container.container_id), [first.container_id]);
+});
+
+test("a successful restore notice survives password rejection during the list refresh", { timeout: 30_000 }, async t => {
+  let fixture;
+  let expireOnRefresh = false;
+  fixture = await startFixture(t, { async observeServer(request) {
+    if (expireOnRefresh && request.method === "GET" && request.url.split("?")[0] === "/recycle") {
+      expireOnRefresh = false;
+      await fixture.restart("changed-after-restore");
+    }
+  } });
+  const { browser, entrance, folder, source, data } = fixture;
+  const { containers: [file] } = await fixture.cliAsync(source, "ls", `/${folder}`);
+  await fixture.cliAsync(source, "recycle", "move", file.container_id);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("回收站").click();
+  await button("还原").click();
+  const destination = "/disk0/已还原";
+  await dialog.getByRole("textbox", { name: "目标目录" }).fill(destination);
+
+  const isAction = (request, action) => request.url().endsWith("/api") && request.postDataJSON()?.action === action;
+  const restored = page.waitForResponse(reply => isAction(reply.request(), "restore"));
+  const reloaded = page.waitForResponse(reply => isAction(reply.request(), "recycle_list"));
+  let attempts = 0;
+  page.on("request", request => { if (isAction(request, "restore")) attempts += 1; });
+  expireOnRefresh = true;
+  await dialog.getByRole("button", { name: "还原", exact: true }).click();
+  assert.equal((await restored).status(), 200);
+  assert.equal((await reloaded).status(), 401);
+  await dialog.getByRole("heading", { name: "连接服务器", exact: true }).waitFor();
+  await page.locator("#notice").getByText("文件已还原。", { exact: true }).waitFor();
+  assert.equal(attempts, 1);
+  assert.equal(await readFile(join(data, destination, file.name, "v000001", file.name), "utf8"), "published content");
 });
 
 test("an empty trailing recycle page leaves the remaining entries clearable", { timeout: 30_000 }, async t => {
