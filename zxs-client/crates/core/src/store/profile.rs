@@ -2,11 +2,11 @@ use std::{
     env,
     fs::{self, OpenOptions},
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::layout::{TempDir, create_private, parent, read_small, sync_parent};
 use crate::{
@@ -42,12 +42,7 @@ impl Profile {
     ///
     /// Returns an error if the local profile cannot be read or decoded.
     pub fn load() -> Result<Option<Self>> {
-        let path = directory()?.join("profile.json");
-        match read_small(&path) {
-            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
+        load_metadata(&directory()?.join("profile.json"))
     }
 
     /// # Errors
@@ -78,8 +73,16 @@ impl Profile {
     }
 }
 
+pub(super) fn load_metadata<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match read_small(path) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub(in crate::store) fn save_metadata(
-    dir: &std::path::Path,
+    dir: &Path,
     name: &str,
     value: &impl Serialize,
 ) -> Result<()> {
@@ -143,8 +146,7 @@ fn config_path() -> Result<PathBuf> {
             .ok_or_else(|| invalid("APPDATA is unavailable; set ZXS_CONFIG_DIR"));
     }
     if !cfg!(target_os = "macos")
-        && let Some(dir) =
-            env::var_os("XDG_CONFIG_HOME").filter(|dir| std::path::Path::new(dir).is_absolute())
+        && let Some(dir) = env::var_os("XDG_CONFIG_HOME").filter(|dir| Path::new(dir).is_absolute())
     {
         return Ok(PathBuf::from(dir).join("zxs"));
     }

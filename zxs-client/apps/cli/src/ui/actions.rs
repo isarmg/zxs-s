@@ -115,13 +115,11 @@ pub fn api(state: &Ui, request: &mut Request, observer: Option<TransferObserver>
             Ok(json!({}))
         }
         Action::Open { path } => {
-            let workspace = Workspace::open(root)?;
-            let path = workspace.local_path(&path)?;
+            let path = Workspace::local_path(root, &path)?;
             if !path.exists() {
                 return Err(invalid("local path does not exist"));
             }
-            open_target(&path)?;
-            Ok(json!({}))
+            open_target(&path).map(|()| json!({}))
         }
         action => with_remote(
             &state.remote(profile)?.with_progress(observer),

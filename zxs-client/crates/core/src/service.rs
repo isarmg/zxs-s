@@ -58,9 +58,10 @@ impl Workspace {
 
     /// # Errors
     ///
-    /// Returns an error if the path escapes the workspace or uses a symbolic link.
-    pub fn local_path(&self, path: &Path) -> Result<PathBuf> {
-        self.layout.path(&self.layout.local(path)?)
+    /// Returns an error if the root is inaccessible or the path escapes it or uses a symbolic link.
+    pub fn local_path(root: &Path, path: &Path) -> Result<PathBuf> {
+        let layout = Layout::new(root)?;
+        layout.path(&layout.local(path)?)
     }
 
     fn check_local_target(

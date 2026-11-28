@@ -85,8 +85,8 @@ async function browserFixture(t) {
     return child;
   }
 
-  async function openUi(binary, args) {
-    const ui = background(binary, args, { ...env, PATH: "" });
+  async function openUi(binary, args, openerPath = "") {
+    const ui = background(binary, args, { ...env, PATH: openerPath });
     const lines = createInterface({ input: ui.stdout });
     const entrance = await Promise.race([
       once(lines, "line").then(([line]) => new URL(line)),
@@ -105,7 +105,7 @@ export async function startPrepareFixture(t) {
   return { root, browser, entrance };
 }
 
-export async function startFixture(t, { secondDisk = false, slowDownloads = false, observeServer } = {}) {
+export async function startFixture(t, { secondDisk = false, slowDownloads = false, observeServer, recordOpens = false } = {}) {
   const { root, env, command, background, openUi } = await browserFixture(t);
   const data = join(root, "data");
   const recycle = join(root, "recycle");
@@ -134,7 +134,11 @@ export async function startFixture(t, { secondDisk = false, slowDownloads = fals
   await execute(clientBin, ["login", endpoint], { env, timeout: 20_000 });
   await execute(clientBin, ["--workspace", source, "commit", `${folder}/原件.txt`], { env, timeout: 20_000 });
 
-  const { browser, entrance } = await openUi(clientBin, ["--workspace", mirror, "ui"]);
+  if (recordOpens) {
+    const script = "#!/bin/sh\ncase \"$1\" in http://*) exit ;; esac\nprintf '%s' \"$1\" > \"${0%/*}/opened\"\n";
+    await writeFile(join(root, "xdg-open"), script, { mode: 0o700 });
+  }
+  const { browser, entrance } = await openUi(clientBin, ["--workspace", mirror, "ui"], recordOpens ? root : "");
   return {
     browser, entrance, folder, mirror, source, data, root, endpoint,
     cli: (workspace, ...args) => JSON.parse(command(clientBin, ["--workspace", workspace, ...args]) || "null"),

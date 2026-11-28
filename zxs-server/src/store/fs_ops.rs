@@ -130,7 +130,8 @@ pub(super) fn container_meta(path: &Path) -> Result<ContainerMeta> {
 pub(super) fn read_version_files(path: &Path) -> Result<Vec<Version>> {
     let metadata = Layout::metadata(path);
     let mut versions = Vec::new();
-    for dir in entries(path)? {
+    for entry in fs::read_dir(path)? {
+        let dir = entry?.path();
         if dir == metadata {
             continue;
         }

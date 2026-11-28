@@ -25,12 +25,16 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn open(root: &Path) -> Result<(Self, File)> {
+    pub fn new(root: &Path) -> Result<Self> {
         let root = root.canonicalize()?;
         let system = root.join(WORKSPACE_DIR);
-        create_private(&system)?;
-        let lock = lock_file(&system.join(".lock"))?;
-        let layout = Self { root, system };
+        Ok(Self { root, system })
+    }
+
+    pub fn open(root: &Path) -> Result<(Self, File)> {
+        let layout = Self::new(root)?;
+        create_private(&layout.system)?;
+        let lock = lock_file(&layout.system.join(".lock"))?;
         layout.recover_case_move()?;
         Ok((layout, lock))
     }

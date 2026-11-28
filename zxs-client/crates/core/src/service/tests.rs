@@ -139,7 +139,7 @@ fn workspace_search_finds_regular_files_by_normalized_basename() -> Result<()> {
     );
     assert!(!matches.truncated);
     assert_eq!(
-        fs::read(workspace.local_path(Path::new("docs/Café.TXT"))?)?,
+        fs::read(Workspace::local_path(&root, Path::new("docs/Café.TXT"))?)?,
         b"first"
     );
     assert!(
@@ -331,21 +331,17 @@ fn absolute_workspace_aliases_keep_child_symlink_checks() -> Result<()> {
     symlink(&root, &alias)?;
     symlink(&root, root.join("loop"))?;
 
-    let workspace = Workspace::open(&root)?;
     let relative = Path::new("disk0/new.txt");
     assert_eq!(
-        workspace.local_path(&alias.join(relative))?,
-        workspace.local_path(relative)?
+        Workspace::local_path(&root, &alias.join(relative))?,
+        Workspace::local_path(&root, relative)?
     );
     assert!(matches!(
-        workspace.local_path(&alias.join("loop/disk0/new.txt")),
+        Workspace::local_path(&root, &alias.join("loop/disk0/new.txt")),
         Err(super::Error::SymbolicLink(_))
     ));
-    assert!(
-        workspace
-            .local_path(&alias.join("disk0/../new.txt"))
-            .is_err()
-    );
+    assert!(Workspace::local_path(&root, &alias.join("disk0/../new.txt")).is_err());
+    assert!(!root.join(".zxs").exists());
     Ok(())
 }
 

@@ -1,15 +1,9 @@
-use std::{
-    io::ErrorKind,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{
-    layout::read_small,
-    profile::{directory, save_metadata},
-};
-use crate::domain::{Error, Result, invalid};
+use super::profile::{directory, load_metadata, save_metadata};
+use crate::domain::{Result, invalid};
 
 const SETTINGS: &str = "workspace-location.json";
 
@@ -23,11 +17,7 @@ struct Location {
 /// # Errors
 /// Returns an error if the setting cannot be read or decoded.
 pub fn configured_workspace() -> Result<Option<PathBuf>> {
-    match read_small(&directory()?.join(SETTINGS)) {
-        Ok(bytes) => Ok(Some(serde_json::from_slice::<Location>(&bytes)?.path)),
-        Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
+    Ok(load_metadata::<Location>(&directory()?.join(SETTINGS))?.map(|location| location.path))
 }
 
 /// Selects an existing directory for subsequent workspace operations.

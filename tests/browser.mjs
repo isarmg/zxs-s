@@ -1443,11 +1443,12 @@ test("workspace filename search finds clean and new local files across directori
   assert.equal(requests("list").length, remoteLists);
 });
 
-test("workspace filename search works while another file is uploading", { timeout: 30_000 }, async t => {
+test("workspace filename search can open a local file while another is uploading", { timeout: 30_000 }, async t => {
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
   let armed = false;
   const fixture = await startFixture(t, {
+    recordOpens: true,
     async observeServer(request) {
       if (armed && request.method === "POST" && request.url === "/containers") {
         entered.resolve();
@@ -1455,13 +1456,14 @@ test("workspace filename search works while another file is uploading", { timeou
       }
     },
   });
-  const { browser, entrance, folder, mirror } = fixture;
+  const { browser, entrance, folder, mirror, root } = fixture;
   const upload = "上传中.txt";
   const draft = "NearbyDraft.txt";
   await rm(join(mirror, folder, ".zxsignore"));
   await writeFile(join(mirror, folder, upload), "ordinary upload contents");
   await mkdir(join(mirror, "其他文档"));
-  await writeFile(join(mirror, "其他文档", draft), "unrelated local content");
+  const local = join(mirror, "其他文档", draft);
+  await writeFile(local, "unrelated local content");
 
   const page = await browser.newPage();
   page.setDefaultTimeout(8_000);
@@ -1481,7 +1483,15 @@ test("workspace filename search works while another file is uploading", { timeou
       response.request().postDataJSON().action === "search_workspace");
     await page.getByRole("searchbox", { name: "搜索文件名" }).fill("nearbydraft");
     assert.equal((await search).status(), 200);
-    await button(draft).waitFor();
+    const opened = page.waitForResponse(response => response.url().endsWith("/api") &&
+      response.request().postDataJSON().action === "open");
+    await button(draft).click();
+    assert.equal((await opened).status(), 200);
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (await readFile(join(root, "opened"), "utf8").catch(() => null) === local) break;
+      await delay(20);
+    }
+    assert.equal(await readFile(join(root, "opened"), "utf8"), local);
     assert.ok(await page.getByRole("dialog").isHidden());
 
     release.resolve();
