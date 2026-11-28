@@ -6,7 +6,7 @@ use crate::{
     zip_bundle::{bundle_name, zip_stem},
 };
 
-use super::{Container, LocalPath, Remote, Result, SyncIssue, SyncReport, Workspace};
+use super::{Container, LocalPath, Remote, Result, SyncReport, Workspace};
 
 impl Workspace {
     /// Updates the remote file and follows the resulting path for its tracked copy.
@@ -103,10 +103,8 @@ fn follow_file(root: &Path, remote: &Remote, container: &Container) -> SyncRepor
         Ok(())
     };
     if let Err(error) = follow() {
-        report.issues.push(SyncIssue {
-            path: format!("{}/{}", container.folder.as_str(), container.name),
-            reason: error.to_string(),
-        });
+        let path = format!("{}/{}", container.folder.as_str(), container.name);
+        report.record_sync(path, Err(error));
     }
     report
 }

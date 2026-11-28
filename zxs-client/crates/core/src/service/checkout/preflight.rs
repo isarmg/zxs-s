@@ -123,7 +123,7 @@ impl Workspace {
         if let Some(track) = &target.prior {
             return Ok(self
                 .moved_mirror(track, target.container)?
-                .filter(|path| path.key() != track.path.key())
+                .filter(|path| !track.path.eq_ignore_case(path))
                 .unwrap_or_else(|| track.path.clone()));
         }
         self.destination(target.container)

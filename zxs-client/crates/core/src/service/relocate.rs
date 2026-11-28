@@ -25,7 +25,7 @@ impl Workspace {
         }
         self.check_local_target(target, Some(&track.container_id))?;
         let source = self.layout.path(&track.path)?;
-        let case_only = track.path.key() == target.key();
+        let case_only = track.path.eq_ignore_case(target);
         let destination = self.layout.checkout_path(target, !case_only)?;
         if !case_only && kind(&destination)?.is_some() {
             return Err(Error::LocalConflict(format!(

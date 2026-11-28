@@ -1088,6 +1088,40 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual([p.name for p in (t.b / "disk1").iterdir()], ["Notes.txt"])
         self.assertEqual((t.b / "disk1/Notes.txt").read_bytes(), b"new bytes")
 
+    def test_workspace_operations_follow_unicode_case_only_rename(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        # Uppercase J with a caron composes only after lowercasing.
+        original, renamed = "J\u030c.txt", "\u01f0.txt"
+        for mode in ("follow", "update", "submit", "restore"):
+            with self.subTest(mode=mode):
+                folder = f"/disk1/{mode}"
+                cid = self.create(folder, original, b"initial")["container"]["container_id"]
+                if mode == "restore":
+                    self.append(cid, 1, b"latest")
+                initial = self.checkout(cid)["local"]
+                local = t.b / initial
+                t.http("PATCH", f"/containers/{cid}", 200, {"name": renamed})
+                expected = b"initial"
+                if mode == "update":
+                    expected = b"latest"
+                    self.append(cid, 1, expected)
+                elif mode == "submit":
+                    expected = b"local edit"
+                    local.write_bytes(expected)
+                    submitted = t.cli(t.b, "commit", local)["data"]
+                    self.assertEqual((submitted["container"]["name"], submitted["version"]["version"]),
+                                     (renamed, 2))
+                elif mode == "restore":
+                    restored = self.checkout(cid, t.b, "--version", 1)
+                    self.assertEqual((restored["local"], restored["restored_from"]), (initial, 1))
+                    self.assertEqual(local.read_bytes(), expected)
+                    continue
+                self.assertEqual(t.cli(t.b, "sync", "--folder", folder)["updated"], 1)
+                self.assertEqual((local.parent / renamed).read_bytes(), expected)
+                row = next(entry for entry in t.cli(t.b, "status")["entries"] if entry["container_id"] == cid)
+                self.assertEqual((row["path"], row["state"]), (f"{folder[1:]}/{renamed}", "clean"))
+
     def test_checkout_follows_a_type_change_after_remote_case_only_rename(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

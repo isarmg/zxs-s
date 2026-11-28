@@ -8,6 +8,7 @@ from subprocess import run
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
+from unicodedata import normalize
 from urllib.parse import urlsplit
 
 
@@ -114,12 +115,13 @@ def main():
             assert Path(replacement["backup"]).read_bytes() == PAYLOADS[0]
             assert not target.exists()
 
-            renamed = moved.with_suffix(".TXT")
-            server.container = server.container | {"name": renamed.name}
-            assert cli("sync")["updated"] == 1
-            assert [child.name for child in moved.parent.iterdir()] == [renamed.name]
-            assert renamed.read_bytes() == PAYLOADS[1]
-            assert not (workspace / ".zxs/case-move").exists()
+            for name in (moved.with_suffix(".TXT").name, "J\u030c.TXT", "\u01f0.TXT"):
+                server.container = server.container | {"name": name}
+                assert cli("sync")["updated"] == 1
+                children = list(moved.parent.iterdir())
+                assert [normalize("NFC", child.name) for child in children] == [name]
+                assert children[0].read_bytes() == PAYLOADS[1]
+                assert not (workspace / ".zxs/case-move").exists()
             assert not server.writes, server.writes
             if sys.platform == "darwin":
                 test_swift_bridge(root, f"http://127.0.0.1:{server.server_port}")

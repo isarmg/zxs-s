@@ -268,7 +268,7 @@ impl Workspace {
             if current {
                 return Ok(SyncResult::Current);
             }
-            case_rename = moved.filter(|target| target.key() == track.path.key());
+            case_rename = moved.filter(|target| track.path.eq_ignore_case(target));
         }
         let request = CheckoutRequest {
             id: container.container_id.clone(),

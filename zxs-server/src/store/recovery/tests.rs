@@ -448,16 +448,16 @@ fn replay_cross_disk_move_after_source_detach_and_after_publication() -> Result<
         },
         "d",
     )?;
-    let mut stage = store
-        .prepare_move(
-            &FolderMove {
-                from: from.clone(),
-                to: to.clone(),
-            },
-            &pending.tx_id,
-            |copy| Store::inspect_tree(copy, |path| Store::verify_versions(path).map(|_| ())),
-        )?
-        .ok_or(crate::domain::Error::Recovery)?;
+    let (stage, prepared) = store.prepare_move(
+        &FolderMove {
+            from: from.clone(),
+            to: to.clone(),
+        },
+        &pending.tx_id,
+        |copy| Store::inspect_tree(copy, |path| Store::verify_versions(path).map(|_| ())),
+    );
+    prepared?;
+    let mut stage = stage.ok_or(crate::domain::Error::Recovery)?;
     store.start(&pending)?;
     stage.mark_journaled();
     let detached =

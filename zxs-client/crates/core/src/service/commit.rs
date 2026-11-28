@@ -120,7 +120,7 @@ impl Workspace {
         if !save_as
             && let Some((track, container)) = &tracked
             && let Some(target) = self.moved_mirror(track, container)?
-            && target.key() != track.path.key()
+            && !track.path.eq_ignore_case(&target)
         {
             let message = format!(
                 "本地文件仍在「{}」，服务器上的文件已移至「/{}」",

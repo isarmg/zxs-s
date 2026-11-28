@@ -50,17 +50,14 @@ impl State {
             return Ok(previous);
         }
         container.updated_at = now();
-        let (mut stage, prepared) = match self.store.prepare_move(
+        let (mut stage, prepared) = self.store.prepare_move(
             &FolderMove {
                 from: source,
                 to: target,
             },
             &tx_id,
             |copied| super::Store::check_history(copied, &self.indexed_history(&previous)?),
-        ) {
-            Ok(stage) => (stage, Ok(())),
-            Err(error) => (None, Err(error)),
-        };
+        );
         let cleanup = self.serialize_publication(|| {
             if self.container(id)? != previous {
                 return Err(Error::Conflict(

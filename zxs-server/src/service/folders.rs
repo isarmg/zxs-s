@@ -98,19 +98,19 @@ impl State {
         })?;
         let source = self.store.paths.folder(&movement.from);
         self.store.check_subtree(&source, &containers)?;
-        self.store
-            .prepare_move(movement, tx, |target| {
-                for container in &containers {
-                    let original = self.store.paths.container(container);
-                    let relative = original
-                        .strip_prefix(&source)
-                        .map_err(|_| Error::Recovery)?;
-                    let copied = target.join(relative);
-                    Store::check_history(&copied, &self.indexed_history(container)?)?;
-                }
-                Ok(())
-            })?
-            .ok_or(Error::Recovery)
+        let (stage, prepared) = self.store.prepare_move(movement, tx, |target| {
+            for container in &containers {
+                let original = self.store.paths.container(container);
+                let relative = original
+                    .strip_prefix(&source)
+                    .map_err(|_| Error::Recovery)?;
+                let copied = target.join(relative);
+                Store::check_history(&copied, &self.indexed_history(container)?)?;
+            }
+            Ok(())
+        });
+        prepared?;
+        stage.ok_or(Error::Recovery)
     }
 
     fn prepare_recycle_tree(
