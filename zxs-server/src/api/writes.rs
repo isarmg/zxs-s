@@ -113,7 +113,7 @@ async fn upload(
         let state = Arc::clone(&state);
         blocking(move || state.begin_upload(&intent, UploadHeaders { size, hash })).await?
     };
-    let _permit = match size {
+    let permit = match size {
         0 => None,
         _ => Some(state.transfer(None).await?),
     };
@@ -122,6 +122,7 @@ async fn upload(
         super::stream::feed(body, sender, size),
         upload.receive(receiver)
     );
+    drop(permit);
     input?;
     let upload = output?;
     let commit = blocking(move || state.finish_upload(*upload)).await?;

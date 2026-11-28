@@ -209,17 +209,22 @@ fn case_only_member_renames_distinguish_aliases_from_separate_entries() -> Resul
     let stage = TempDir::create(&std::env::temp_dir())?;
     let local = stage.child("local");
     let remote = stage.child("remote");
-    fs::create_dir_all(local.join("config/nested"))?;
-    fs::create_dir_all(remote.join("Config/nested"))?;
+    fs::create_dir(&local)?;
+    fs::create_dir(&remote)?;
     fs::write(local.join(".zxsignore"), b"")?;
     fs::write(remote.join(".zxsignore"), b"")?;
     let changes = [
         ("config/nested/settings.txt", "Config/nested/settings.txt"),
         ("Note.txt", "note.txt"),
+        ("J\u{30c}/nested/settings.txt", "ǰ/nested/settings.txt"),
+        ("J\u{30c}.txt", "ǰ.txt"),
     ];
     for (old, new) in changes {
-        fs::write(local.join(old), b"old contents")?;
-        fs::write(remote.join(new), b"incoming contents")?;
+        let (source, target) = (local.join(old), remote.join(new));
+        fs::create_dir_all(parent(&source)?)?;
+        fs::create_dir_all(parent(&target)?)?;
+        fs::write(source, b"old contents")?;
+        fs::write(target, b"incoming contents")?;
     }
     let previous = Snapshot::Bundle(required_members(&local)?);
     let archive = stage.child("incoming.zip");
@@ -244,8 +249,8 @@ fn case_only_member_renames_distinguish_aliases_from_separate_entries() -> Resul
         assert_eq!(fs::read(source)?, b"old contents");
         assert_eq!(fs::read(&target)?, b"separate local contents");
         fs::remove_file(target)?;
-        if new.starts_with("Config/") {
-            fs::remove_dir_all(local.join("Config"))?;
+        if let Some((directory, _)) = new.split_once('/') {
+            fs::remove_dir_all(local.join(directory))?;
         }
     }
 
@@ -265,6 +270,42 @@ fn case_only_member_renames_distinguish_aliases_from_separate_entries() -> Resul
         assert!(!members.iter().any(|member| member.path.as_str() == old));
         assert!(members.iter().any(|member| member.path.as_str() == new));
         assert_eq!(fs::read(local.join(new))?, b"incoming contents");
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_checkout_keeps_distinct_legacy_unicode_spellings() -> Result<()> {
+    let stage = TempDir::create(&std::env::temp_dir())?;
+    let local = stage.child("local");
+    fs::create_dir(&local)?;
+    fs::write(local.join(".zxsignore"), b"")?;
+    let names = ["J\u{30c}.txt", "ǰ.txt"];
+    let path = stage.child("legacy.zip");
+    let mut archive = ZipWriter::new(File::create(&path)?);
+    let options = SimpleFileOptions::default();
+    archive.start_file(".zxsignore", options)?;
+    for name in names {
+        archive.start_file(name, options)?;
+        archive.write_all(name.as_bytes())?;
+    }
+    archive.finish()?;
+    let mut bundle = Bundle::open(&path)?.ok_or_else(|| invalid("expected a test bundle"))?;
+
+    fs::write(local.join(names[0]), names[0].as_bytes())?;
+    if local.join(names[1]).try_exists()? {
+        return Ok(());
+    }
+    fs::write(local.join(names[1]), names[1].as_bytes())?;
+    let previous = Snapshot::Bundle(required_members(&local)?);
+    for retry in [false, true] {
+        let expanded = stage.child(if retry { "retry" } else { "expanded" });
+        let plan = plan_bundle(&local, &expanded, &mut bundle, Some(&previous), retry)?;
+        for name in names {
+            let member = LocalPath::parse(name)?;
+            assert_eq!(plan.files[&member].old, plan.files[&member].new);
+            assert_eq!(fs::read(local.join(name))?, name.as_bytes());
+        }
     }
     Ok(())
 }

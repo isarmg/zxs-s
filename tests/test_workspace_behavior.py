@@ -413,36 +413,44 @@ class WorkspaceBehavior(ServerCase):
     def test_bundle_case_rename_does_not_leave_an_ignored_directory_under_an_alias(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
+        for before, after in (("config", "Config"), ("J\u030c", "\u01f0")):
+            with self.subTest(before=before, after=after):
+                self.check_bundle_case_rename(before, after)
+
+    def check_bundle_case_rename(self, before, after):
+        t = self.zxs
+        folder = f"/disk1/{before}-bundle"
         rules = "*.local\n"
-        original = bundle_bytes(rules, {"config/nested/settings.txt": "old setting", "Note.txt": "old note"})
-        cid = self.create("/disk1", "project.zip", original)["container"]["container_id"]
+        original = bundle_bytes(rules, {f"{before}/nested/settings.txt": "old setting", "Note.txt": "old note"})
+        cid = self.create(folder, "project.zip", original)["container"]["container_id"]
         local = t.b / self.checkout(cid)["local"]
-        renamed = local / "Config"
+        original_dir = local / before
+        renamed = local / after
         if renamed.exists():
             self.skipTest("requires a case-sensitive workspace filesystem")
 
-        private = local / "config/nested/private.local"
+        private = original_dir / "nested/private.local"
         private.write_bytes(b"local-only data")
-        incoming = bundle_bytes(rules, {"Config/nested/settings.txt": "new setting", "note.txt": "new note"})
+        incoming = bundle_bytes(rules, {f"{after}/nested/settings.txt": "new setting", "note.txt": "new note"})
         self.append(cid, 1, incoming)
-        report = t.cli(t.b, "sync", expected=1)
+        report = t.cli(t.b, "sync", "--folder", folder, expected=1)
         self.assertEqual(report["updated"], 0)
         issue, = report["issues"]
         self.assertIn("本地存在未纳入目录包的内容", issue["reason"])
         self.assertFalse(renamed.exists())
-        self.assertEqual((local / "config/nested/settings.txt").read_text(), "old setting")
+        self.assertEqual((original_dir / "nested/settings.txt").read_text(), "old setting")
         self.assertEqual((local / "Note.txt").read_text(), "old note")
         self.assertEqual(private.read_bytes(), b"local-only data")
-        row, = t.cli(t.b, "status")["entries"]
+        row = next(entry for entry in t.cli(t.b, "status")["entries"] if entry["container_id"] == cid)
         self.assertEqual((row["state"], row["version"]), ("clean", 1))
 
         private.unlink()
-        self.assertEqual(t.cli(t.b, "sync")["updated"], 1)
-        self.assertFalse((local / "config").exists())
+        self.assertEqual(t.cli(t.b, "sync", "--folder", folder)["updated"], 1)
+        self.assertFalse(original_dir.exists())
         self.assertFalse((local / "Note.txt").exists())
         self.assertEqual((renamed / "nested/settings.txt").read_text(), "new setting")
         self.assertEqual((local / "note.txt").read_text(), "new note")
-        row, = t.cli(t.b, "status")["entries"]
+        row = next(entry for entry in t.cli(t.b, "status")["entries"] if entry["container_id"] == cid)
         self.assertEqual((row["state"], row["version"]), ("clean", 2))
 
     def test_bundle_sync_preserves_a_member_deleted_while_downloading(self):

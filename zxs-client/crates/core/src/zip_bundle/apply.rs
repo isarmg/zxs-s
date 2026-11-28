@@ -100,8 +100,24 @@ fn plan(
 ) -> Result<Removal> {
     let mut removal = Removal::default();
     let mut removable = HashMap::new();
-    for member in old {
-        let path = &member.path;
+    let non_ascii_key = |path: &LocalPath| {
+        (!path.as_str().is_ascii())
+            .then(|| crate::domain::file_name_key(path.as_str()))
+            .filter(|key| !key.is_ascii())
+    };
+    let mut counts = HashMap::new();
+    for key in old.iter().filter_map(|member| non_ascii_key(&member.path)) {
+        counts.entry(key).or_insert((0, 0)).0 += 1;
+    }
+    for key in next.keys().filter_map(non_ascii_key) {
+        counts.entry(key).or_insert((0, 0)).1 += 1;
+    }
+    // Keep distinct spellings from an existing archive individually addressable.
+    let key = |path: &LocalPath| match non_ascii_key(path) {
+        Some(folded) if matches!(counts.get(&folded), Some((..=1, ..=1))) => folded,
+        _ => path.key(),
+    };
+    for Member { path, .. } in old {
         let actual = match kind(&checked_join(root, path)?)? {
             Some(actual) => actual,
             None if retry => continue,
@@ -114,7 +130,7 @@ fn plan(
         {
             continue;
         }
-        removable.insert(path.key(), (path, actual));
+        removable.insert(key(path), (path, actual));
         if is_dir {
             removal.directories.push(path.clone());
         } else {
@@ -123,11 +139,11 @@ fn plan(
     }
     for (path, desired) in next {
         let target = checked_join(root, path)?;
-        let previous = removable.get(&path.key()).copied();
+        let previous = removable.get(&key(path)).copied();
         if let Some((removed, EntryKind::Directory)) = previous
             && !matches!(
                 path.parent()
-                    .and_then(|parent| removable.get(&parent.key())),
+                    .and_then(|parent| removable.get(&key(&parent))),
                 Some((_, EntryKind::Directory))
             )
         {

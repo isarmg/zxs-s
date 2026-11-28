@@ -130,7 +130,7 @@ impl LocalBundle {
 }
 
 impl BundleMember<'_> {
-    /// Extracts the selected member to a new file and verifies its ZIP size and checksum.
+    /// Extracts the member to a new file in caller-managed staging and verifies its size and checksum.
     ///
     /// # Errors
     /// Returns an error if the destination exists or extraction fails validation.

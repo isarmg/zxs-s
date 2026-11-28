@@ -106,22 +106,15 @@ impl Bundle {
 fn extract_member(input: impl Read, path: &Path, size: u64) -> Result<Blake3Hash> {
     let file = File::create_new(path)?;
     let buffer = usize::try_from(size).unwrap_or(BUFFER).clamp(1, BUFFER);
-    let result = (|| {
-        let (length, hash) = digest::copy(input.take(size.saturating_add(1)), &file, buffer)?;
-        if length != size {
-            return Err(invalid(format!(
-                "目录工作区成员长度不匹配 {}",
-                path.display()
-            )));
-        }
-        file.sync_all()?;
-        Ok(hash)
-    })();
-    drop(file);
-    if result.is_err() {
-        let _ = fs::remove_file(path);
+    let (length, hash) = digest::copy(input.take(size.saturating_add(1)), &file, buffer)?;
+    if length != size {
+        return Err(invalid(format!(
+            "目录工作区成员长度不匹配 {}",
+            path.display()
+        )));
     }
-    result
+    file.sync_all()?;
+    Ok(hash)
 }
 
 fn manifest(zip: &mut ZipArchive<impl Read + Seek>) -> Result<Option<Rules>> {
@@ -160,6 +153,7 @@ fn inventory(
     let limit = extraction_limit()?;
     let mut total = 0u64;
     let mut members = BTreeMap::new();
+    let mut known = HashMap::new();
     for index in 0..zip.len() {
         let file = zip.by_index(index)?;
         let (path, member) = archive_member(&file, index)?;
@@ -167,11 +161,25 @@ fn inventory(
             .checked_add(member.size)
             .filter(|size| *size <= limit)
             .ok_or_else(|| invalid(format!("目录包解压体积超过 {limit} 字节")))?;
-        if members.insert(path.clone(), member).is_some() {
+        let entry = (path.clone(), member.kind);
+        if known.insert(path.key(), entry).is_some() {
             return Err(invalid(format!("duplicate ZIP path: {}", path.as_str())));
         }
+        members.insert(path, member);
     }
-    validate_namespace(members.iter().map(|(path, member)| (path, member.kind)))?;
+    for path in members.keys() {
+        for path in successors(path.parent(), LocalPath::parent).filter(|p| !p.is_root()) {
+            let (spelling, kind) = known
+                .entry(path.key())
+                .or_insert_with(|| (path.clone(), EntryKind::Directory));
+            if spelling != &path || *kind != EntryKind::Directory {
+                return Err(invalid(format!(
+                    "conflicting ZIP directory: {}",
+                    path.as_str()
+                )));
+            }
+        }
+    }
     Ok((members, total))
 }
 
@@ -225,29 +233,4 @@ fn member_path(raw: &str, directory: bool) -> Result<LocalPath> {
         return Err(invalid(format!("unsafe ZIP entry: {raw}")));
     }
     Ok(path)
-}
-
-fn validate_namespace<'a>(
-    members: impl Iterator<Item = (&'a LocalPath, EntryKind)> + Clone,
-) -> Result<()> {
-    let mut known = HashMap::new();
-    for (path, kind) in members.clone() {
-        if known.insert(path.key(), (path.clone(), kind)).is_some() {
-            return Err(invalid(format!("duplicate ZIP path: {}", path.as_str())));
-        }
-    }
-    for (path, _) in members {
-        for path in successors(path.parent(), LocalPath::parent).filter(|p| !p.is_root()) {
-            let (spelling, kind) = known
-                .entry(path.key())
-                .or_insert_with(|| (path.clone(), EntryKind::Directory));
-            if spelling != &path || *kind != EntryKind::Directory {
-                return Err(invalid(format!(
-                    "conflicting ZIP directory: {}",
-                    path.as_str()
-                )));
-            }
-        }
-    }
-    Ok(())
 }
