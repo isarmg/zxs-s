@@ -124,7 +124,7 @@ fn workspace_search_finds_regular_files_by_normalized_basename() -> Result<()> {
         &fixture_track("docs/Café.TXT", Snapshot::File(stamp(&clean)?))?,
         None,
     )?;
-    let matches = workspace.search_files("  CAFE\u{301} ")?;
+    let matches = Workspace::search_files(&root, "  CAFE\u{301} ")?;
     let entries: Vec<_> = matches
         .entries
         .iter()
@@ -142,8 +142,12 @@ fn workspace_search_finds_regular_files_by_normalized_basename() -> Result<()> {
         fs::read(workspace.local_path(Path::new("docs/Café.TXT"))?)?,
         b"first"
     );
-    assert!(workspace.search_files("zxsignore")?.entries.is_empty());
-    assert!(workspace.search_files(" ")?.entries.is_empty());
+    assert!(
+        Workspace::search_files(&root, "zxsignore")?
+            .entries
+            .is_empty()
+    );
+    assert!(Workspace::search_files(&root, " ")?.entries.is_empty());
     Ok(())
 }
 
@@ -163,7 +167,7 @@ fn directory_submission_scan_covers_the_selected_tree_beyond_the_status_limit() 
 
     let workspace = Workspace::open(&root)?;
     assert!(workspace.status()?.truncated);
-    let matches = workspace.search_files(".txt")?;
+    let matches = Workspace::search_files(&root, ".txt")?;
     assert_eq!(matches.entries.len(), 1_000);
     assert!(matches.truncated);
     let scan =

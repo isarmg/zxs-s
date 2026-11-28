@@ -94,12 +94,13 @@ impl Workspace {
     /// Finds local regular files by a case-insensitive substring of the file name.
     /// # Errors
     /// Returns an error if a workspace directory cannot be read.
-    pub fn search_files(&self, query: &str) -> Result<WorkspaceSearch> {
+    pub fn search_files(root: &Path, query: &str) -> Result<WorkspaceSearch> {
+        let root = root.canonicalize()?;
         let query = file_name_key(query.trim());
-        let root = LocalPath::parse(".")?;
+        let directory = LocalPath::parse(".")?;
         let mut entries = Vec::new();
-        let truncated = !query.is_empty()
-            && scan::search_files(&self.layout.root, &root, &query, &mut entries)?;
+        let truncated =
+            !query.is_empty() && scan::search_files(&root, &directory, &query, &mut entries)?;
         entries.sort_unstable_by(|left, right| left.path.cmp(&right.path));
         Ok(WorkspaceSearch { entries, truncated })
     }

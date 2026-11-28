@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 from zipfile import ZipFile
 
 from behavior_support import ServerCase
@@ -58,6 +59,36 @@ class WorkspaceBehavior(ServerCase):
         with ui(t.a, t.config) as action:
             session = action("session")
             self.assertEqual((session["server"], session["workspace"]), (t.endpoint, str(t.b.resolve())))
+
+    def test_only_absolute_xdg_config_homes_replace_the_linux_default(self):
+        if not sys.platform.startswith("linux"):
+            self.skipTest("requires the Linux XDG configuration")
+        t = self.zxs
+        absolute = t.root / "absolute-settings"
+
+        def cli(env, cwd, *args):
+            result = subprocess.run([CLIENT, "--workspace", cwd, *args], env=env, cwd=cwd,
+                                    capture_output=True, text=True, timeout=20, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        for index, value in enumerate(("", "relative-settings", str(absolute))):
+            with self.subTest(xdg=value):
+                home = t.root / f"fake-home-{index}"
+                env = dict(t.env, HOME=str(home), XDG_CONFIG_HOME=value)
+                env.pop("ZXS_CONFIG_DIR")
+                cli(env, t.a, "login", t.endpoint)
+                self.assertEqual(len(cli(env, t.b, "ls", "/")["folders"]), 2)
+                base = absolute if value == str(absolute) else home / ".config"
+                profile = base / "zxs/profile.json"
+                self.assertEqual(json.loads(profile.read_text())["endpoint"], t.endpoint)
+        self.assertFalse((t.a / "zxs/profile.json").exists())
+        self.assertFalse((t.a / "relative-settings/zxs/profile.json").exists())
+
+        env = dict(t.env, HOME=str(t.root / "override-home"), XDG_CONFIG_HOME=str(absolute),
+                   ZXS_CONFIG_DIR="explicit-settings")
+        cli(env, t.a, "login", t.endpoint)
+        self.assertTrue((t.a / "explicit-settings/profile.json").is_file())
 
     def test_cli_file_search_respects_the_selected_folder(self):
         t = self.zxs

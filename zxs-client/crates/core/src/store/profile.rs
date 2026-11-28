@@ -143,7 +143,8 @@ fn config_path() -> Result<PathBuf> {
             .ok_or_else(|| invalid("APPDATA is unavailable; set ZXS_CONFIG_DIR"));
     }
     if !cfg!(target_os = "macos")
-        && let Some(dir) = env::var_os("XDG_CONFIG_HOME")
+        && let Some(dir) =
+            env::var_os("XDG_CONFIG_HOME").filter(|dir| std::path::Path::new(dir).is_absolute())
     {
         return Ok(PathBuf::from(dir).join("zxs"));
     }

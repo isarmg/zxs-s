@@ -1362,6 +1362,56 @@ test("workspace filename search finds clean and new local files across directori
   assert.equal(requests("list").length, remoteLists);
 });
 
+test("workspace filename search works while another file is uploading", { timeout: 30_000 }, async t => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let armed = false;
+  const fixture = await startFixture(t, {
+    async observeServer(request) {
+      if (armed && request.method === "POST" && request.url === "/containers") {
+        entered.resolve();
+        await release.promise;
+      }
+    },
+  });
+  const { browser, entrance, folder, mirror } = fixture;
+  const upload = "上传中.txt";
+  const draft = "NearbyDraft.txt";
+  await rm(join(mirror, folder, ".zxsignore"));
+  await writeFile(join(mirror, folder, upload), "ordinary upload contents");
+  await mkdir(join(mirror, "其他文档"));
+  await writeFile(join(mirror, "其他文档", draft), "unrelated local content");
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  try {
+    await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+    await button("工作区").click();
+    await button("disk0").click();
+    await button("资料").click();
+    const submit = page.getByRole("row").filter({ has: button(upload) })
+      .getByRole("button", { name: "提交", exact: true });
+    armed = true;
+    await submit.click();
+    await entered.promise;
+
+    const search = page.waitForResponse(response => response.url().endsWith("/api") &&
+      response.request().postDataJSON().action === "search_workspace");
+    await page.getByRole("searchbox", { name: "搜索文件名" }).fill("nearbydraft");
+    assert.equal((await search).status(), 200);
+    await button(draft).waitFor();
+    assert.ok(await page.getByRole("dialog").isHidden());
+
+    release.resolve();
+    await page.getByText(/已提交 v1/).waitFor();
+    const listing = await fixture.cliAsync(mirror, "ls", "/" + folder);
+    assert.ok(listing.containers.some(file => file.name === upload));
+  } finally {
+    release.resolve();
+  }
+});
+
 test("search closes history for a file outside the results, including delayed details", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
