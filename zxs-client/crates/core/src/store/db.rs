@@ -59,10 +59,8 @@ impl Db {
         let sql = "SELECT 1 FROM tracks WHERE json_extract(data,'$.container_id')=?1
                    AND json_extract(data,'$.version')=?2 AND json_extract(data,'$.remote_blake3')=?3
                    AND json_extract(data,'$.snapshot.kind')='bundle' AND json_extract(data,'$.restored_from') IS NULL";
-        Ok(self
-            .0
-            .prepare_cached(sql)?
-            .exists(params![id.as_str(), version.get(), hash])?)
+        let parameters = params![id.as_str(), version.get(), hash];
+        Ok(self.0.prepare_cached(sql)?.exists(parameters)?)
     }
 
     pub fn bind_container(&self, id: &ContainerId, endpoint: &str) -> Result<()> {

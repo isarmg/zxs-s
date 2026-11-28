@@ -8,6 +8,7 @@ use serde::Deserialize;
 
 use super::{archive::Bundle, rules::Rules};
 use crate::{
+    domain::ContentHashes,
     domain::{BundlePlan, CheckoutFile, EntryKind, Error, LocalPath, Member, Result, Snapshot},
     store::{
         digest,
@@ -25,7 +26,7 @@ pub enum Checkout {
     Sync,
 }
 
-pub fn plan_retirement(root: &Path) -> Result<BundlePlan> {
+pub fn plan_retirement(root: &Path, verified: Option<&ContentHashes>) -> Result<BundlePlan> {
     let members = super::rules::collect_backup(root)?;
     let expected = members.len();
     let mut files = BTreeMap::new();
@@ -34,7 +35,12 @@ pub fn plan_retirement(root: &Path) -> Result<BundlePlan> {
         match kind {
             EntryKind::Directory => directories.push(path),
             EntryKind::File => {
-                let old = Some(digest::file(&checked_join(root, &path)?)?);
+                let old = Some(match verified {
+                    Some(ContentHashes::Bundle(hashes)) => {
+                        hashes.get(&path).cloned().ok_or(Error::CheckoutConflict)?
+                    }
+                    _ => digest::file(&checked_join(root, &path)?)?,
+                });
                 files.insert(path, CheckoutFile { old, new: None });
             }
         }

@@ -641,6 +641,49 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual((row["path"], row["state"]), ("disk1/project.zip/private.txt", "untracked"))
         self.assertEqual(self.detail(cid)["container"]["latest_version"], 1)
 
+    def test_first_bundle_checkout_preserves_a_late_occupant_and_installs_the_tree_on_retry(self):
+        t = self.zxs
+        members = {f"docs/part-{index // 8:02}/note-{index:02}.txt": f"member {index}".encode()
+                   for index in range(64)}
+        members["docs/zero.txt"] = b""
+        empty = "docs/empty/nested"
+        rules = "*.local\n"
+        archive = bundle_bytes(rules, members | {empty + "/": b""})
+        cid = self.create("/disk1", "project.zip", archive)["container"]["container_id"]
+        target = t.b / "disk1/project.zip"
+        private = "untouched.txt"
+        payload = f"/containers/{cid}/versions/1/payload"
+        downloads = []
+
+        def during_download(request, response, _data):
+            if request.command == "GET" and request.path == payload and response.status == 200:
+                if not downloads:
+                    target.mkdir()
+                    (target / private).write_bytes(b"unrelated local content")
+                downloads.append(request.path)
+            return True
+
+        with proxy_requests(t.port, during_download) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            self.assertIn("本地目标已被占用", self.failure(t.b, "checkout", cid))
+            self.assertEqual(downloads, [payload])
+            self.assertEqual(list(target.iterdir()), [target / private])
+            self.assertEqual((target / private).read_bytes(), b"unrelated local content")
+            self.assertFalse(any(row.get("container_id") == cid for row in t.cli(t.b, "status")["entries"]))
+
+            saved = target.rename(t.root / "saved-bundle-occupant")
+            result = self.checkout(cid)
+            self.assertEqual((result["local"], result["version"], result["bundle"], result["backup"]),
+                             ("disk1/project.zip", 1, True, None))
+            self.assertEqual(downloads, [payload, payload])
+            self.assertEqual((saved / private).read_bytes(), b"unrelated local content")
+            self.assertEqual({path.relative_to(target).as_posix(): path.read_bytes()
+                              for path in target.rglob("*") if path.is_file()},
+                             members | {".zxsignore": rules.encode()})
+            self.assertEqual(list((target / empty).iterdir()), [])
+            track, = (row for row in t.cli(t.b, "status")["entries"] if row.get("container_id") == cid)
+            self.assertEqual((track["path"], track["version"], track["state"]), ("disk1/project.zip", 1, "clean"))
+
     def test_interrupted_checkout_keeps_its_kind_after_a_remote_rename(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

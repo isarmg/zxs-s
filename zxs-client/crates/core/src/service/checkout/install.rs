@@ -181,22 +181,19 @@ impl Workspace {
             }
             (&*install.path, entry)
         };
-        if install.choice != Checkout::Backup
-            && let Some(track) = &install.previous
-            && (source != install.path || entry != install.kind)
+        let previous = install.previous.as_ref().filter(|_| {
+            install.choice != Checkout::Backup && (source != install.path || entry != install.kind)
+        });
+        if let Some(track) = previous
             && !inspect::clean_contents(&self.layout, track)?
         {
             return Err(Error::CheckoutConflict);
         }
-        let bundle = if entry == EntryKind::Directory {
-            Some(zip_bundle::plan_retirement(source)?)
+        let (bundle, storage) = if entry == EntryKind::Directory {
+            let plan = zip_bundle::plan_retirement(source, previous.map(|track| &track.hashes))?;
+            (Some(plan), source)
         } else {
-            None
-        };
-        let storage = if bundle.is_some() {
-            source
-        } else {
-            parent(source)?
+            (None, parent(source)?)
         };
         Ok(Some(Retirement {
             source: source.into(),

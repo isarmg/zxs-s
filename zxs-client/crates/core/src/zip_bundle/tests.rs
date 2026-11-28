@@ -7,7 +7,7 @@ use std::{
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
-    domain::{EntryKind, Error, LocalPath, Member, Result, Snapshot, invalid},
+    domain::{ContentHashes, EntryKind, Error, LocalPath, Member, Result, Snapshot, invalid},
     store::{
         digest,
         layout::{Layout, TempDir, parent, publish_staged_file, same_existing_path},
@@ -16,7 +16,7 @@ use crate::{
 
 use super::{
     Bundle, BundleInstall, apply_bundle, collect, manifest_path, pack, plan_bundle,
-    rules::collect_backup,
+    plan_retirement, retain_members, rules::collect_backup,
 };
 
 #[test]
@@ -157,6 +157,28 @@ fn file_publication_preserves_occupied_target_and_cleans_failed_staging() -> Res
     fs::write(&payload, b"incoming content")?;
     publish_staged_file(&payload, &target, &id, &hash)?;
     assert_eq!(fs::read(&target)?, b"incoming content");
+    Ok(())
+}
+
+#[test]
+fn bundle_retirement_rejects_an_edit_after_the_hash_was_verified() -> Result<()> {
+    let stage = TempDir::create(&std::env::temp_dir())?;
+    let root = stage.child("source");
+    fs::create_dir(&root)?;
+    let file = root.join("notes.txt");
+    fs::write(&file, b"original")?;
+    let verified =
+        ContentHashes::Bundle([(LocalPath::parse("notes.txt")?, digest::file(&file)?)].into());
+    fs::write(&file, b"new edit")?;
+
+    let plan = plan_retirement(&root, Some(&verified))?;
+    let backup = stage.child("backup");
+    assert!(matches!(
+        retain_members(&root, &plan, Some(&backup)),
+        Err(Error::LocalConflict(_))
+    ));
+    assert_eq!(fs::read(&file)?, b"new edit");
+    assert!(!backup.exists());
     Ok(())
 }
 
