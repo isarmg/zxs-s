@@ -1,5 +1,6 @@
 use std::{
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -11,7 +12,7 @@ use crate::{
         layout::{TempDir, check_unique_name, kind, move_new, parent, publish_staged_file, stamp},
     },
     transport::DownloadVersion,
-    zip_bundle::{self, Bundle, BundleInstall, Checkout},
+    zip_bundle::{self, Bundle, Checkout},
 };
 
 use super::{
@@ -106,6 +107,20 @@ impl Workspace {
             prior.map(|track| &track.snapshot),
             job.install.choice == Checkout::Backup && job.install.owns_target(),
         )?;
+        if job.install.previous.is_none() && !job.install.owns_target() {
+            let contents = zip_bundle::finish_bundle(&expanded, &plan, None)?;
+            if self.layout.checkout_path(&job.install.local, true)? != *path {
+                return Err(occupied_path(path));
+            }
+            match move_new(&expanded, path) {
+                Ok(()) => return self.record_checkout(job, contents, None),
+                Err(Error::Io(error)) if error.kind() == ErrorKind::CrossesDevices => {}
+                Err(Error::Io(error)) if error.kind() == ErrorKind::AlreadyExists => {
+                    return Err(occupied_path(path));
+                }
+                Err(error) => return Err(error),
+            }
+        }
         if job.install.choice != Checkout::Backup
             && let Some(ContentHashes::Bundle(hashes)) = prior.map(|track| &track.hashes)
             && plan
@@ -135,15 +150,8 @@ impl Workspace {
         if let Some(retirement) = retirement {
             retirement.apply()?;
         }
-        let result = zip_bundle::apply_bundle(
-            path,
-            &plan,
-            BundleInstall {
-                stage: &expanded,
-                slot: &stage.id()?,
-                backup: bundle_backup.as_deref(),
-            },
-        );
+        let result =
+            zip_bundle::finish_bundle(path, &plan, Some((stage, bundle_backup.as_deref())));
         let contents = report_publication(result, backup.as_deref())?;
         self.record_checkout(job, contents, backup)
     }
@@ -219,7 +227,7 @@ impl Workspace {
         if reserved {
             fs::create_dir_all(parent(path)?)?;
             fs::create_dir(path).map_err(|error| match error.kind() {
-                std::io::ErrorKind::AlreadyExists => occupied_path(path),
+                ErrorKind::AlreadyExists => occupied_path(path),
                 _ => error.into(),
             })?;
         }

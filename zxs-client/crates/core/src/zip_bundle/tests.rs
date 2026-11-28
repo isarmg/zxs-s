@@ -15,8 +15,8 @@ use crate::{
 };
 
 use super::{
-    Bundle, BundleInstall, apply_bundle, collect, manifest_path, pack, plan_bundle,
-    plan_retirement, retain_members, rules::collect_backup,
+    Bundle, collect, finish_bundle, manifest_path, pack, plan_bundle, plan_retirement,
+    retain_members, rules::collect_backup,
 };
 
 #[test]
@@ -207,15 +207,7 @@ fn incremental_checkout_keeps_locally_ignored_files() -> Result<()> {
 
     let expanded = stage.child("expanded");
     let plan = plan_bundle(&local, &expanded, &mut bundle, Some(&previous), false)?;
-    apply_bundle(
-        &local,
-        &plan,
-        BundleInstall {
-            stage: &expanded,
-            slot: &stage.id()?,
-            backup: Some(&stage.child("backup")),
-        },
-    )?;
+    finish_bundle(&local, &plan, Some((&stage, Some(&stage.child("backup")))))?;
     assert_eq!(
         fs::read(local.join("notes.local"))?,
         b"local edit to preserve"
@@ -278,15 +270,7 @@ fn case_only_member_renames_distinguish_aliases_from_separate_entries() -> Resul
 
     let expanded = stage.child("expanded");
     let plan = plan_bundle(&local, &expanded, &mut bundle, Some(&previous), false)?;
-    apply_bundle(
-        &local,
-        &plan,
-        BundleInstall {
-            stage: &expanded,
-            slot: &stage.id()?,
-            backup: Some(&stage.child("backup")),
-        },
-    )?;
+    finish_bundle(&local, &plan, Some((&stage, Some(&stage.child("backup")))))?;
     let members = required_members(&local)?;
     for (old, new) in changes {
         assert!(!members.iter().any(|member| member.path.as_str() == old));

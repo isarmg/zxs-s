@@ -248,30 +248,24 @@ export function renderList(app, page, append) {
 
 export function renderDetail(app, { container, versions }) {
   $("details").setAttribute("aria-label", container.name);
-  $("detail-content").replaceChildren(versionHistory(app, container, versions));
-  $("details").hidden = false;
-  $("details").scrollTop = 0;
-}
-
-function versionHistory(app, container, versions) {
   const section = create("section", null, "history-section");
   const list = create("ol", null, "history-list");
-  for (const version of versions.toReversed()) list.append(versionRow(app, container, version));
-  section.append(list);
-  return section;
-}
-
-function versionRow(app, container, version) {
   const id = container.container_id;
-  const current = version.version === container.latest_version;
-  const item = create("li", null, "version meta numeric");
-  item.dataset.current = current;
-  const info = create("div", null, "version-meta");
-  info.append(versionLabel(version.version), create("span", bytes(version.size)));
-  const summary = create("div", null, "version-summary");
-  summary.append(info);
-  if (current) summary.append(create("span", "now", "badge current-version"));
-  summary.append(action("恢复到工作区", () => checkout(app, id, { version: version.version }), { glyph: "restore", iconOnly: true }));
-  item.append(summary, create("p", time(version.created_at), "version-meta"));
-  return item;
+  for (const version of versions.toReversed()) {
+    const current = version.version === container.latest_version;
+    const item = create("li", null, "version meta numeric");
+    item.dataset.current = current;
+    const info = create("div", null, "version-meta");
+    info.append(versionLabel(version.version), create("span", bytes(version.size)));
+    const summary = create("div", null, "version-summary");
+    summary.append(info);
+    if (current) summary.append(create("span", "now", "badge current-version"));
+    summary.append(action("恢复到工作区", () => checkout(app, id, { version: version.version }), { glyph: "restore", iconOnly: true }));
+    item.append(summary, create("p", time(version.created_at), "version-meta"));
+    list.append(item);
+  }
+  section.append(list);
+  $("detail-content").replaceChildren(section);
+  $("details").hidden = false;
+  $("details").scrollTop = 0;
 }

@@ -20,29 +20,22 @@ use self::session::Access;
 const CSS_MIME: &str = "text/css; charset=utf-8";
 const JS_MIME: &str = "text/javascript; charset=utf-8";
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
-const ASSETS: &[(&str, &str, &[u8])] = &[
-    (
-        "/",
-        "text/html; charset=utf-8",
-        include_bytes!("ui/index.html"),
-    ),
-    (
-        "/app-icon.png",
-        "image/png",
-        include_bytes!("ui/app-icon.png"),
-    ),
-    ("/style.css", CSS_MIME, include_bytes!("ui/style.css")),
-    (
-        "/components.css",
-        CSS_MIME,
-        include_bytes!("ui/components.css"),
-    ),
-    ("/app.js", JS_MIME, include_bytes!("ui/app.js")),
-    ("/api.js", JS_MIME, include_bytes!("ui/api.js")),
-    ("/progress.js", JS_MIME, include_bytes!("ui/progress.js")),
-    ("/view.js", JS_MIME, include_bytes!("ui/view.js")),
-    ("/widgets.js", JS_MIME, include_bytes!("ui/widgets.js")),
-];
+
+fn asset(url: &str) -> Option<Reply> {
+    let (data, mime): (&[u8], &str) = match url {
+        "/" => (include_bytes!("ui/index.html"), "text/html; charset=utf-8"),
+        "/app-icon.png" => (include_bytes!("ui/app-icon.png"), "image/png"),
+        "/style.css" => (include_bytes!("ui/style.css"), CSS_MIME),
+        "/components.css" => (include_bytes!("ui/components.css"), CSS_MIME),
+        "/app.js" => (include_bytes!("ui/app.js"), JS_MIME),
+        "/api.js" => (include_bytes!("ui/api.js"), JS_MIME),
+        "/progress.js" => (include_bytes!("ui/progress.js"), JS_MIME),
+        "/view.js" => (include_bytes!("ui/view.js"), JS_MIME),
+        "/widgets.js" => (include_bytes!("ui/widgets.js"), JS_MIME),
+        _ => return None,
+    };
+    Some(file(data, mime))
+}
 
 struct Ui {
     root: RwLock<PathBuf>,
@@ -118,9 +111,9 @@ fn route(state: &Ui, request: &mut Request) -> Result<Reply> {
         return Err(http_error(403, "invalid loopback origin"));
     }
     if request.method() == &Method::Get
-        && let Some((_, mime, data)) = ASSETS.iter().find(|(url, ..)| *url == request.url())
+        && let Some(response) = asset(request.url())
     {
-        return Ok(file(*data, mime));
+        return Ok(response);
     }
     match (request.method(), request.url()) {
         (Method::Post, "/access") => state.access.authorize(request),

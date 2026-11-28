@@ -48,11 +48,10 @@ fn workspace_path(path: Option<std::path::PathBuf>) -> Result<std::path::PathBuf
     if let Some(path) = path {
         return Ok(path);
     }
-    if let Some(path) = configured_workspace()? {
+    let configured = configured_workspace()?
+        .or_else(|| std::env::var_os("ZXS_WORKSPACE").map(std::path::PathBuf::from));
+    if let Some(path) = configured {
         return Ok(path);
-    }
-    if let Some(path) = std::env::var_os("ZXS_WORKSPACE") {
-        return Ok(path.into());
     }
     #[cfg(windows)]
     return commands::default_workspace();
@@ -122,12 +121,6 @@ fn execute_remote(root: &std::path::Path, remote: &Remote, command: Command) -> 
             warn_bundle_conflicts(&workspace);
             emit(result)
         }
-        command => run_container_command(root, remote, command),
-    }
-}
-
-fn run_container_command(root: &std::path::Path, remote: &Remote, command: Command) -> Result<()> {
-    match command {
         Command::Mkdir { folder } => emit(remote.create_folder(&Folder { folder })?.0),
         Command::MvFolder { from, to } => {
             let (moved, report) = Workspace::move_folder(root, remote, &FolderMove { from, to })?;

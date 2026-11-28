@@ -76,10 +76,12 @@ pub(crate) fn rename_new(source: &Path, target: &Path) -> io::Result<()> {
 }
 
 pub fn sync_parent(path: &Path) -> Result<()> {
-    let directory = parent(path)?;
-    #[cfg(unix)]
-    fs::File::open(directory)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = directory;
+    sync_directory(parent(path)?)
+}
+
+pub fn sync_directory(directory: &Path) -> Result<()> {
+    if cfg!(unix) {
+        fs::File::open(directory)?.sync_all()?;
+    }
     Ok(())
 }

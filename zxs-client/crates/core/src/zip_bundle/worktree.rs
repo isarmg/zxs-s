@@ -1,36 +1,45 @@
 use std::{fs, io::ErrorKind, path::Path};
 
 use crate::{
-    domain::{
-        BundlePlan, ContentHashes, EntryKind, Error, Member, MemberHashes, Result, Snapshot, TxId,
-    },
+    domain::{BundlePlan, ContentHashes, EntryKind, Error, Member, MemberHashes, Result, Snapshot},
     store::{
         digest,
-        layout::{checked_join, kind, move_new, publish_staged_file, stamp, sync_parent},
+        layout::{
+            TempDir, checked_join, kind, move_new, publish_staged_file, stamp, sync_directory,
+            sync_parent,
+        },
     },
 };
 
-#[derive(Clone, Copy)]
-pub struct BundleInstall<'a> {
-    pub stage: &'a Path,
-    pub slot: &'a TxId,
-    pub backup: Option<&'a Path>,
-}
-
-pub fn apply_bundle(
+pub fn finish_bundle(
     root: &Path,
     plan: &BundlePlan,
-    install: BundleInstall<'_>,
+    install: Option<(&TempDir, Option<&Path>)>,
 ) -> Result<(Snapshot, ContentHashes)> {
-    retain_members(root, plan, install.backup)?;
-    fs::create_dir_all(root)?;
+    let source = if let Some((stage, backup)) = install {
+        retain_members(root, plan, backup)?;
+        fs::create_dir_all(root)?;
+        Some((stage.child("expanded"), stage.id()?))
+    } else {
+        // The fresh checkout is still in its private expansion directory.
+        sync_directory(root)?;
+        None
+    };
     let mut members = Vec::new();
     let mut hashes = MemberHashes::new();
     for (member, entry) in &plan.members {
-        let target = checked_join(root, member)?;
+        let target = if source.is_some() {
+            checked_join(root, member)?
+        } else {
+            root.join(member.as_str())
+        };
         let stamp = match entry {
             EntryKind::Directory => {
-                fs::create_dir_all(&target)?;
+                if source.is_some() {
+                    fs::create_dir_all(&target)?;
+                } else {
+                    sync_directory(&target)?;
+                }
                 None
             }
             EntryKind::File => {
@@ -39,15 +48,15 @@ pub fn apply_bundle(
                     .get(member)
                     .and_then(|change| change.new.as_ref())
                     .ok_or_else(|| edited(&target))?;
-                match kind(&target)? {
-                    None => publish_staged_file(
-                        &checked_join(install.stage, member)?,
-                        &target,
-                        install.slot,
-                        next,
-                    )?,
-                    Some(EntryKind::File) if digest::file(&target)? == *next => {}
-                    Some(_) => return Err(edited(&target)),
+                if let Some((staged, slot)) = &source {
+                    match kind(&target)? {
+                        None => {
+                            let file = staged.join(member.as_str());
+                            publish_staged_file(&file, &target, slot, next)?;
+                        }
+                        Some(EntryKind::File) if digest::file(&target)? == *next => {}
+                        Some(_) => return Err(edited(&target)),
+                    }
                 }
                 hashes.insert(member.clone(), next.clone());
                 Some(stamp(&target)?)
