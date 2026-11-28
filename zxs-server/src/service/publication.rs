@@ -47,7 +47,12 @@ impl State {
         stages: &mut [StageGuard],
         prepared: Prepared<'_>,
     ) -> Result<Vec<PathBuf>> {
-        let mut metadata = self.store.prepare_metadata(pending)?;
+        let (archives, restored) = match prepared {
+            Prepared::None => (None, None),
+            Prepared::Restore(detail) => (None, Some(detail)),
+            Prepared::Archives(archives) => (Some(archives), None),
+        };
+        let mut metadata = self.store.prepare_metadata(pending, restored)?;
         let recorded = self.store.start(pending);
         if recorded.is_ok() || !matches!(self.store.journal(pending).try_exists(), Ok(false)) {
             for stage in stages.iter_mut().chain(metadata.iter_mut()) {
@@ -58,11 +63,6 @@ impl State {
             recorded?;
         }
         self.mark_on_error((|| {
-            let (archives, restored) = match prepared {
-                Prepared::None => (None, None),
-                Prepared::Restore(detail) => (None, Some(detail)),
-                Prepared::Archives(archives) => (Some(archives), None),
-            };
             let mut cleanup = self.store.apply(pending, archives)?;
             self.db.write(|tx| {
                 db::apply_change(tx, pending, restored, archives.unwrap_or_default())

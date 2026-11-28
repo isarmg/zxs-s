@@ -49,7 +49,7 @@ fn stage_publish(store: &Store, commit: &Commit, renamed: bool) -> Result<()> {
             commit: Box::new(commit.clone()),
         },
     };
-    store.prepare_metadata(&pending)?;
+    store.prepare_metadata(&pending, None)?;
     store.start(&pending)?;
     stage.journaled();
     if renamed {
@@ -121,7 +121,7 @@ fn replay_prune_after_a_partial_removal() -> Result<()> {
         },
         "c",
     )?;
-    let _metadata = store.prepare_metadata(&pending)?;
+    let _metadata = store.prepare_metadata(&pending, None)?;
     store.start(&pending)?;
     fs::remove_dir_all(Layout::version(&path, VersionNum::FIRST))?;
     assert!(store.snapshot(&path).is_err());
@@ -213,7 +213,11 @@ fn recycle_and_restore_are_idempotent() -> Result<()> {
             .join("v000001/PHOTO.JPG")
             .is_file()
     );
-    let _metadata = store.prepare_metadata(&restore)?;
+    let restored = Detail {
+        container: commit.container.clone(),
+        versions,
+    };
+    let _metadata = store.prepare_metadata(&restore, Some(&restored))?;
     store.apply(&restore, None)?;
     let mut online = store.clone();
     online.paths.recycle_disks.clear();
@@ -380,7 +384,7 @@ fn replay_same_disk_container_move_preserves_the_original_name() -> Result<()> {
         },
         "f",
     )?;
-    let mut metadata = store.prepare_metadata(&patch)?;
+    let mut metadata = store.prepare_metadata(&patch, None)?;
     store.start(&patch)?;
     for stage in metadata.as_mut_slice() {
         stage.journaled();

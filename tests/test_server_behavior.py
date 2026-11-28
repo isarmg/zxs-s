@@ -874,6 +874,31 @@ class ServerBehavior(ServerCase):
         self.assertEqual(self.zxs.http("GET", f"/containers/{cid}/versions/2/payload", 200)[0], b"version two")
         self.assertEqual(self.append(cid, 2, b"version three")["version"]["version"], 3)
 
+    def test_restore_to_another_disk_preserves_the_pruned_history_range(self):
+        t = self.zxs
+        cid = self.create("/disk1/docs", "retained.txt", b"one")["container"]["container_id"]
+        second = self.append(cid, 1, b"two")["version"]
+        third = self.append(cid, 2, b"three")["version"]
+        t.stop()
+        self.assertIn("Pruned 1 versions", t.offline("prune", "--keep-last", 2, "--container", cid))
+        t.start()
+        t.login_session()
+
+        archived = t.http("DELETE", f"/containers/{cid}", 200)[0]
+        rid = archived["recycle"]["recycle_id"]
+        restored = t.http("POST", f"/recycle/{rid}/restore", 200,
+                          {"folder": "/disk2/recovered", "name": "renamed.txt"})[0]
+        self.assertEqual(restored["container_id"], cid)
+        metadata = json.loads((t.path(restored) / ".zxs").read_text())
+        self.assertEqual(metadata["first_retained_version"], 2)
+        self.assertEqual(self.detail(cid)["versions"], [second, third])
+        t.http("GET", f"/containers/{cid}/versions/1/payload", 404)
+        for version, payload in ((2, b"two"), (3, b"three")):
+            self.assertEqual(t.http("GET", f"/containers/{cid}/versions/{version}/payload", 200)[0], payload)
+        t.stop()
+        self.assertIn("Index rebuilt", t.offline("rebuild-index"))
+        self.assertIn("Verified 2 versions", t.offline("verify"))
+
     def test_invalid_prune_arguments_leave_index_unopened(self):
         t = self.zxs
         first = self.create("/disk1/docs", "history.txt", b"first")
