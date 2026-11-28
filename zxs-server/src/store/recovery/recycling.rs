@@ -139,11 +139,10 @@ impl Store {
             Self::check_metadata(&destination, container)?;
             return Ok(None);
         }
-        require_container(&source, &container.id)?;
+        Self::check_metadata(&source, container)?;
         mkdir(parent(&destination)?)?;
         let detached = self.trash_entry(entry, tx)?;
         rename(&source, &destination)?;
-        Self::check_metadata(&destination, container)?;
         Ok(Some(detached))
     }
 

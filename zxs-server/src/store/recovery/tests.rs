@@ -6,7 +6,7 @@ use crate::{
         FolderPath, METADATA_LIMIT, Pending, RecycleId, RecycleInfo, Recycled, Result, TxId,
         Version, VersionNum, tree_recycle,
     },
-    store::DiskKind,
+    store::{DiskKind, fs_ops::atomic_json},
     test_support::TestDir,
 };
 
@@ -203,7 +203,7 @@ fn recycle_and_restore_are_idempotent() -> Result<()> {
         "e",
     )?;
     let disk = commit.container.folder.disk()?;
-    let (_restore_stage, versions) = store.prepare_restore(&entry, &disk, &restore.tx_id)?;
+    let (mut restore_stage, versions) = store.prepare_restore(&entry, &disk, &restore.tx_id)?;
     assert_eq!(versions, vec![commit.version.clone()]);
     assert!(recycled_path.join("PHOTO.JPG/v000001/PHOTO.JPG").is_file());
     assert!(
@@ -218,12 +218,26 @@ fn recycle_and_restore_are_idempotent() -> Result<()> {
         versions,
     };
     let _metadata = store.prepare_metadata(&restore, Some(&restored))?;
+    store.start(&restore)?;
+    restore_stage.mark_journaled();
+    let metadata = Layout::metadata(&store.paths.staged_tree(&disk, &restore.tx_id));
+    let mut stale = restored.container.metadata(VersionNum::FIRST);
+    stale.updated_at += 1;
+    atomic_json(&metadata, &stale)?;
+    assert!(matches!(
+        store.apply(&restore, None),
+        Err(crate::domain::Error::Recovery)
+    ));
+    assert!(recycled_path.is_dir());
+    assert!(!store.paths.container(&commit.container).exists());
+    atomic_json(&metadata, &restored.container.metadata(VersionNum::FIRST))?;
     store.apply(&restore, None)?;
     let mut online = store.clone();
     online.paths.recycle_disks.clear();
     assert_eq!(online.apply(&restore, None)?, Vec::<PathBuf>::new());
     assert!(!recycled_path.exists());
     assert_eq!(fs::read(payload)?, b"photo");
+    store.end(&restore)?;
     Ok(())
 }
 

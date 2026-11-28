@@ -169,7 +169,12 @@ impl Workspace {
                 return Ok(None);
             };
             if entry == EntryKind::Directory && install.kind == EntryKind::Directory {
-                return Ok(None);
+                return match install.prior_here().map(|track| &track.snapshot) {
+                    Some(Snapshot::File(_)) if install.choice != Checkout::Backup => {
+                        Err(Error::CheckoutConflict)
+                    }
+                    _ => Ok(None),
+                };
             }
             if !install.owns_target() {
                 return Err(occupied_path(&install.path));
@@ -247,15 +252,13 @@ impl Workspace {
     ) -> Result<CheckoutResult> {
         let bundle = matches!(snapshot, Snapshot::Bundle(_));
         let restored_from = job.restored_against.as_ref().map(|_| job.version.number);
-        let (version, blake3) = job.restored_against.map_or_else(
-            || {
-                (
-                    job.version.number,
-                    bundle.then(|| job.version.blake3.clone()),
-                )
-            },
-            |base| (base.version, base.blake3),
-        );
+        let (version, blake3) = match job.restored_against {
+            Some(base) => (base.version, base.blake3),
+            None => (
+                job.version.number,
+                bundle.then(|| job.version.blake3.clone()),
+            ),
+        };
         self.db.save_track(
             &Track {
                 path: job.install.local.clone(),
@@ -290,13 +293,11 @@ impl Install {
         if self.choice == Checkout::Backup && self.owns_target() {
             return Ok(());
         }
-        if let Some(track) = self.prior_here() {
-            if matches!(&track.hashes, ContentHashes::File(hash) if hash == current) {
-                return Ok(());
-            }
-            return Err(Error::CheckoutConflict);
+        match self.prior_here().map(|track| &track.hashes) {
+            Some(ContentHashes::File(hash)) if hash == current => Ok(()),
+            Some(_) => Err(Error::CheckoutConflict),
+            None => Err(occupied_path(&self.path)),
         }
-        Err(occupied_path(&self.path))
     }
 }
 

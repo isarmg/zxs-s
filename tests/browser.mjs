@@ -425,6 +425,58 @@ test("refresh preserves the newer file selection while its details are loading",
   }
 });
 
+async function checkLateRefreshFailure(t, heldAction) {
+  let rejectListing = false;
+  const fixture = await startFixture(t, { observeServer(request, response) {
+    const url = new URL(request.url, "http://localhost");
+    if (rejectListing && request.method === "GET" && url.pathname === "/containers" && url.searchParams.has("folder")) {
+      rejectListing = false;
+      response.writeHead(502, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ message: "fixture listing unavailable" }));
+    }
+  } });
+  const page = await fixture.browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const alert = dialog.getByRole("alert");
+  await page.goto(fixture.entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await button("原件.txt").click();
+  await button("恢复到工作区").waitFor();
+
+  const refresh = button("刷新");
+  const { response, release } = await holdApiResponse(page, request => request.action === heldAction);
+  try {
+    rejectListing = true;
+    await refresh.click();
+    assert.equal(await response, heldAction === "session" ? 200 : 502);
+    await button("添加标签").click();
+    const tags = dialog.getByRole("textbox", { name: "标签，用逗号分隔", exact: true });
+    await tags.fill("尚未保存的标签");
+    release();
+    await page.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
+    assert.equal(await tags.inputValue(), "尚未保存的标签");
+    assert.ok(await alert.isHidden());
+    assert.equal(rejectListing, false);
+    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+
+    rejectListing = true;
+    await refresh.click();
+    await dialog.getByRole("heading", { name: "操作失败", exact: true }).waitFor();
+    await alert.getByText(/fixture listing unavailable/).waitFor();
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+}
+
+test("a late file list error leaves a newer tag editor alone", { timeout: 30_000 },
+  t => checkLateRefreshFailure(t, "list"));
+test("a refresh error also leaves a tag editor opened during its session check alone", { timeout: 30_000 },
+  t => checkLateRefreshFailure(t, "session"));
+
 test("saving an unchanged folder leaves the local mirror untouched but a case-only rename still runs", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source, mirror } = fixture;

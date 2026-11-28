@@ -70,7 +70,7 @@ function select(view, folder) {
   return load();
 }
 
-async function load(append = false) {
+async function load(append = false, version = getDialogVersion()) {
   const cursor = append ? state.cursor : null;
   if (append && !cursor) return;
   if (!append) resetPagination();
@@ -100,7 +100,7 @@ async function load(append = false) {
     if (id !== state.listRequest || error.status === 401) {
       return;
     }
-    report(error.message);
+    report(error.message, version);
     if (error.status === 404 && state.view === "files" && state.folder !== "/") return select("files");
   } finally {
     if (id === state.listRequest) $("table").removeAttribute("aria-busy");
@@ -125,10 +125,10 @@ async function recoverConnection(current) {
   }
 }
 
-async function refresh(checkSession = true) {
+async function refresh(checkSession = true, version = getDialogVersion()) {
   if (checkSession && setConnection(await api("session"))) return select(state.view);
   const { selectedFile, detailRequest } = state;
-  if (await load() && selectedFile && detailRequest === state.detailRequest) {
+  if (await load(false, version) && selectedFile && detailRequest === state.detailRequest) {
     await detail(selectedFile.container_id);
   }
 }
@@ -168,7 +168,7 @@ async function syncLocal() {
   if (!result || origin.target !== getTarget()) return;
   state.bundleWarnings = result.bundle_warnings;
   if (!result.password_rejected && !result.inventory_incomplete) {
-    await refresh(false);
+    await refresh(false, origin.dialog);
   }
   if (origin.target !== getTarget()) return;
   const counts = [];
