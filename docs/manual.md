@@ -8,7 +8,7 @@
 
 ### 1. 工作区、本机配置与移动端缓存位置
 
-- **工作区默认路径**：Windows 默认使用系统桌面下的 `ZXS-S-Workspace`；macOS 和 Linux 默认使用启动时的当前目录。
+- **工作区默认路径**：Windows 默认使用系统桌面下的 `zxs-s-workspace`；macOS 和 Linux 默认使用启动时的当前目录。
 - **切换与搬移**：可在 `zxs-cli ui` 的「工作区 → 选择工作区」中选定任意已有目录并持久保存。命令行显式传入 `--workspace <目录>` 优先级最高；尚未保存工作区位置时可用环境变量 `ZXS_WORKSPACE` 指定默认值。搬移工作区时先关闭客户端与编辑器，用系统文件管理器移动含 `.zxs/` 在内的整个目录，再重新选择新位置。
 - **桌面本机配置目录**：Linux `~/.config/zxs/`（或 `$XDG_CONFIG_HOME/zxs`）· macOS `~/Library/Application Support/ZXS/` · Windows `%APPDATA%\ZXS\`（可用 `ZXS_CONFIG_DIR` 覆盖），存放 `profile.json`（`0600` 权限）与 `workspace-location.json`。
 - **移动端凭据与缓存**：iOS 使用 Keychain、Android 使用系统 Keystore（AES-256-GCM）保存凭据；应用私有 `cache/documents/` 与 `members/` 分别缓存原件与解压的 ZIP 成员，常规上限各为 64 份 / 512 MiB，重开时校验长度与 BLAKE3。已安装早期调试签名版 Android APK 的设备，首次切换正式版前需先卸载旧应用。

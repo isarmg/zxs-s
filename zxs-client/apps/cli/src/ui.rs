@@ -9,7 +9,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex, RwLock},
+    sync::{Mutex, RwLock},
 };
 
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
@@ -59,20 +59,20 @@ pub fn run(root: &Path) -> Result<()> {
         Err(error) if error.kind() == ErrorKind::NotFound => std::path::absolute(root)?,
         Err(error) => return Err(error.into()),
     };
-    let server = Arc::new(Server::http("127.0.0.1:0").map_err(|error| invalid(error.to_string()))?);
+    let server = Server::http("127.0.0.1:0").map_err(|error| invalid(error.to_string()))?;
     let address = server
         .server_addr()
         .to_ip()
         .ok_or_else(|| invalid("loopback address required"))?;
     let (access, secret) = Access::new(address.port())?;
-    let state = Arc::new(Ui {
+    let state = Ui {
         root: RwLock::new(root),
         address,
         access,
         auth: Mutex::new(None),
         targets: RandomState::new(),
         transfers: progress::Transfers::default(),
-    });
+    };
     let url = format!("http://{address}/#{secret}");
     println!("{url}");
     if let Err(error) = open_browser(&url) {
@@ -80,9 +80,7 @@ pub fn run(root: &Path) -> Result<()> {
     }
     std::thread::scope(|scope| {
         for _ in 0..12 {
-            let state = Arc::clone(&state);
-            let server = Arc::clone(&server);
-            scope.spawn(move || {
+            scope.spawn(|| {
                 for incoming in server.incoming_requests() {
                     if let Err(error) = dispatch(&state, incoming) {
                         eprintln!("local UI: {error}");

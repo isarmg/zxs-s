@@ -21,7 +21,7 @@ pub(crate) fn default_workspace() -> zxs_core::Result<PathBuf> {
 
     let desktop = SHGetKnownFolderPath(&co::KNOWNFOLDERID::Desktop, co::KF::DEFAULT, None)
         .map_err(|error| zxs_core::invalid(format!("无法读取 Windows 桌面目录 · {error}")))?;
-    let workspace = PathBuf::from(desktop).join("ZXS-S-Workspace");
+    let workspace = PathBuf::from(desktop).join("zxs-s-workspace");
     std::fs::create_dir_all(&workspace)?;
     Ok(workspace)
 }

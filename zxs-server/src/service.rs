@@ -47,14 +47,14 @@ pub struct State {
 }
 
 impl State {
-    pub fn initialize(store: Store, mut config: Config, lock: File) -> Result<()> {
+    pub fn initialize(mut store: Store, mut config: Config, lock: File) -> Result<()> {
         store.extend_registrations(&mut config)?;
+        store.bind_online(&config)?;
         let state = Self::open(store, config, lock, true)?;
         state.store.save_config(&state.config)
     }
 
-    pub fn open(mut store: Store, config: Config, lock: File, rebuild: bool) -> Result<Self> {
-        store.bind_online(&config)?;
+    pub fn open(store: Store, config: Config, lock: File, rebuild: bool) -> Result<Self> {
         store.prepare()?;
         let db = open_index(&store, rebuild)?;
         Ok(Self {

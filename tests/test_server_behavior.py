@@ -1007,7 +1007,7 @@ class ServerBehavior(ServerCase):
         self.assertIn("Index rebuilt", t.offline("rebuild-index"))
         self.assertIn("Verified 2 versions", t.offline("verify"))
 
-    def test_invalid_import_source_preserves_the_index_and_pending_transaction(self):
+    def test_invalid_import_preserves_the_index_and_pending_transaction(self):
         t = self.zxs
         original = self.create("/disk1", "original.txt", b"keep original")["container"]
         t.stop()
@@ -1022,18 +1022,33 @@ class ServerBehavior(ServerCase):
         collision = t.root / "collision"
         (collision / "Cafe\u0301").mkdir(parents=True)
         (collision / "Café").mkdir()
-        target = t.data / "disk2/Import"
-        for source in (t.root / "missing", collision):
-            with self.subTest(source=source.name):
-                t.local(SERVER, ["--data-dir", t.data, "import", source, "--folder", "/disk2/Import"], expected=1)
-                self.assertEqual(index.read_bytes(), saved_index)
-                self.assertTrue(journal.is_file())
-                self.assertFalse((t.data / "disk1/Pending").exists())
-                self.assertFalse(target.exists())
-
         valid = t.root / "valid"
         (valid / "Empty").mkdir(parents=True)
         (valid / "new.txt").write_bytes(b"imported")
+        disk = t.data / "disk2"
+        offline = disk.rename(t.root / "offline")
+        for source, folder, error in (
+            (t.root / "missing", "/disk1/Import", "No such file or directory"),
+            (collision, "/disk1/Import", "import names collide"),
+            (valid, "/", "select a registered data disk"),
+            (valid, "/absent", "unknown data disk: absent"),
+            (valid, "/disk2/Import", "unknown data disk: disk2"),
+        ):
+            with self.subTest(source=source.name, folder=folder):
+                result = subprocess.run(
+                    [SERVER, "--data-dir", t.data, "import", source, "--folder", folder],
+                    env=t.env, text=True, capture_output=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(index.read_bytes(), saved_index)
+                self.assertTrue(journal.is_file())
+                self.assertFalse((t.data / "disk1/Pending").exists())
+                self.assertFalse((t.data / "disk1/Import").exists())
+                self.assertFalse((offline / "Import").exists())
+
+        offline.rename(disk)
+        target = disk / "Import"
         self.assertIn("Imported 1 containers", t.offline("import", valid, "--folder", "/disk2/Import"))
         self.assertTrue((t.data / "disk1/Pending").is_dir())
         self.assertFalse(journal.exists())

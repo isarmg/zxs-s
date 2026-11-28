@@ -17,7 +17,7 @@
     </Property>
 
     <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="ZxsAppData" Name="ZXS-S">
+      <Directory Id="ZxsAppData" Name="zxs-s">
         <Directory Id="INSTALLFOLDER" Name="client">
           <Component Id="ZxsClient" Guid="57d6c39a-8a8f-4477-8c7d-e0fe642ec8f1">
             <File Id="ZxsExecutable" Source="$(var.ZxsBinary)" Name="zxs-cli.exe" />

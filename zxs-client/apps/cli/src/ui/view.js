@@ -46,10 +46,9 @@ export function empty(text, glyph) {
   $("empty").hidden = false;
 }
 
-const audioExtension = /\.(mp3|wav|ogg|m4a|aac|flac)$/i;
 function fileKind(name) {
   if (isZipName(name)) return "archive";
-  if (audioExtension.test(name) || /\.(mp4|webm|mov|mkv|m4v|jpe?g|png|gif|webp|avif|heic|tiff?)$/i.test(name)) return "media";
+  if (/\.(mp3|wav|ogg|m4a|aac|flac|mp4|webm|mov|mkv|m4v|jpe?g|png|gif|webp|avif|heic|tiff?)$/i.test(name)) return "media";
   return "file";
 }
 

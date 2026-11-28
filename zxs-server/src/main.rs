@@ -82,7 +82,6 @@ fn run(args: Args) -> Result<()> {
     if matches!(args.command, Command::Init) {
         return init(&args.data_dir, args.recycle_dir.as_deref());
     }
-    let verify = matches!(args.command, Command::Verify);
     let (mut store, mut config, lock) = configured(&args.data_dir)?;
     if matches!(args.command, Command::ResetPassword) {
         let _lock = lock;
@@ -97,16 +96,12 @@ fn run(args: Args) -> Result<()> {
         .num_threads(threads)
         .build_global()
         .map_err(|error| Error::Config(error.to_string()))?;
-    if verify {
-        store.bind_online(&config)?;
-        println!("Verified {} versions", service::verify(&store)?);
-        return Ok(());
-    }
-    let open = |rebuild| State::open(store, config, lock, rebuild);
+    store.bind_online(&config)?;
+    let open = |store, rebuild| State::open(store, config, lock, rebuild);
     match args.command {
-        Command::Serve { listen } => run_online(open(true)?, listen, threads),
+        Command::Serve { listen } => run_online(open(store, true)?, listen, threads),
         Command::SyncDisks => {
-            if open(false)?.sync_disks()? {
+            if open(store, false)?.sync_disks()? {
                 println!("Disk registrations updated");
             } else {
                 println!("No new disks to register");
@@ -114,9 +109,10 @@ fn run(args: Args) -> Result<()> {
             Ok(())
         }
         Command::Import { source, folder } => {
+            store.paths.data_disk(&folder)?;
             let items = Import::scan(&source, &folder)?;
-            let state = open(true)?;
-            println!("Imported {} containers", state.import(items, &folder)?);
+            let state = open(store, true)?;
+            println!("Imported {} containers", state.import(items)?);
             Ok(())
         }
         Command::Prune {
@@ -126,16 +122,20 @@ fn run(args: Args) -> Result<()> {
             let id = container.map(ContainerId::parse).transpose()?;
             let keep = NonZeroUsize::new(keep_last)
                 .ok_or_else(|| invalid("keep-last must be at least 1"))?;
-            let state = open(true)?;
+            let state = open(store, true)?;
             println!("Pruned {} versions", state.prune(keep, id)?);
             Ok(())
         }
+        Command::Verify => {
+            println!("Verified {} versions", service::verify(&store)?);
+            Ok(())
+        }
         Command::RebuildIndex => {
-            let _state = open(true)?;
+            let _state = open(store, true)?;
             println!("Index rebuilt");
             Ok(())
         }
-        Command::Init | Command::Verify | Command::ResetPassword => Err(Error::Recovery),
+        Command::Init | Command::ResetPassword => Err(Error::Recovery),
     }
 }
 

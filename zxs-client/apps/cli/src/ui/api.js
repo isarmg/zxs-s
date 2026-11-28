@@ -200,12 +200,11 @@ function pathFields(name, folder, directoryLabel = "目录路径") {
 function showPathUpdate(result, canReport, success = "已保存。") {
   if (!result) return;
   const { issues } = result;
-  if (issues.length) {
-    if (canReport()) {
-      const messages = issues.map(issue => create("p", issue.path + " — " + issue.reason));
-      dialog("服务器已保存，本地镜像有待处理项", messages, { dismiss: "关闭" });
-    }
-  } else show(success);
+  if (!issues.length) show(success);
+  else if (canReport()) {
+    const messages = issues.map(issue => create("p", issue.path + " — " + issue.reason));
+    dialog("服务器已保存，本地镜像有待处理项", messages, { dismiss: "关闭" });
+  }
   return recoverAfterReport(result);
 }
 

@@ -11,7 +11,7 @@ use super::{
     Track, Workspace, browse::has_manifest, checkout::Selection, local_state, zip_bundle,
 };
 use crate::{
-    domain::{ContainerId, Filter, Snapshot},
+    domain::{Filter, Snapshot},
     transport::DownloadVersion,
 };
 
@@ -74,7 +74,7 @@ impl Workspace {
                 });
             }
         }
-        self.sync_pending(remote, pending, &mut report)?;
+        self.sync_pending(pending, |entry| self.sync_entry(remote, entry, &mut report))?;
         report.bundle_warnings = self.bundle_warnings()?;
         Ok(report)
     }
@@ -95,32 +95,38 @@ impl Workspace {
             .chain(children.iter().map(|child| &child.folder))
         {
             let local = LocalPath::parse(folder.as_str().trim_start_matches('/'))?;
-            if self.sync_folder(&local, &tracked).is_err() {
-                blocked.insert(folder, local);
+            if self.sync_folder(&local, Some(&tracked)).is_err() {
+                blocked.insert(folder, Some(local));
             } else {
                 directories.insert(local);
             }
         }
-        let mut deferred = self.sync_inventory(remote, folder, &blocked, &mut report)?;
-        let mut delayed: Vec<_> = deferred
-            .extract_if(.., |entry| blocked.contains_key(&entry.folder))
-            .collect();
-        self.sync_pending(remote, deferred, &mut report)?;
-        if !blocked.is_empty() {
-            let tracked = self.db.reserved_paths()?;
-            blocked.retain(|_, local| match self.sync_folder(local, &tracked) {
-                Ok(()) => {
-                    directories.insert(local.clone());
-                    false
+        let deferred = self.sync_inventory(remote, folder, &blocked, &mut report)?;
+        let mut retry_folder = |local: LocalPath, report: &mut SyncReport| {
+            if let Err(error) = self.sync_folder(&local, None) {
+                report.record_sync(local.into(), Err(error));
+                return false;
+            }
+            directories.insert(local);
+            true
+        };
+        // A blocked folder keeps its path until its first dependent is processed.
+        // None caches a failure already reported.
+        self.sync_pending(deferred, |entry| {
+            if let Some(slot) = blocked.get_mut(&entry.folder) {
+                if !slot
+                    .take()
+                    .is_some_and(|path| retry_folder(path, &mut report))
+                {
+                    return;
                 }
-                Err(error) => {
-                    report.record_sync(local.as_str().into(), Err(error));
-                    true
-                }
-            });
+                blocked.remove(&entry.folder);
+            }
+            self.sync_entry(remote, entry, &mut report);
+        })?;
+        for local in blocked.into_values().flatten() {
+            retry_folder(local, &mut report);
         }
-        delayed.retain(|entry| !blocked.contains_key(&entry.folder));
-        self.sync_pending(remote, delayed, &mut report)?;
         let mut warnings: BTreeSet<_> = self.bundle_warnings()?.into_iter().collect();
         warnings.extend(self.manifests_in(directories)?);
         report.bundle_warnings = warnings.into_iter().collect();
@@ -131,7 +137,7 @@ impl Workspace {
         &self,
         remote: &Remote,
         folder: &FolderPath,
-        blocked: &BTreeMap<&FolderPath, LocalPath>,
+        blocked: &BTreeMap<&FolderPath, Option<LocalPath>>,
         report: &mut SyncReport,
     ) -> Result<Vec<Container>> {
         let mut filter = Filter {
@@ -150,7 +156,12 @@ impl Workspace {
                 result => result?,
             };
             for entry in page.containers {
-                if blocked.contains_key(&entry.folder) || self.sync_occupant(&entry)?.is_some() {
+                if blocked.contains_key(&entry.folder)
+                    || self
+                        .db
+                        .occupant(&self.destination(&entry)?, &entry.container_id)?
+                        .is_some()
+                {
                     deferred.push(entry);
                 } else {
                     self.sync_entry(remote, &entry, report);
@@ -163,16 +174,10 @@ impl Workspace {
         }
     }
 
-    fn sync_occupant(&self, entry: &Container) -> Result<Option<ContainerId>> {
-        self.db
-            .occupant(&self.destination(entry)?, &entry.container_id)
-    }
-
     fn sync_pending(
         &self,
-        remote: &Remote,
         entries: Vec<Container>,
-        report: &mut SyncReport,
+        mut apply: impl FnMut(&Container),
     ) -> Result<()> {
         let mut pending: BTreeMap<_, _> = entries
             .into_iter()
@@ -188,9 +193,7 @@ impl Workspace {
                     .and_then(|id| pending.remove(&id));
                 chain.push(entry);
             }
-            for entry in chain.iter().rev() {
-                self.sync_entry(remote, entry, report);
-            }
+            chain.iter().rev().for_each(&mut apply);
         }
         Ok(())
     }
@@ -207,10 +210,16 @@ impl Workspace {
         );
     }
 
-    fn sync_folder(&self, local: &LocalPath, tracked: &BTreeSet<String>) -> Result<()> {
-        if std::iter::successors(Some(local.clone()), LocalPath::parent)
-            .any(|ancestor| tracked.contains(&ancestor.key()))
-        {
+    fn sync_folder(&self, local: &LocalPath, tracked: Option<&BTreeSet<String>>) -> Result<()> {
+        let occupied = match tracked {
+            Some(tracked) => std::iter::successors(Some(local.clone()), LocalPath::parent)
+                .any(|ancestor| tracked.contains(&ancestor.key())),
+            None => self
+                .db
+                .overlapping_path(local, None)?
+                .is_some_and(|path| path.depth() <= local.depth()),
+        };
+        if occupied {
             return Err(Error::LocalConflict("服务器文件夹与本地追踪项同名".into()));
         }
         self.require_outside_bundle(Some(local))?;

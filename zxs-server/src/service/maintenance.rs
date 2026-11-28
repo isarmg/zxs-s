@@ -39,8 +39,7 @@ impl State {
         Ok(removed)
     }
 
-    pub fn import(&self, items: Import, folder: &FolderPath) -> Result<usize> {
-        self.store.paths.data_disk(folder)?;
+    pub fn import(&self, items: Import) -> Result<usize> {
         for folder in items.leaf_folders {
             if !self.db.has_folder(&folder)? {
                 self.edit_folder(Change::CreateFolder { folder })?;

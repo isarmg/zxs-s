@@ -91,10 +91,7 @@ async function load(append = false, version = getDialogVersion()) {
     renderList(app, page, append);
     $("purge-all").hidden = state.view !== "recycle" || !$("rows").rows.length;
     if (state.selectedFile && !fileRow(state.selectedFile.container_id)) closeDetail();
-    else {
-      renderFileActions();
-      markSelection();
-    }
+    else renderSelection();
     return true;
   } catch (error) {
     if (id !== state.listRequest || error.status === 401) {
@@ -209,8 +206,7 @@ async function detail(id, focus = false) {
   if (!state.search && data.container.folder !== state.folder) return closeDetail();
   state.selectedFile = data.container;
   renderDetail(app, data);
-  renderFileActions();
-  markSelection();
+  renderSelection();
   if (focus) $("details").focus({ preventScroll: true });
 }
 
@@ -220,8 +216,7 @@ function closeDetail(restoreFocus = false) {
   state.selectedFile = null;
   $("details").hidden = true;
   $("detail-content").replaceChildren();
-  renderFileActions();
-  markSelection();
+  renderSelection();
   if (restoreFocus && id) fileRow(id)?.querySelector(".file-link").focus({ preventScroll: true });
 }
 
@@ -229,7 +224,8 @@ function fileRow(id) {
   return Array.from($("rows").rows).find(row => row.dataset.rowKey === id);
 }
 
-function markSelection() {
+function renderSelection() {
+  renderFileActions();
   const id = state.selectedFile?.container_id;
   for (const row of $("rows").rows) {
     const current = row.dataset.rowKey === id;

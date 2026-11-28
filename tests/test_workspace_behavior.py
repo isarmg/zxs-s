@@ -22,6 +22,13 @@ def bundle_bytes(rules, files):
     return output.getvalue()
 
 
+def plain_zip(contents):
+    output = BytesIO()
+    with ZipFile(output, "w") as archive:
+        archive.writestr("note.txt", contents)
+    return output.getvalue()
+
+
 class WorkspaceBehavior(ServerCase):
     def checkout(self, cid, workspace=None, *flags):
         t = self.zxs
@@ -436,13 +443,6 @@ class WorkspaceBehavior(ServerCase):
 
     def test_sync_preserves_files_deleted_while_downloading(self):
         t = self.zxs
-
-        def plain_zip(contents):
-            output = BytesIO()
-            with ZipFile(output, "w") as archive:
-                archive.writestr("note.txt", contents)
-            return output.getvalue()
-
         pending = {}
 
         def during_download(request, response, _body):
@@ -1280,6 +1280,60 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual((t.b / "disk1/renamed").read_bytes(), b"original")
         self.assertEqual((t.b / "disk1/a.txt").read_bytes(), b"replacement")
         self.assertEqual((t.b / "disk1/b.txt").read_bytes(), b"renamed file")
+
+    def test_directory_sync_resolves_a_chain_of_reused_parent_paths(self):
+        t = self.zxs
+        first_zip, second_zip = map(plain_zip, ("first ZIP version", "second ZIP version"))
+        leaf = self.create("/disk1", "a.txt", b"leaf")["container"]["container_id"]
+        middle = self.create("/disk1", "b.zip", first_zip)["container"]["container_id"]
+        ancestor = self.create("/disk1", "c.txt", b"ancestor")["container"]["container_id"]
+        payloads = []
+
+        def trace(request, _response, _data):
+            if request.command == "GET" and request.path.endswith("/payload"):
+                payloads.append(request.path)
+            return True
+
+        with proxy_requests(t.port, trace) as endpoint:
+            t.cli(t.a, "login", endpoint)
+            for workspace in (t.a, t.b, t.c):
+                for cid in (leaf, middle, ancestor):
+                    self.checkout(cid, workspace)
+            (t.b / "disk1/c.txt").write_bytes(b"unsaved local edits")
+            (t.c / "disk1/c.txt").unlink()
+            t.http("PATCH", f"/containers/{ancestor}", 200, {"name": "moved.txt"})
+            t.http("PATCH", f"/containers/{middle}", 200, {"folder": "/disk1/c.txt/nested"})
+            t.http("PATCH", f"/containers/{leaf}", 200, {"folder": "/disk1/b.zip/nested"})
+            self.append(middle, 1, second_zip)
+            extra = self.create("/disk1/c.txt/nested", "extra.zip", first_zip)["container"]["container_id"]
+            t.http("POST", "/folders", 201, {"folder": "/disk1/b.zip/empty"})
+
+            payloads.clear()
+            report = t.cli(t.a, "sync", "--folder", "/disk1")
+            self.assertEqual((report["updated"], report["issues"]), (4, []))
+            self.assertCountEqual(payloads, [f"/containers/{middle}/versions/2/payload",
+                                             f"/containers/{extra}/versions/1/payload"])
+            self.assertEqual((t.a / "disk1/b.zip/nested/a.txt").read_bytes(), b"leaf")
+            self.assertEqual((t.a / "disk1/c.txt/nested/b.zip").read_bytes(), second_zip)
+            self.assertEqual((t.a / "disk1/c.txt/nested/extra.zip").read_bytes(), first_zip)
+            self.assertEqual((t.a / "disk1/moved.txt").read_bytes(), b"ancestor")
+            self.assertTrue((t.a / "disk1/b.zip/empty").is_dir())
+
+            for workspace, state in ((t.b, "modified"), (t.c, "missing")):
+                with self.subTest(state=state):
+                    payloads.clear()
+                    blocked = t.cli(workspace, "sync", "--folder", "/disk1", expected=1)
+                    self.assertEqual((blocked["updated"], payloads), (0, []))
+                    issue_paths = [issue["path"] for issue in blocked["issues"]]
+                    self.assertEqual(issue_paths.count("disk1/c.txt/nested"), 1)
+                    self.assertIn("disk1/b.zip/nested", issue_paths)
+                    self.assertFalse((workspace / "disk1/moved.txt").exists())
+                    self.assertEqual((workspace / "disk1/b.zip").read_bytes(), first_zip)
+                    self.assertEqual((workspace / "disk1/a.txt").read_bytes(), b"leaf")
+                    rows = t.cli(workspace, "status")["entries"]
+                    self.assertEqual(next(row["state"] for row in rows if row["container_id"] == ancestor), state)
+            self.assertEqual((t.b / "disk1/c.txt").read_bytes(), b"unsaved local edits")
+            self.assertFalse((t.c / "disk1/c.txt").exists())
 
     def test_sync_resolves_a_chain_of_remote_renames_in_one_run(self):
         t = self.zxs
