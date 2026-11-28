@@ -323,6 +323,45 @@ test("a workspace switch stops submission from a stale tab", { timeout: 30_000 }
   await button(first, "第二个工作区").waitFor();
 });
 
+test("a late refresh cannot replace a newly selected workspace", { timeout: 30_000 }, async t => {
+  const { browser, entrance, root } = await startFixture(t);
+  const name = "新工作区";
+  const workspace = join(root, name);
+  await mkdir(workspace);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const crumb = name => page.locator("#crumbs").getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await crumb("mirror").waitFor();
+
+  const requests = observeApi(page);
+  const { response, release } = await holdApiResponse(page,
+    ({ action }) => action === "session", result => result.json());
+  try {
+    await page.locator("#refresh").click();
+    assert.equal((await response).workspace_name, "mirror");
+    await button("选择工作区").click();
+    await dialog.getByRole("textbox", { name: "工作区目录" }).fill(workspace);
+    await button("保存").click();
+    await crumb(name).waitFor();
+    await dialog.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => !document.getElementById("table").hasAttribute("aria-busy"));
+    const browses = requests("browse_workspace").length;
+
+    release();
+    await page.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
+    assert.ok(await crumb(name).isVisible());
+    assert.ok(await dialog.isHidden());
+    assert.equal(requests("browse_workspace").length, browses);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("refresh updates the selected version and closes details for moved or recycled files", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, source } = fixture;

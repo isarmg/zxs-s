@@ -589,6 +589,35 @@ class ServerBehavior(ServerCase):
         self.assertFalse((t.data / "disk2/Moved").exists())
         self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
 
+    def test_folder_move_rejects_unindexed_target_before_journaling(self):
+        t = self.zxs
+        for disk in ("disk1", "disk2"):
+            with self.subTest(disk=disk):
+                source = f"/disk1/Source-{disk}"
+                original = self.create(source + "/Nested", "note.txt", b"source content")["container"]
+                cid = original["container_id"]
+                target = f"/{disk}/Target"
+                physical = t.data / target.lstrip("/")
+                physical.mkdir()
+                restored = physical / "restored.txt"
+                restored.write_bytes(b"restored backup")
+                move = {"from": source, "to": target}
+
+                conflict, _ = t.http("PATCH", "/folders", 409, move)
+                self.assertIn("already exists on disk", conflict["message"])
+                self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
+                self.assertEqual(list((t.data / disk / ".zxs/staging").iterdir()), [])
+                self.assertEqual(self.detail(cid)["container"], original)
+                self.assertEqual((t.path(original) / "v000001/note.txt").read_bytes(), b"source content")
+                self.assertEqual(restored.read_bytes(), b"restored backup")
+
+                restored.rename(t.root / f"backup-{disk}.txt")
+                physical.rmdir()
+                t.http("PATCH", "/folders", 200, move)
+                self.assertFalse((t.data / source.lstrip("/")).exists())
+                self.assertEqual(self.detail(cid)["container"]["folder"], target + "/Nested")
+                self.assertEqual(t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0], b"source content")
+
     def test_empty_folder_delete_rejects_unindexed_children_before_journaling(self):
         t = self.zxs
         folder = "/disk1/Restored"

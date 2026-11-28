@@ -74,10 +74,7 @@ impl LocalBundle {
             }
         }
         for siblings in children.values_mut() {
-            siblings.sort_by(|left, right| {
-                (left.kind != EntryKind::Directory, &left.path)
-                    .cmp(&(right.kind != EntryKind::Directory, &right.path))
-            });
+            siblings.sort_by_key(|entry| entry.kind != EntryKind::Directory);
         }
         Ok(Some(Self {
             archive,

@@ -906,7 +906,10 @@ def mobile_bundle(t, call):
         root = call("open", **args)
         assert root["bundle"] and root["version"] == 1
         assert call("open", **args) == root
-        assert [entry["name"] for entry in root["entries"] if entry["kind"] == "directory"] == ["其他", "分页", "资料"]
+        assert [(entry["kind"], entry["name"]) for entry in root["entries"]] == [
+            ("directory", "其他"), ("directory", "分页"), ("directory", "资料"),
+            ("file", ".zxsignore"), ("file", "unrelated.bin"),
+        ]
         pinned = args | {"version": root["version"]}
         nested = call("browse_bundle", **pinned, directory="资料")
         assert nested["entries"] == [
@@ -916,7 +919,8 @@ def mobile_bundle(t, call):
         assert call("browse_bundle", **pinned, directory="资料/空目录")["entries"] == []
         call("browse_bundle", **pinned, directory=selected, status=404)
         page = call("browse_bundle", **pinned, directory="分页")
-        assert len(page["entries"]) == 100 and page["next_cursor"] is not None
+        assert [entry["name"] for entry in page["entries"]] == [f"{index:03d}" for index in range(100)]
+        assert page["next_cursor"] is not None
         remaining = call("browse_bundle", **pinned, directory="分页", cursor=page["next_cursor"])
         assert [entry["name"] for entry in remaining["entries"]] == ["100"] and remaining["next_cursor"] is None
         file = call("open_bundle_member", **pinned, path=selected)

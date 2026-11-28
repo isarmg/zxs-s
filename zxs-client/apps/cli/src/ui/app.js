@@ -123,7 +123,10 @@ async function recoverConnection(current) {
 }
 
 async function refresh(checkSession = true, version = getDialogVersion()) {
-  if (checkSession && setConnection(await api("session"))) return select(state.view);
+  const target = getTarget();
+  const session = checkSession ? await api("session") : null;
+  if (target !== getTarget()) return;
+  if (session && setConnection(session)) return select(state.view);
   const { selectedFile, detailRequest } = state;
   if (await load(false, version) && selectedFile && detailRequest === state.detailRequest) {
     await detail(selectedFile.container_id);
