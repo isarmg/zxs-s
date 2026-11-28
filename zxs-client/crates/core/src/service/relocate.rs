@@ -1,7 +1,7 @@
-use std::{fs, path::Path};
+use std::path::Path;
 
 use super::{Container, Error, LocalPath, Result, Track, Workspace, inspect::clean_contents};
-use crate::store::layout::{Layout, kind, move_new, parent, same_existing_path};
+use crate::store::layout::{Layout, kind, move_new, same_existing_path};
 
 impl Workspace {
     pub(super) fn moved_mirror(
@@ -52,8 +52,7 @@ impl Workspace {
 }
 
 fn move_path(layout: &Layout, from: &Path, to: &Path, case_only: bool) -> Result<()> {
-    if case_only {
-        fs::create_dir_all(parent(to)?)?;
+    if case_only && to.try_exists()? {
         layout.rename_case(from, to)
     } else {
         move_new(from, to)

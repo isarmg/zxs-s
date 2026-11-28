@@ -479,6 +479,87 @@ test("refresh clears a directory and its details after the directory is moved el
   await details.getByRole("button", { name: "恢复到工作区", exact: true }).waitFor();
 });
 
+test("refresh returns to the files root after a case-only directory rename", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, source } = fixture;
+  fixture.cli(source, "mv-folder", `/${folder}`, "/disk0/Reports");
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const crumb = name => page.locator("#crumbs").getByRole("button", { name, exact: true });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("Reports").click();
+  await button("原件.txt").click();
+  await fileDetails(page, "原件.txt").waitFor();
+
+  fixture.cli(source, "mv-folder", "/disk0/Reports", "/disk0/REPORTS");
+  const requests = observeApi(page);
+  const listing = page.waitForResponse(response => response.url().endsWith("/api") &&
+    response.request().postDataJSON().filter?.folder === "/disk0/Reports");
+  await button("刷新").click();
+  assert.equal((await listing).status(), 409);
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("alert").getByText(/folder already exists as \/disk0\/REPORTS/).waitFor();
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await crumb("根目录").waitFor();
+  assert.equal(await crumb("根目录").getAttribute("aria-current"), "location");
+  assert.ok(await button("原件.txt").isHidden());
+  assert.ok(await page.locator("#details").isHidden());
+  await button("disk0").waitFor();
+  assert.deepEqual(requests("list").map(request => request.filter.folder), ["/disk0/Reports", "/"]);
+  await button("disk0").click();
+  await button("REPORTS").click();
+  await button("原件.txt").waitFor();
+});
+
+test("a stale target conflict does not leave the current file directory", { timeout: 30_000 }, async t => {
+  const { browser, entrance, folder, root } = await startFixture(t);
+  const workspace = join(root, "第二个工作区");
+  await mkdir(workspace);
+  const context = await browser.newContext();
+  context.setDefaultTimeout(8_000);
+  const page = await context.newPage();
+  const second = await context.newPage();
+  const button = (tab, name) => tab.getByRole("button", { name, exact: true });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button(page, "disk0").click();
+  await button(page, "资料").click();
+  await button(page, "原件.txt").waitFor();
+  await second.goto(entrance.origin, { waitUntil: "domcontentloaded" });
+  await button(second, "工作区").click();
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route("**/api", async route => {
+    const { action, filter } = route.request().postDataJSON();
+    if (action === "list" && filter.folder === `/${folder}`) {
+      entered.resolve();
+      await release.promise;
+    }
+    await route.continue();
+  });
+  const requests = observeApi(page);
+  try {
+    await button(page, "刷新").click();
+    await entered.promise;
+    await button(second, "选择工作区").click();
+    await second.getByRole("textbox", { name: "工作区目录" }).fill(workspace);
+    await button(second, "保存").click();
+    await button(second, "第二个工作区").waitFor();
+    release.resolve();
+
+    const dialog = page.getByRole("dialog");
+    await dialog.getByText(/工作区或服务器已切换/).waitFor();
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await page.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
+    assert.equal(await page.locator("#crumbs [aria-current=location]").textContent(), "资料");
+    assert.deepEqual(requests("list").map(request => request.filter.folder), [`/${folder}`]);
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("renaming a file keeps a concurrent move to another disk", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t, { secondDisk: true });
   const { browser, entrance, folder, source } = fixture;

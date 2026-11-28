@@ -52,7 +52,7 @@ function renderPath() {
   }
 }
 
-function select(view, folder) {
+function select(view, folder, version) {
   clearTimeout(filterTimer);
   state.view = view;
   state.folder = folder ?? (view === "workspace" ? "." : "/");
@@ -67,7 +67,7 @@ function select(view, folder) {
   document.querySelector(".workspace").scrollTop = 0;
   renderView(view);
   renderPath();
-  return load();
+  return load(false, version);
 }
 
 async function load(append = false, version = getDialogVersion()) {
@@ -98,7 +98,8 @@ async function load(append = false, version = getDialogVersion()) {
       return;
     }
     report(error.message, version);
-    if (error.status === 404 && state.view === "files" && state.folder !== "/") return select("files");
+    const invalidFolder = error.status === 404 || (error.code === "remote_conflict" && !append && !q && !tag);
+    if (invalidFolder && state.view === "files" && state.folder !== "/") return select("files", undefined, version);
   } finally {
     if (id === state.listRequest) $("table").removeAttribute("aria-busy");
   }

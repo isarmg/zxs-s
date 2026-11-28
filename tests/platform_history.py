@@ -109,16 +109,24 @@ def main():
             cli("commit", target, expected=3)
             replacement = cli("checkout", ID, "--backup")
             assert replacement["local"] == "disk1/新位置/已移动.txt"
-            assert (workspace / replacement["local"]).read_bytes() == PAYLOADS[1]
+            moved = workspace / replacement["local"]
+            assert moved.read_bytes() == PAYLOADS[1]
             assert Path(replacement["backup"]).read_bytes() == PAYLOADS[0]
             assert not target.exists()
+
+            renamed = moved.with_suffix(".TXT")
+            server.container = server.container | {"name": renamed.name}
+            assert cli("sync")["updated"] == 1
+            assert [child.name for child in moved.parent.iterdir()] == [renamed.name]
+            assert renamed.read_bytes() == PAYLOADS[1]
+            assert not (workspace / ".zxs/case-move").exists()
             assert not server.writes, server.writes
             if sys.platform == "darwin":
                 test_swift_bridge(root, f"http://127.0.0.1:{server.server_port}")
         finally:
             server.shutdown()
             worker.join()
-    print("Native desktop historical restore, cross-disk checkout and local edit protection passed")
+    print("Native desktop historical restore, cross-disk checkout and case-only rename passed")
 
 
 def test_swift_bridge(root, endpoint):

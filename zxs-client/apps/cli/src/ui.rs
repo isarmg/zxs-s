@@ -148,7 +148,9 @@ impl Ui {
     fn targeted_profile(&self, root: &Path, target: Option<&str>) -> Result<Option<Profile>> {
         let profile = Profile::load()?;
         if target != Some(self.target(root, profile.as_ref()).as_str()) {
-            return Err(http_error(409, "工作区或服务器已切换，请刷新后重试。"));
+            return Err(Error::LocalConflict(
+                "工作区或服务器已切换，请刷新后重试。".into(),
+            ));
         }
         Ok(profile)
     }
@@ -245,6 +247,7 @@ fn error_response(error: &Error) -> Reply {
         Error::CommitConflict(_, target) => (Some("commit_conflict"), Some(target)),
         Error::CheckoutConflict => (Some("checkout_conflict"), None),
         Error::CheckoutInterrupted => (Some("checkout_interrupted"), None),
+        Error::Remote { status: 409, .. } => (Some("remote_conflict"), None),
         _ => (None, None),
     };
     json_response(&serde_json::json!({ "message": error.to_string(), "code": code, "expected_container": expected }))
