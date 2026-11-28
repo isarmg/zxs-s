@@ -54,12 +54,7 @@ impl Workspace {
         let mut pending = Vec::new();
         for track in tracks {
             if let Some(container) = containers.get(&track.container_id) {
-                if let Some(target) = self.moved_mirror(&track, container)?
-                    && self
-                        .db
-                        .occupant(&target, &container.container_id)?
-                        .is_some()
-                {
+                if self.moved_mirror(&track, container)?.is_some() {
                     pending.push(container.clone());
                     continue;
                 }
@@ -187,8 +182,9 @@ impl Workspace {
             let mut chain = Vec::new();
             let mut next = Some(entry);
             while let Some(entry) = next {
-                next = self
-                    .sync_occupant(&entry)?
+                next = std::iter::successors(Some(self.destination(&entry)?), LocalPath::parent)
+                    .find_map(|path| self.db.occupant(&path, &entry.container_id).transpose())
+                    .transpose()?
                     .and_then(|id| pending.remove(&id));
                 chain.push(entry);
             }
@@ -200,11 +196,14 @@ impl Workspace {
     }
 
     fn sync_entry(&self, remote: &Remote, container: &Container, report: &mut SyncReport) {
+        let tracked = self.db.track_for_container(&container.container_id);
+        let path = match &tracked {
+            Ok(Some(track)) => track.path.as_str().into(),
+            _ => format!("{}/{}", container.folder.as_str(), container.name),
+        };
         report.record_sync(
-            format!("{}/{}", container.folder.as_str(), container.name),
-            self.db
-                .track_for_container(&container.container_id)
-                .and_then(|track| self.sync_container(remote, container, track)),
+            path,
+            tracked.and_then(|track| self.sync_container(remote, container, track)),
         );
     }
 

@@ -1278,6 +1278,40 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual((t.b / "disk1/chain/b.txt").read_bytes(), b"first")
         self.assertEqual((t.b / "disk1/chain/c.txt").read_bytes(), b"second")
 
+    def test_sync_moves_a_clean_track_before_reusing_its_path_as_a_parent(self):
+        t = self.zxs
+        t.cli(t.a, "login", t.endpoint)
+        nested = self.create("/disk1", "alpha.txt", b"nested file")["container"]["container_id"]
+        parent = self.create("/disk1", "zeta.txt", b"original file")["container"]["container_id"]
+        for workspace in (t.a, t.b, t.c):
+            self.checkout(nested, workspace)
+            self.checkout(parent, workspace)
+        (t.b / "disk1/zeta.txt").write_bytes(b"local unsaved edits")
+        (t.c / "disk1/zeta.txt").unlink()
+        t.http("PATCH", f"/containers/{parent}", 200, {"name": "moved.txt"})
+        t.http("PATCH", f"/containers/{nested}", 200, {"folder": "/disk1/zeta.txt"})
+
+        report = t.cli(t.a, "sync")
+        self.assertEqual((report["updated"], report["issues"]), (2, []))
+        self.assertEqual((t.a / "disk1/zeta.txt/alpha.txt").read_bytes(), b"nested file")
+        self.assertEqual((t.a / "disk1/moved.txt").read_bytes(), b"original file")
+        self.assertFalse((t.a / "disk1/alpha.txt").exists())
+
+        for workspace, state in ((t.b, "modified"), (t.c, "missing")):
+            with self.subTest(state=state):
+                report = t.cli(workspace, "sync", expected=1)
+                self.assertEqual(report["updated"], 0)
+                self.assertCountEqual([issue["path"] for issue in report["issues"]],
+                                      ["disk1/alpha.txt", "disk1/zeta.txt"])
+                directory = workspace / "disk1"
+                self.assertEqual((directory / "alpha.txt").read_bytes(), b"nested file")
+                self.assertFalse((directory / "moved.txt").exists())
+                entries = t.cli(workspace, "status")["entries"]
+                self.assertCountEqual([(entry["container_id"], entry["state"]) for entry in entries],
+                                      [(nested, "clean"), (parent, state)])
+        self.assertEqual((t.b / "disk1/zeta.txt").read_bytes(), b"local unsaved edits")
+        self.assertFalse((t.c / "disk1/zeta.txt").exists())
+
     def test_directory_sync_preserves_a_missing_track_when_the_path_is_reused(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

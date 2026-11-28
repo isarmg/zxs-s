@@ -1,6 +1,7 @@
 import { api, hasAccess } from "./api.js";
 
 const $ = id => document.getElementById(id);
+const isWindows = navigator.userAgent.includes("Windows");
 
 let disk;
 let within = "";
@@ -179,7 +180,8 @@ $("root").addEventListener("input", () => {
 
 $("read-form").addEventListener("submit", event => {
   event.preventDefault();
-  const root = $("root").value;
+  const path = $("root").value;
+  const root = isWindows ? path.replace(/^"(.*)"$/, "$1") : path;
   run(async revision => {
     disk = undefined;
     bundles.clear();
@@ -227,6 +229,6 @@ $("confirm").addEventListener("close", () => {
   });
 });
 
-$("root").placeholder = navigator.userAgent.includes("Windows") ? "D:\\zxs-s" : "/mnt/disk1";
+$("root").placeholder = isWindows ? "D:\\zxs-s" : "/mnt/disk1";
 if (!hasAccess) notice("请使用终端显示的本机链接。", true);
 render();

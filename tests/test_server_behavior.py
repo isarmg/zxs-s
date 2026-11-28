@@ -589,6 +589,29 @@ class ServerBehavior(ServerCase):
         self.assertFalse((t.data / "disk2/Moved").exists())
         self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
 
+    def test_empty_folder_delete_rejects_unindexed_children_before_journaling(self):
+        t = self.zxs
+        folder = "/disk1/Restored"
+        target = t.data / folder.lstrip("/")
+        child = target / "Unindexed"
+        t.http("POST", "/folders", 201, {"folder": folder})
+        child.mkdir()
+
+        request = f"/folders?folder={folder}"
+        conflict, _ = t.http("DELETE", request, 409)
+        self.assertEqual(conflict["message"], "the folder is not empty")
+        self.assertTrue(child.is_dir())
+        self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
+        t.http("POST", "/folders", 201, {"folder": "/disk2/Other"})
+
+        child.rmdir()
+        t.http("DELETE", request, 200)
+        self.assertFalse(target.exists())
+
+        t.http("POST", "/folders", 201, {"folder": folder})
+        target.rmdir()
+        t.http("DELETE", request, 200)
+
     def test_restore_conflict_preserves_archive_and_renamed_restore_keeps_history(self):
         t = self.zxs
         first = self.create("/disk1/Docs", "Café.txt", b"original bytes", tags=("draft",))

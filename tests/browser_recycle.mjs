@@ -551,3 +551,29 @@ test("reading a different empty disk resets the preparation purpose", { timeout:
   assert.match(await readFile(join(second, ".zxs/disk.toml"), "utf8"), /^kind = "data"$/m);
   await assert.rejects(readFile(join(first, ".zxs/disk.toml")), { code: "ENOENT" });
 });
+
+test("Windows preparation accepts a path copied from File Explorer", { timeout: 30_000 }, async t => {
+  const { root, browser, entrance } = await startPrepareFixture(t);
+  const disk = join(root, "data disk");
+  const copiedPath = `"${disk}"`;
+  await mkdir(disk);
+  await writeFile(join(disk, "notes.txt"), "original bytes");
+
+  const page = await browser.newPage({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
+  await page.goto(entrance.href);
+  await page.getByLabel("磁盘目录").fill(copiedPath);
+  await page.getByRole("button", { name: "读取目录", exact: true }).click();
+  await page.getByText("notes.txt", { exact: true }).waitFor({ timeout: 4_000 });
+  await page.getByRole("button", { name: "准备磁盘", exact: true }).click();
+  assert.equal(basename(await page.locator("#confirm-root").textContent()), "data disk");
+  await page.getByRole("button", { name: "开始准备", exact: true }).click();
+  await page.locator("#notice[data-error=false]").getByText(/磁盘已准备/).waitFor();
+  assert.equal(await readFile(join(disk, "notes.txt/v000001/notes.txt"), "utf8"), "original bytes");
+
+  const linux = await browser.newPage({ userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
+  await linux.goto(entrance.href);
+  await linux.getByLabel("磁盘目录").fill(copiedPath);
+  const scan = linux.waitForRequest(request => request.url().endsWith("/api"));
+  await linux.getByRole("button", { name: "读取目录", exact: true }).click();
+  assert.equal((await scan).postDataJSON().root, copiedPath);
+});

@@ -17,6 +17,15 @@ pub struct Tree {
 }
 
 impl Store {
+    pub fn check_empty_folder(&self, folder: &FolderPath) -> Result<()> {
+        let path = self.paths.folder(folder);
+        match fs::read_dir(path).and_then(|mut entries| entries.next().transpose()) {
+            Ok(Some(_)) => Err(Error::Conflict("the folder is not empty".into())),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+
     pub fn check_subtree(&self, root: &Path, containers: &[Container]) -> Result<()> {
         let mut indexed: BTreeSet<_> = containers
             .iter()

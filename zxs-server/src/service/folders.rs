@@ -36,6 +36,7 @@ impl State {
                 self.db.check_new_folder(&result.folder)?;
             } else {
                 self.db.check_delete_folder(&result.folder)?;
+                self.store.check_empty_folder(&result.folder)?;
             }
             let pending = Pending { tx_id, change };
             Ok((create, self.transact(&pending, &mut [], Prepared::None)?))
