@@ -50,14 +50,12 @@ impl Store {
         entries: &[Recycled],
         replay: bool,
     ) -> Result<Option<PathBuf>> {
-        let mut disks = BTreeSet::new();
         let mut staged = Vec::new();
         for entry in entries {
             let archive = Archive::new(&self.paths, tx, entry);
             if !replay || !archive.published(&self.paths)? {
                 staged.push(archive);
             }
-            disks.insert(&entry.recycle_disk);
         }
         // The first published archive proves the source was detached.
         let detached = if staged.len() == entries.len() {
@@ -69,10 +67,11 @@ impl Store {
         } else {
             None
         };
+        let mut disks = BTreeSet::new();
         for archive in staged {
             fs::rename(&archive.incoming, &archive.final_path)?;
+            disks.insert(&archive.entry.recycle_disk);
         }
-        // Re-sync even already-renamed entries when replaying after a sync failure.
         for disk in disks {
             sync(&self.paths.disk_root(DiskKind::Recycle, disk))?;
             sync(&self.paths.incoming_operation(disk, tx))?;

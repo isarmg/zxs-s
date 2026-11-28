@@ -17,7 +17,7 @@ use super::{
     Layout, Store,
     fs_ops::{
         atomic_bytes_limited, entries, mkdir, parent, read_json, read_json_limited, remove_dir,
-        remove_file, rename, sync, sync_parent, sync_rename,
+        remove_empty_folder, remove_file, rename, sync, sync_parent, sync_rename,
     },
 };
 use crate::domain::{
@@ -79,13 +79,16 @@ impl Store {
 
     pub fn clean_stages(&self) -> Result<()> {
         use rayon::prelude::*;
+        let inflight = self.paths.inflight();
+        // Confirm journal removals before discarding the data needed to replay them.
+        sync(&inflight)?;
         self.paths.spools().par_iter().try_for_each(|root| {
             for path in entries(root)? {
                 remove_dir(&path)?;
             }
             Ok::<(), Error>(())
         })?;
-        for path in entries(&self.paths.inflight())? {
+        for path in entries(&inflight)? {
             match path.extension().and_then(OsStr::to_str) {
                 Some("items") => remove_dir(&path)?,
                 Some("tmp") => remove_file(&path)?,
@@ -264,14 +267,6 @@ fn require_folder(path: &Path) -> Result<()> {
         Ok(())
     } else {
         Err(Error::Recovery)
-    }
-}
-
-fn remove_empty_folder(path: &Path) -> Result<()> {
-    match fs::remove_dir(path) {
-        Ok(()) => sync_parent(path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
     }
 }
 

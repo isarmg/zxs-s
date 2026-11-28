@@ -13,7 +13,7 @@ pub(super) enum Prepared<'a> {
 
 pub(super) fn recover(store: &Store, db: &Db, rebuild: bool, indexed: bool) -> Result<()> {
     let pending = store.pending_changes()?;
-    // Replay can reuse ancestors created just before an interrupted directory sync.
+    // Make directories and renames left by the interrupted process durable before replay.
     if !pending.is_empty() {
         for (kind, disks) in [
             (DiskKind::Data, &store.paths.data_disks),
@@ -56,7 +56,7 @@ impl State {
         let recorded = self.store.start(pending);
         if recorded.is_ok() || !matches!(self.store.journal(pending).try_exists(), Ok(false)) {
             for stage in stages.iter_mut().chain(metadata.iter_mut()) {
-                stage.journaled();
+                stage.mark_journaled();
             }
             self.mark_on_error(recorded)?;
         } else {

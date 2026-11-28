@@ -852,6 +852,29 @@ class ServerBehavior(ServerCase):
         original = t.archived(retained) / "kept.txt/v000001/kept.txt"
         self.assertEqual(original.read_bytes(), b"kept.txt")
 
+    @skipUnless(which("strace"), "strace is required for journal sync failure injection")
+    def test_restart_syncs_system_journal_before_discarding_staged_copies(self):
+        t = self.zxs
+        t.stop()
+        inflight = t.data / ".zxs/inflight"
+        staging = t.data / "disk2/.zxs/staging" / ("a" * 32)
+        staging.mkdir()
+        payload = staging / "unfinished"
+        payload.write_bytes(b"staged copy")
+        self.assertEqual(list(inflight.iterdir()), [])
+
+        trace = t.root / "journal-sync.trace"
+        t.local("strace", ["-f", "-y", "-e", "trace=fsync", "-P", inflight,
+                           "-e", "inject=fsync:error=EIO:when=1", "-o", trace,
+                           SERVER, "--data-dir", t.data, "rebuild-index"], expected=1)
+        self.assertEqual(payload.read_bytes(), b"staged copy")
+        self.assertTrue(any(f"<{inflight}>" in line and "EIO" in line
+                            for line in trace.read_text().splitlines()))
+        self.assertEqual(list(inflight.iterdir()), [])
+
+        self.assertIn("Index rebuilt", t.offline("rebuild-index"))
+        self.assertFalse(staging.exists())
+
     def test_restart_discards_copy_without_a_journal(self):
         t = self.zxs
         original = self.create("/disk1/Source", "work.txt", b"still here")["container"]

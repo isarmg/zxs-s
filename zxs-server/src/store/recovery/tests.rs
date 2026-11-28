@@ -51,7 +51,7 @@ fn stage_publish(store: &Store, commit: &Commit, renamed: bool) -> Result<()> {
     };
     store.prepare_metadata(&pending, None)?;
     store.start(&pending)?;
-    stage.journaled();
+    stage.mark_journaled();
     if renamed {
         let destination =
             Layout::version(&store.paths.container(&commit.container), version.number);
@@ -386,7 +386,7 @@ fn replay_same_disk_container_move_preserves_the_original_name() -> Result<()> {
     let mut metadata = store.prepare_metadata(&patch, None)?;
     store.start(&patch)?;
     for stage in metadata.as_mut_slice() {
-        stage.journaled();
+        stage.mark_journaled();
     }
     assert!(fs::metadata(store.journal(&patch))?.len() > METADATA_LIMIT as u64);
     fs::rename(&source, &target)?;
@@ -445,7 +445,7 @@ fn replay_cross_disk_move_after_source_detach_and_after_publication() -> Result<
         )?
         .ok_or(crate::domain::Error::Recovery)?;
     store.start(&pending)?;
-    stage.journaled();
+    stage.mark_journaled();
     let detached =
         store.detach_source(&store.paths.folder(&from), &from.disk()?, &pending.tx_id)?;
     assert_eq!(

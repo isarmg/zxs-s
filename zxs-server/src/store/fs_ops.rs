@@ -165,12 +165,7 @@ fn validate_version(dir: &Path, number: VersionNum) -> Result<Version> {
 
 pub struct StageGuard {
     pub path: PathBuf,
-    status: StageStatus,
-}
-
-enum StageStatus {
-    Uncommitted,
-    Journaled,
+    journaled: bool,
 }
 
 impl StageGuard {
@@ -178,7 +173,7 @@ impl StageGuard {
         fs::create_dir(&path)?;
         let guard = Self {
             path,
-            status: StageStatus::Uncommitted,
+            journaled: false,
         };
         sync_parent(&guard.path)?;
         Ok(guard)
@@ -193,14 +188,14 @@ impl StageGuard {
             version,
         )
     }
-    pub fn journaled(&mut self) {
-        self.status = StageStatus::Journaled;
+    pub fn mark_journaled(&mut self) {
+        self.journaled = true;
     }
 }
 
 impl Drop for StageGuard {
     fn drop(&mut self) {
-        if matches!(self.status, StageStatus::Uncommitted)
+        if !self.journaled
             && let Err(error) = remove_dir(&self.path)
         {
             tracing::error!(?error, "staging cleanup failed");
@@ -327,15 +322,19 @@ pub(super) fn sync_rename(from: &Path, to: &Path) -> Result<()> {
 }
 
 pub fn remove_dir(path: &Path) -> Result<()> {
-    match fs::remove_dir_all(path) {
-        Ok(()) => sync_parent(path),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err.into()),
-    }
+    sync_removal(path, fs::remove_dir_all(path))
 }
 
 pub fn remove_file(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
+    sync_removal(path, fs::remove_file(path))
+}
+
+pub(super) fn remove_empty_folder(path: &Path) -> Result<()> {
+    sync_removal(path, fs::remove_dir(path))
+}
+
+fn sync_removal(path: &Path, removal: io::Result<()>) -> Result<()> {
+    match removal {
         Ok(()) => sync_parent(path),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err.into()),
