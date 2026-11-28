@@ -55,8 +55,9 @@ export function api(action, args = {}, expectedTarget = target) {
 async function update(app, action, args) {
   const origin = target;
   const result = await api(action, args).catch(error => { if (origin === target) throw error; });
-  if (origin !== target) return;
-  await app.load();
+  if (origin === target && !result?.password_rejected) {
+    await app.load();
+  }
   return origin === target ? result : undefined;
 }
 
@@ -246,6 +247,7 @@ export function submitCurrentDirectory(app) {
 }
 
 export async function submitDirectory(app, directory) {
+  const origin = target;
   const version = getDialogVersion();
   const result = await update(app, "commit_directory", { directory });
   if (!result) return;
@@ -271,6 +273,10 @@ export async function submitDirectory(app, directory) {
   }
   if (details.length && canReportDialog(version)) dialog("目录提交结果", [create("p", message), ...details], { dismiss: "关闭" });
   else show(message);
+  if (result.password_rejected) {
+    const reportVersion = getDialogVersion();
+    await recoverSession(() => origin === target && canReportDialog(reportVersion));
+  }
 }
 
 export async function initBundle(app) {

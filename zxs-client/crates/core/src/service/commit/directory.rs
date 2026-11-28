@@ -14,6 +14,7 @@ pub struct DirectoryCommitReport {
     committed: usize,
     created_folders: usize,
     remaining: usize,
+    password_rejected: bool,
     issues: Vec<CommitIssue>,
     bundle_warnings: Vec<LocalPath>,
     symlink_warnings: Vec<String>,
@@ -86,6 +87,7 @@ impl Workspace {
                     .map(|created| result.created_folders += usize::from(created)),
             };
             if let Err(error) = outcome {
+                result.password_rejected = matches!(error, Error::PasswordRejected(_));
                 result.issues.push(CommitIssue {
                     path: path.clone(),
                     reason: error.to_string(),
@@ -94,15 +96,7 @@ impl Workspace {
                         _ => None,
                     },
                 });
-                if matches!(
-                    error,
-                    Error::Http(_)
-                        | Error::PasswordRejected(_)
-                        | Error::Remote {
-                            status: 401 | 403,
-                            ..
-                        }
-                ) {
+                if matches!(error, Error::Http(_)) || matches!(error.status(), 401 | 403) {
                     result.remaining = count - index - 1;
                     break;
                 }

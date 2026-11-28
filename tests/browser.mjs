@@ -697,6 +697,80 @@ test("a rejected history restore asks to reconnect without retrying the restore"
 test("a rejected tag edit keeps the draft until the form closes and then asks to reconnect", { timeout: 30_000 },
   t => checkRejectedFileAction(t, true));
 
+test("a partial directory submission keeps its report when the server password changes", { timeout: 30_000 }, async t => {
+  const password = "different-fixture-password";
+  let uploads = 0;
+  let fixture;
+  fixture = await startFixture(t, { async observeServer(request) {
+    if (fixture && request.method === "POST" && request.url === "/containers" && ++uploads === 2) {
+      await fixture.restart(password);
+    }
+  } });
+  const { browser, entrance, folder, mirror, data } = fixture;
+  const names = ["A-first.txt", "B-rejected.txt", "C-not-attempted.txt"];
+  await rm(join(mirror, folder, ".zxsignore"));
+  for (const name of names) await writeFile(join(mirror, folder, name), name);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").waitFor();
+  await button("工作区").click();
+  await row("disk0").click();
+  await row("资料").click();
+  await row(names[0]).waitFor();
+  const sessions = requests("session").length;
+  const browses = requests("browse_workspace").length;
+  const batch = page.waitForResponse(response => response.url().endsWith("/api") &&
+    response.request().postDataJSON().action === "commit_directory");
+  const submit = button("提交当前目录");
+  await submit.click();
+  const completed = await batch;
+  assert.equal(completed.status(), 200);
+  const result = await completed.json();
+  assert.equal(result.committed, 1);
+  assert.equal(result.remaining, 1);
+  assert.deepEqual(result.issues.map(issue => issue.path), [`${folder}/${names[1]}`]);
+  assert.match(result.issues[0].reason, /HTTP 401/);
+  await dialog.getByRole("heading", { name: "目录提交结果", exact: true }).waitFor();
+  await dialog.getByText("已提交 1 项，1 项待处理，1 项尚未尝试。", { exact: true }).waitFor();
+  await dialog.getByText(`${folder}/${names[1]}`, { exact: true }).waitFor();
+  assert.equal(requests("browse_workspace").length, browses);
+  assert.equal(requests("session").length, sessions);
+  assert.equal(uploads, 2);
+  assert.equal(await readFile(join(data, folder, names[0], "v000001", names[0]), "utf8"), names[0]);
+  for (const name of names.slice(1)) await assert.rejects(stat(join(data, folder, name)), { code: "ENOENT" });
+  for (const name of names) assert.equal(await readFile(join(mirror, folder, name), "utf8"), name);
+
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await dialog.getByRole("heading", { name: "连接服务器", exact: true }).waitFor();
+  const server = dialog.getByRole("textbox", { name: "服务器地址" });
+  assert.equal(await server.inputValue(), fixture.endpoint);
+  assert.equal(await page.locator("#server").textContent(), "尚未连接");
+  assert.equal(requests("session").length, sessions + 1);
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal(await page.locator("#crumbs [aria-current=location]").textContent(), "资料");
+  await page.getByRole("searchbox", { name: "搜索文件名" }).fill(names[0]);
+  await row(names[0]).waitFor();
+  assert.equal(requests("commit_directory").length, 1);
+
+  await button("连接服务器").click();
+  await server.fill(fixture.endpoint);
+  await dialog.getByLabel("口令").fill(password);
+  await button("登录").click();
+  await dialog.waitFor({ state: "hidden" });
+  await submit.click();
+  await page.getByText("已提交 2 项。", { exact: true }).waitFor();
+  assert.equal(requests("commit_directory").length, 2);
+  assert.equal(uploads, 4);
+  const { containers } = await fixture.cliAsync(mirror, "ls", "/" + folder);
+  const files = containers.filter(file => names.includes(file.name));
+  assert.deepEqual(new Map(files.map(file => [file.name, file.latest_version])), new Map(names.map(name => [name, 1])));
+});
+
 test("saving unchanged tags preserves tags added elsewhere", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;

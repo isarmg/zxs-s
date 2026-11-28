@@ -43,8 +43,8 @@ async function waitForServer(endpoint) {
 }
 
 async function proxyServer(t, origin, { slowDownloads, observeServer }) {
-  const proxy = createHttpServer((request, response) => {
-    observeServer?.(request);
+  const proxy = createHttpServer(async (request, response) => {
+    await observeServer?.(request);
     const upstream = httpRequest(origin + request.url, {
       method: request.method, headers: request.headers,
     }, async reply => {
