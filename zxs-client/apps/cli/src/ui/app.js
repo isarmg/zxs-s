@@ -214,7 +214,6 @@ function closeDetail(restoreFocus = false) {
   ++state.detailRequest;
   state.selectedFile = null;
   $("details").hidden = true;
-  $("inspector-backdrop").hidden = true;
   $("detail-content").replaceChildren();
   renderFileActions();
   markSelection();
@@ -296,18 +295,17 @@ $("refresh").addEventListener("click", event => busy(event.currentTarget, refres
 $("sync").addEventListener("click", event => busy(event.currentTarget, syncLocal));
 $("next").addEventListener("click", event => busy(event.currentTarget, () => load(true)));
 $("close-detail").addEventListener("click", () => closeDetail(true));
-$("inspector-backdrop").addEventListener("click", () => closeDetail(true));
 $("dialog-close").addEventListener("click", closeDialog);
 $("dialog-cancel").addEventListener("click", closeDialog);
 $("form-dialog").addEventListener("cancel", event => { event.preventDefault(); closeDialog(); });
 $("submit-local").addEventListener("click", event => busy(event.currentTarget, () => submitCurrentDirectory(app)));
 $("workspace-location").addEventListener("click", () => selectWorkspace(app));
 $("init-bundle").addEventListener("click", event => busy(event.currentTarget, () => initBundle(app)));
-for (const id of ["edit-tags", "detail-edit-tags"]) {
-  $(id).addEventListener("click", () => {
-    if (state.selectedFile) editTags(app, state.selectedFile);
-  });
-}
+$("edit-tags").addEventListener("click", () => {
+  if (state.selectedFile) {
+    editTags(app, state.selectedFile);
+  }
+});
 $("purge-all").addEventListener("click", () => purge(app));
 $("account").addEventListener("click", () => switchAccount(app));
 document.addEventListener("keydown", listKeys);

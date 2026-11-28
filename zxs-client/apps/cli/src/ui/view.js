@@ -253,7 +253,6 @@ export function renderDetail(app, { container, versions }) {
   $("details").setAttribute("aria-label", container.name);
   $("detail-content").replaceChildren(versionHistory(app, container, versions));
   $("details").hidden = false;
-  $("inspector-backdrop").hidden = false;
   $("details").scrollTop = 0;
 }
 

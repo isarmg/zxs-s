@@ -112,6 +112,7 @@ test("desktop removes page titles and shows only version history in file details
   fixture.cli(source, "commit", `${folder}/${files[0]}`);
 
   const page = await browser.newPage();
+  await page.setViewportSize({ width: 1024, height: 760 });
   page.setDefaultTimeout(8_000);
   const button = name => page.getByRole("button", { name, exact: true });
   const listText = page.locator(".workspace :is(.crumb, .top button, .toolbar input, .toolbar kbd, .toolbar .ghost, .count, th, td.meta, .file-link, .badge)");
@@ -132,6 +133,8 @@ test("desktop removes page titles and shows only version history in file details
   await button("原件.txt").waitFor();
   await assertUniformText();
 
+  const workspace = page.locator(".workspace");
+  const { width: fullWidth } = await workspace.boundingBox();
   for (const name of [...files, "原件.txt"]) {
     await button(name).click();
     const detail = fileDetails(page, name);
@@ -140,6 +143,7 @@ test("desktop removes page titles and shows only version history in file details
     assert.deepEqual(await detail.getByRole("heading").allTextContents(), ["历史版本"]);
     assert.equal(await detail.getByText(name, { exact: true }).count(), 0);
     assert.equal(await detail.getByText(`/${folder}`, { exact: true }).count(), 0);
+    assert.equal(await detail.getByRole("button", { name: "添加标签", exact: true }).count(), 0);
     assert.equal(await detail.getByRole("button", { name: "预览原件", exact: true }).count(), 0);
     assert.equal(await detail.locator("img, video, audio, object, embed").count(), 0);
     const history = detail.locator("#detail-content");
@@ -155,6 +159,16 @@ test("desktop removes page titles and shows only version history in file details
     await page.getByText(/已恢复 v1 到工作区/).waitFor();
     assert.equal(await readFile(join(mirror, folder, name), "utf8"), `original ${name}`);
   }
+  const detail = fileDetails(page, "原件.txt");
+  const left = await page.locator(".sidebar").boundingBox();
+  const middle = await workspace.boundingBox();
+  const right = await detail.boundingBox();
+  assert.ok(Math.abs(right.width - left.width) < 1);
+  assert.ok(right.x >= middle.x + middle.width && middle.width < fullWidth);
+  await button("关闭详情").click();
+  await detail.waitFor({ state: "hidden" });
+  assert.equal((await workspace.boundingBox()).width, fullWidth);
+  assert.ok(await button("原件.txt").evaluate(row => row === document.activeElement));
 });
 
 test("the next file page replaces a renamed container without duplicating it", { timeout: 30_000 }, async t => {
@@ -2188,20 +2202,19 @@ test("desktop workspace in Chromium", { timeout: 100_000 }, async t => {
     await button("文件").click();
     await page.getByRole("searchbox", { name: "搜索文件名" }).fill(name);
     await row(name).click();
-    await page.locator(".toolbar-actions").getByRole("button", { name: "添加标签" }).click();
+    const editTags = page.locator(".toolbar-actions").getByRole("button", { name: "添加标签" });
+    await editTags.click();
     await dialog.locator("input[name=tags]").fill("重要，资料");
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
     const entry = fixture.list(`/${folder}`).find(item => item.name === name);
     assert.deepEqual(new Set(entry.tags), new Set(["重要", "资料"]));
     assert.equal(entry.latest_version, 1);
-    await page.setViewportSize({ width: 1024, height: 760 });
-    await page.locator(".detail-head").getByRole("button", { name: "添加标签" }).click();
+    await editTags.click();
     await dialog.locator("input[name=tags]").fill("资料");
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
     assert.deepEqual(fixture.list(`/${folder}`).find(item => item.name === name).tags, ["资料"]);
-    await page.setViewportSize({ width: 1280, height: 720 });
   });
 
   await t.test("directory submission keeps the tree, versions, and per-file conflicts", async () => {
