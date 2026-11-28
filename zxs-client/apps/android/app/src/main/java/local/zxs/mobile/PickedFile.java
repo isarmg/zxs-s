@@ -7,9 +7,9 @@ import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.webkit.MimeTypeMap;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -46,7 +46,7 @@ record PickedFile(File file) implements AutoCloseable {
     static PickedFile stage(Context context, Uri uri) throws IOException {
         File temporary = File.createTempFile("zxs-import-", ".upload", context.getCacheDir());
         try (var input = context.getContentResolver().openInputStream(uri);
-             var output = new FileOutputStream(temporary)) {
+             var output = Files.newOutputStream(temporary.toPath())) {
             if (input == null) throw new IOException("无法读取所选文件，请重新选择");
             input.transferTo(output);
         } catch (IOException | RuntimeException error) {

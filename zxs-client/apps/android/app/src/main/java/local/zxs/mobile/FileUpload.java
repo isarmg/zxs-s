@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.widget.EditText;
+import java.io.FileNotFoundException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -225,7 +226,8 @@ final class FileUpload {
             return outcome(item, Bridge.call("commit_file", request));
         } catch (Exception error) {
             if (error instanceof Bridge.Failure failure && failure.passwordRejected) throw failure;
-            String reason = error instanceof SecurityException ? "无法读取所选文件，请重新选择" : error.getMessage();
+            String reason = error instanceof SecurityException || error instanceof FileNotFoundException
+                ? "无法读取所选文件，请重新选择" : error.getMessage();
             return new Outcome(item, Status.FAILED, reason == null ? "操作失败" : reason, null);
         }
     }

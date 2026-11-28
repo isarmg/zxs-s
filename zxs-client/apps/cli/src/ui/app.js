@@ -196,17 +196,15 @@ async function detail(id, focus = false) {
   if (state.selectedFile && state.selectedFile.container_id !== id) closeDetail();
   const request = ++state.detailRequest;
   const isCurrent = () => request === state.detailRequest && state.view === "files" && fileRow(id);
-  let data;
-  try {
-    data = await api("detail", { id });
-  } catch (error) {
-    if (!isCurrent()) return;
-    if (error.status !== 404 || state.selectedFile?.container_id !== id) throw error;
-    closeDetail();
-    return;
-  }
+  const version = getDialogVersion();
+  const data = await api("detail", { id }).catch(error => {
+    if (error.status !== 404 && isCurrent()) throw error;
+  });
   if (!isCurrent()) return;
-  if (!state.search && data.container.folder !== state.folder) return closeDetail();
+  if (!data || (!state.search && data.container.folder !== state.folder)) {
+    closeDetail();
+    return load(false, version);
+  }
   state.selectedFile = data.container;
   renderDetail(app, data);
   renderSelection();

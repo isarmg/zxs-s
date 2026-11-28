@@ -401,6 +401,54 @@ test("refresh updates the selected version and closes details for moved or recyc
   assert.ok(await page.getByRole("dialog").isHidden());
 });
 
+test("opening a stale file row refreshes the listing after a move or recycle", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, source } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = button(file.name);
+  const details = fileDetails(page, file.name);
+  const requests = observeApi(page);
+
+  async function openDetails() {
+    await row.waitFor();
+    const listCount = requests("list").length;
+    await row.click();
+    await details.getByText("v1", { exact: true }).waitFor();
+    assert.equal(requests("list").length, listCount);
+  }
+
+  async function openStaleRow(status) {
+    const listCount = requests("list").length;
+    const trigger = await row.elementHandle();
+    const detail = page.waitForResponse(response => response.url().endsWith("/api") &&
+      response.request().postDataJSON().action === "detail");
+    await row.click();
+    assert.equal((await detail).status(), status);
+    await page.waitForFunction(node => !node.hasAttribute("aria-busy"), trigger);
+    assert.ok(await row.isHidden());
+    assert.ok(await details.isHidden());
+    assert.ok(await page.getByRole("dialog").isHidden());
+    assert.equal(requests("list").length, listCount + 1);
+  }
+
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await openDetails();
+  fixture.cli(source, "patch", file.container_id, "--folder", "/disk0/已移动");
+  await openStaleRow(200);
+
+  await page.locator("#crumbs").getByRole("button", { name: "disk0", exact: true }).click();
+  await button("已移动").click();
+  await openDetails();
+  await button("关闭详情").click();
+  fixture.cli(source, "recycle", "move", file.container_id);
+  await openStaleRow(404);
+});
+
 test("refresh clears a directory and its details after the directory is moved elsewhere", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
