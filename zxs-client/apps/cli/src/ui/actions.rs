@@ -179,7 +179,11 @@ fn with_remote(remote: &Remote, root: &Path, action: Action) -> Result<Value> {
         Action::MoveFolder { from, folder, name } => {
             let to = folder.child(&name)?;
             let (moved, report) = Workspace::move_folder(root, remote, &FolderMove { from, to })?;
-            Ok(json!({ "folder": moved.folder, "issues": report.issues }))
+            Ok(json!({
+                "folder": moved.folder,
+                "issues": report.issues,
+                "password_rejected": report.password_rejected,
+            }))
         }
         Action::Patch { id, patch } => {
             let (container, report) = Workspace::patch_file(root, remote, &id, &patch)?;

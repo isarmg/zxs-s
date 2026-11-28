@@ -22,6 +22,7 @@ pub struct SyncReport {
     updated: usize,
     current: usize,
     local_changes: usize,
+    pub password_rejected: bool,
     pub issues: Vec<SyncIssue>,
     bundle_warnings: Vec<LocalPath>,
     remote_missing: Vec<LocalPath>,
@@ -351,10 +352,13 @@ impl SyncReport {
             Ok(SyncResult::Updated) => self.updated += 1,
             Ok(SyncResult::Current) => self.current += 1,
             Ok(SyncResult::LocalChange) => self.local_changes += 1,
-            Err(error) => self.issues.push(SyncIssue {
-                path,
-                reason: error.to_string(),
-            }),
+            Err(error) => {
+                self.password_rejected |= matches!(error, Error::PasswordRejected(_));
+                self.issues.push(SyncIssue {
+                    path,
+                    reason: error.to_string(),
+                });
+            }
         }
     }
 }

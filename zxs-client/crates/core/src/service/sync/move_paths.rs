@@ -85,10 +85,7 @@ impl Workspace {
                     }
                 }
             }
-            Err(error) => report.issues.push(SyncIssue {
-                path: moved.folder.as_str().into(),
-                reason: error.to_string(),
-            }),
+            Err(error) => report.record_sync(moved.folder.as_str().into(), Err(error)),
         }
         Ok((moved, report))
     }

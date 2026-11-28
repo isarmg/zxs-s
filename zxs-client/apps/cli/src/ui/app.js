@@ -1,4 +1,4 @@
-import { api, connect, editTags, getTarget, initBundle, onSessionRejected, selectWorkspace, post, purge, setTarget, submitCurrentDirectory, switchAccount } from "./api.js";
+import { api, connect, editTags, getTarget, initBundle, onSessionRejected, selectWorkspace, post, purge, recoverAfterReport, setTarget, submitCurrentDirectory, switchAccount } from "./api.js";
 import { empty, renderDetail, renderList, renderView } from "./view.js";
 import { $, action, busy, closeDialog, create, getDialogVersion, icon, report, show } from "./widgets.js";
 
@@ -167,13 +167,18 @@ async function syncLocal() {
   });
   if (!result || origin.target !== getTarget()) return;
   state.bundleWarnings = result.bundle_warnings;
-  await refresh(false);
+  if (!result.password_rejected) {
+    await refresh(false);
+  }
   if (origin.target !== getTarget()) return;
   const counts = [];
   if (result.updated) counts.push("已同步 " + result.updated + " 项到本地工作区");
   if (result.local_changes) counts.push("已保留 " + result.local_changes + " 项本地修改");
   if (result.remote_missing.length) counts.push(result.remote_missing.length + " 项远端不可用");
-  if (result.issues.length) return report([...counts, ...result.issues.map(issue => issue.path + " — " + issue.reason)].join("\n"), origin.dialog);
+  if (result.issues.length) {
+    report([...counts, ...result.issues.map(issue => issue.path + " — " + issue.reason)].join("\n"), origin.dialog);
+    return recoverAfterReport(result, origin.target);
+  }
   show((counts.join("，") || (folder ? "目录已同步" : "没有需要同步的项目")) + "。");
 }
 

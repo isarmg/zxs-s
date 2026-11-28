@@ -61,6 +61,13 @@ async function update(app, action, args) {
   return origin === target ? result : undefined;
 }
 
+export function recoverAfterReport(result, origin = target) {
+  if (result?.password_rejected) {
+    const reportVersion = getDialogVersion();
+    return recoverSession(() => origin === target && canReportDialog(reportVersion));
+  }
+}
+
 export async function checkout(app, id, { version = null, to = null, choice = "if_clean" } = {}) {
   const { state } = app;
   const origin = { target, detailRequest: state.detailRequest, checkoutRequest: ++state.checkoutRequest };
@@ -126,7 +133,7 @@ export function moveFolder(app, from) {
     label: "保存", submit: async (form, canReport) => {
       const args = { from, name: form.get("name"), folder: form.get("folder") };
       if (args.name === name && args.folder === folder) return;
-      showPathUpdate(await update(app, "move_folder", args), canReport);
+      return showPathUpdate(await update(app, "move_folder", args), canReport);
     },
   });
 }
@@ -176,7 +183,7 @@ export function edit(app, container, bundle) {
     const patch = { name: form.get("name"), folder: form.get("folder") };
     for (const [field, value] of Object.entries(patch)) if (value === container[field]) delete patch[field];
     if (!Object.keys(patch).length) return;
-    showPathUpdate(await updateContainer(app, container.container_id, patch), canReport);
+    return showPathUpdate(await updateContainer(app, container.container_id, patch), canReport);
   } });
 }
 
@@ -191,10 +198,12 @@ function showPathUpdate(result, canReport, success = "已保存。") {
   if (!result) return;
   const { issues } = result;
   if (issues.length) {
-    if (!canReport()) return;
-    const messages = issues.map(issue => create("p", issue.path + " — " + issue.reason));
-    dialog("服务器已保存，本地镜像有待处理项", messages, { dismiss: "关闭" });
+    if (canReport()) {
+      const messages = issues.map(issue => create("p", issue.path + " — " + issue.reason));
+      dialog("服务器已保存，本地镜像有待处理项", messages, { dismiss: "关闭" });
+    }
   } else show(success);
+  return recoverAfterReport(result);
 }
 
 async function updateContainer(app, id, patch) {
@@ -234,7 +243,7 @@ export function restoreEntry(app, entry, bundle) {
   dialog("还原文件", pathFields(entry.container.name, "", "目标目录"), { label: "还原", submit: async (form, canReport) => {
     const name = form.get("name");
     const patch = { name: bundle && !isZipName(name) ? name + ".zip" : name, folder: form.get("folder") };
-    showPathUpdate(await update(app, "restore", { id: entry.recycle.recycle_id, patch }), canReport, "文件已还原。");
+    return showPathUpdate(await update(app, "restore", { id: entry.recycle.recycle_id, patch }), canReport, "文件已还原。");
   } });
 }
 
@@ -273,10 +282,7 @@ export async function submitDirectory(app, directory) {
   }
   if (details.length && canReportDialog(version)) dialog("目录提交结果", [create("p", message), ...details], { dismiss: "关闭" });
   else show(message);
-  if (result.password_rejected) {
-    const reportVersion = getDialogVersion();
-    await recoverSession(() => origin === target && canReportDialog(reportVersion));
-  }
+  return recoverAfterReport(result, origin);
 }
 
 export async function initBundle(app) {

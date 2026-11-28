@@ -785,6 +785,156 @@ test("a partial directory submission keeps its report when the server password c
   assert.deepEqual(new Map(files.map(file => [file.name, file.latest_version])), new Map(names.map(name => [name, 1])));
 });
 
+async function closePartialReport(page, endpoint) {
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await dialog.getByRole("heading", { name: "连接服务器", exact: true }).waitFor();
+  assert.equal(await dialog.getByRole("textbox", { name: "服务器地址" }).inputValue(), endpoint);
+  assert.equal(await page.locator("#server").textContent(), "尚未连接");
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+}
+
+async function reconnectForSync(page, endpoint, password) {
+  const dialog = page.getByRole("dialog");
+  await page.getByRole("button", { name: "连接服务器", exact: true }).click();
+  await dialog.getByRole("textbox", { name: "服务器地址" }).fill(endpoint);
+  await dialog.getByLabel("口令").fill(password);
+  await dialog.getByRole("button", { name: "登录", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+}
+
+test("a partial workspace sync reports completed files and leaves local search available", { timeout: 30_000 }, async t => {
+  const password = "different-fixture-password";
+  let fixture;
+  let syncing = false;
+  let downloads = 0;
+  fixture = await startFixture(t, { async observeServer(request) {
+    if (syncing && request.method === "GET" && request.url.endsWith("/payload") && ++downloads === 2) {
+      await fixture.restart(password);
+    }
+  } });
+  const { browser, entrance, folder, mirror, source, endpoint } = fixture;
+  const names = ["A-first.txt", "B-second.txt"];
+  await rm(join(mirror, folder, ".zxsignore"));
+  for (const name of names) {
+    const path = `${folder}/${name}`;
+    await writeFile(join(source, path), "v1 " + name);
+    const { data: { container } } = await fixture.cliAsync(source, "commit", path);
+    await fixture.cliAsync(mirror, "checkout", container.container_id);
+    await writeFile(join(source, path), "v2 " + name);
+    await fixture.cliAsync(source, "commit", path);
+  }
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").waitFor();
+  await button("工作区").click();
+  await row("disk0").click();
+  await row("资料").click();
+  await page.getByText("没有本地变更。", { exact: true }).waitFor();
+  const browses = requests("browse_workspace").length;
+  const sessions = requests("session").length;
+  const response = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+    reply.request().postDataJSON().action === "sync");
+  syncing = true;
+  await button("同步已追踪").click();
+  const partial = await response;
+  assert.equal(partial.status(), 200);
+  const report = await partial.json();
+  assert.equal(report.updated, 1);
+  assert.equal(report.password_rejected, true);
+  assert.deepEqual(report.issues.map(issue => issue.path), [`${folder}/${names[1]}`]);
+  const alert = page.getByRole("dialog").getByRole("alert");
+  await alert.getByText(/已同步 1 项到本地工作区/).waitFor();
+  await alert.getByText(/B-second\.txt.*HTTP 401/s).waitFor();
+  assert.equal(requests("browse_workspace").length, browses);
+  assert.equal(requests("session").length, sessions);
+  assert.equal(downloads, 2);
+  assert.equal(await readFile(join(mirror, folder, names[0]), "utf8"), "v2 " + names[0]);
+  assert.equal(await readFile(join(mirror, folder, names[1]), "utf8"), "v1 " + names[1]);
+
+  await closePartialReport(page, endpoint);
+  assert.equal(requests("session").length, sessions + 1);
+  assert.equal(await page.locator("#crumbs [aria-current=location]").textContent(), "资料");
+  await page.getByRole("searchbox", { name: "搜索文件名" }).fill("second");
+  await row(names[1]).waitFor();
+  assert.equal(requests("sync").length, 1);
+  await reconnectForSync(page, endpoint, password);
+  await button("同步已追踪").click();
+  await page.getByText("已同步 1 项到本地工作区。", { exact: true }).waitFor();
+  assert.equal(requests("sync").length, 2);
+  assert.equal(downloads, 3);
+  for (const name of names) assert.equal(await readFile(join(mirror, folder, name), "utf8"), "v2 " + name);
+});
+
+test("a published folder move preserves its mirror report through password rejection", { timeout: 30_000 }, async t => {
+  const password = "different-fixture-password";
+  let fixture;
+  let moving = false;
+  let moves = 0;
+  fixture = await startFixture(t, { async observeServer(request) {
+    if (request.method === "PATCH" && request.url === "/folders") ++moves;
+    if (moving && request.method === "GET" && request.url.startsWith("/containers?ids=")) {
+      moving = false;
+      await fixture.restart(password);
+    }
+  } });
+  const { browser, entrance, folder, mirror, data, endpoint } = fixture;
+  await rm(join(mirror, folder, ".zxsignore"));
+  const { containers: [file] } = await fixture.cliAsync(mirror, "ls", "/" + folder);
+  await fixture.cliAsync(mirror, "checkout", file.container_id);
+  const destination = "disk0/已移动";
+  const original = join(mirror, folder, file.name);
+  const renamed = join(mirror, destination, file.name);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await page.getByRole("row").filter({ has: button("资料") }).getByRole("button", { name: "移动或重命名文件夹", exact: true }).click();
+  await dialog.getByRole("textbox", { name: "名称" }).fill("已移动");
+  const listings = requests("list").length;
+  const sessions = requests("session").length;
+  const response = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+    reply.request().postDataJSON().action === "move_folder");
+  moving = true;
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  const moved = await response;
+  assert.equal(moved.status(), 200);
+  const report = await moved.json();
+  assert.equal(report.folder, "/" + destination);
+  assert.equal(report.password_rejected, true);
+  await dialog.getByRole("heading", { name: "服务器已保存，本地镜像有待处理项", exact: true }).waitFor();
+  await dialog.getByText(/已移动.*HTTP 401/).waitFor();
+  assert.equal(requests("list").length, listings);
+  assert.equal(requests("session").length, sessions);
+  assert.equal(moves, 1);
+  await assert.rejects(stat(join(data, folder, file.name)), { code: "ENOENT" });
+  assert.equal(await readFile(join(data, destination, file.name, "v000001", file.name), "utf8"), "published content");
+  assert.equal(await readFile(original, "utf8"), "published content");
+  await assert.rejects(stat(renamed), { code: "ENOENT" });
+
+  await closePartialReport(page, endpoint);
+  assert.equal(requests("session").length, sessions + 1);
+  await button("工作区").click();
+  await page.getByRole("searchbox", { name: "搜索文件名" }).fill(file.name);
+  await page.locator("#rows").getByText(folder, { exact: true }).waitFor();
+  await reconnectForSync(page, endpoint, password);
+  assert.equal(requests("sync").length, 0);
+  assert.equal(await readFile(original, "utf8"), "published content");
+  await button("同步已追踪").click();
+  await page.getByText("已同步 1 项到本地工作区。", { exact: true }).waitFor();
+  assert.equal(requests("move_folder").length, 1);
+  assert.equal(moves, 1);
+  await assert.rejects(stat(original), { code: "ENOENT" });
+  assert.equal(await readFile(renamed, "utf8"), "published content");
+});
+
 test("saving unchanged tags preserves tags added elsewhere", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
