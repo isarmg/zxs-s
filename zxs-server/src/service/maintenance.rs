@@ -39,10 +39,8 @@ impl State {
         Ok(removed)
     }
 
-    pub fn import(&self, source: &Path, folder: &FolderPath) -> Result<usize> {
+    pub fn import(&self, items: Import, folder: &FolderPath) -> Result<usize> {
         self.store.paths.data_disk(folder)?;
-        let mut items = Import::default();
-        collect(source, folder, &mut items)?;
         for folder in items.leaf_folders {
             if !self.db.has_folder(&folder)? {
                 self.edit_folder(Change::CreateFolder { folder })?;
@@ -96,9 +94,17 @@ fn verify_count(path: &Path, result: Result<usize>) -> (usize, usize) {
 }
 
 #[derive(Default)]
-struct Import {
+pub struct Import {
     leaf_folders: Vec<FolderPath>,
     files: Vec<(PathBuf, NewContainer)>,
+}
+
+impl Import {
+    pub fn scan(source: &Path, folder: &FolderPath) -> Result<Self> {
+        let mut items = Self::default();
+        collect(source, folder, &mut items)?;
+        Ok(items)
+    }
 }
 
 fn collect(dir: &Path, folder: &FolderPath, items: &mut Import) -> Result<()> {

@@ -26,7 +26,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use zeroize::Zeroizing;
 
 use domain::{ContainerId, Error, FolderPath, METADATA_LIMIT, Result, invalid};
-use service::State;
+use service::{Import, State};
 use store::{Config, Layout, Store};
 
 #[derive(Parser)]
@@ -114,8 +114,9 @@ fn run(args: Args) -> Result<()> {
             Ok(())
         }
         Command::Import { source, folder } => {
+            let items = Import::scan(&source, &folder)?;
             let state = open(true)?;
-            println!("Imported {} containers", state.import(&source, &folder)?);
+            println!("Imported {} containers", state.import(items, &folder)?);
             Ok(())
         }
         Command::Prune {

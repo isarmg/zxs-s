@@ -1007,6 +1007,40 @@ class ServerBehavior(ServerCase):
         self.assertIn("Index rebuilt", t.offline("rebuild-index"))
         self.assertIn("Verified 2 versions", t.offline("verify"))
 
+    def test_invalid_import_source_preserves_the_index_and_pending_transaction(self):
+        t = self.zxs
+        original = self.create("/disk1", "original.txt", b"keep original")["container"]
+        t.stop()
+        index = t.data / ".zxs/index.sqlite"
+        saved_index = index.read_bytes()
+        transaction = "c" * 32
+        journal = t.data / ".zxs/inflight" / (transaction + ".json")
+        journal.write_text(json.dumps({"tx_id": transaction, "change": {
+            "action": "CreateFolder", "folder": "/disk1/Pending",
+        }}))
+
+        collision = t.root / "collision"
+        (collision / "Cafe\u0301").mkdir(parents=True)
+        (collision / "Café").mkdir()
+        target = t.data / "disk2/Import"
+        for source in (t.root / "missing", collision):
+            with self.subTest(source=source.name):
+                t.local(SERVER, ["--data-dir", t.data, "import", source, "--folder", "/disk2/Import"], expected=1)
+                self.assertEqual(index.read_bytes(), saved_index)
+                self.assertTrue(journal.is_file())
+                self.assertFalse((t.data / "disk1/Pending").exists())
+                self.assertFalse(target.exists())
+
+        valid = t.root / "valid"
+        (valid / "Empty").mkdir(parents=True)
+        (valid / "new.txt").write_bytes(b"imported")
+        self.assertIn("Imported 1 containers", t.offline("import", valid, "--folder", "/disk2/Import"))
+        self.assertTrue((t.data / "disk1/Pending").is_dir())
+        self.assertFalse(journal.exists())
+        self.assertTrue((target / "Empty").is_dir())
+        self.assertEqual((target / "new.txt/v000001/new.txt").read_bytes(), b"imported")
+        self.assertEqual((t.path(original) / "v000001/original.txt").read_bytes(), b"keep original")
+
     def test_invalid_prune_arguments_leave_index_unopened(self):
         t = self.zxs
         first = self.create("/disk1/docs", "history.txt", b"first")

@@ -96,21 +96,14 @@ impl Disk {
             paths::sync_dir(&self.root)?;
             paths::sync_dir(stage)?;
         }
-        let entries = paths::entries(&self.root, true)?;
-        let normalized = pending
+        let mut remaining = pending
             .published
             .iter()
             .map(|name| paths::key(name))
             .collect::<BTreeSet<_>>();
-        if entries
-            .iter()
-            .any(|entry| entry.kind != EntryKind::Directory)
-            || entries.len() != normalized.len()
-            || entries
-                .iter()
-                .map(|entry| paths::key(&entry.name))
-                .collect::<BTreeSet<_>>()
-                != normalized
+        if paths::entries(&self.root, true)?.into_iter().any(|entry| {
+            entry.kind != EntryKind::Directory || !remaining.remove(&paths::key(&entry.name))
+        }) || !remaining.is_empty()
         {
             return Err(invalid("切换时发现磁盘根目录有变动，请保留原件与暂存"));
         }

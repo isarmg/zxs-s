@@ -29,7 +29,7 @@ use crate::{
 };
 
 pub use auth::password_hash;
-pub use maintenance::verify;
+pub use maintenance::{Import, verify};
 pub use uploads::{UploadHeaders, UploadIntent};
 
 pub struct State {
