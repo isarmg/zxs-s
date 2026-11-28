@@ -310,10 +310,6 @@ pub fn sync_parent(path: &Path) -> Result<()> {
 
 pub fn rename(from: &Path, to: &Path) -> Result<()> {
     fs::rename(from, to)?;
-    sync_rename(from, to)
-}
-
-pub(super) fn sync_rename(from: &Path, to: &Path) -> Result<()> {
     sync_parent(to)?;
     if from.parent() != to.parent() {
         sync_parent(from)?;

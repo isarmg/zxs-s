@@ -17,7 +17,7 @@ use super::{
     Layout, Store,
     fs_ops::{
         atomic_bytes_limited, entries, mkdir, parent, read_json, read_json_limited, remove_dir,
-        remove_empty_folder, remove_file, rename, sync, sync_parent, sync_rename,
+        remove_empty_folder, remove_file, rename, sync, sync_parent,
     },
 };
 use crate::domain::{
@@ -227,11 +227,8 @@ impl Store {
         let target = self.paths.container(container);
         if source == target || target.try_exists()? {
             require_container(&target, &container.id)?;
-            if source != target {
-                if source.try_exists()? {
-                    return Err(Error::Recovery);
-                }
-                sync_rename(&source, &target)?;
+            if source != target && source.try_exists()? {
+                return Err(Error::Recovery);
             }
         } else {
             require_container(&source, &container.id)?;
@@ -253,8 +250,7 @@ impl Store {
             if source.try_exists()? {
                 return Err(Error::Recovery);
             }
-            require_folder(&destination)?;
-            return sync_rename(&source, &destination);
+            return require_folder(&destination);
         }
         require_folder(&source)?;
         mkdir(parent(&destination)?)?;

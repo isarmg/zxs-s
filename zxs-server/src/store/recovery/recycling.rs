@@ -14,7 +14,7 @@ use crate::{
 
 use super::{
     Layout, RecycleManifest, Store, copy_tree, copy_tree_contents, mkdir, parent, remove_dir,
-    rename, require_container, sync, sync_rename,
+    rename, require_container, sync,
 };
 use crate::store::{DiskKind, fs_ops::write_staged_json};
 
@@ -87,9 +87,8 @@ impl Store {
     ) -> Result<PathBuf> {
         let detached = self.paths.live_trash(disk, tx);
         if !detached.try_exists()? {
-            fs::rename(source, &detached)?;
+            rename(source, &detached)?;
         }
-        sync_rename(source, &detached)?;
         Ok(detached)
     }
 
@@ -137,7 +136,6 @@ impl Store {
             if source.try_exists()? {
                 return Err(Error::Recovery);
             }
-            sync_rename(&source, &destination)?;
             Self::check_metadata(&destination, container)?;
             return Ok(None);
         }
@@ -170,11 +168,9 @@ impl Store {
 
     pub(super) fn trash_entry(&self, entry: &Recycled, op: &TxId) -> Result<PathBuf> {
         self.paths.require_recycle_disk(&entry.recycle_disk)?;
-        let source = self.paths.recycled_entry(entry);
         let destination = self.paths.trash_entry(op, entry);
-        if destination.try_exists()? {
-            sync_rename(&source, &destination)?;
-        } else {
+        if !destination.try_exists()? {
+            let source = self.paths.recycled_entry(entry);
             mkdir(parent(&destination)?)?;
             rename(&source, &destination)?;
         }
