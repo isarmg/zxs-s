@@ -1,4 +1,6 @@
-use std::path::PathBuf;
+use std::{fs::File, io, path::PathBuf};
+
+use crate::store::DiskKind;
 
 use super::{Db, Detail, Pending, Recycled, Result, StageGuard, State, Store, db};
 
@@ -11,6 +13,18 @@ pub(super) enum Prepared<'a> {
 
 pub(super) fn recover(store: &Store, db: &Db, rebuild: bool, indexed: bool) -> Result<()> {
     let pending = store.pending_changes()?;
+    // Replay can reuse ancestors created just before an interrupted directory sync.
+    if !pending.is_empty() {
+        for (kind, disks) in [
+            (DiskKind::Data, &store.paths.data_disks),
+            (DiskKind::Recycle, &store.paths.recycle_disks),
+        ] {
+            for disk in disks {
+                let root = store.paths.disk_root(kind, &disk.name);
+                rustix::fs::syncfs(File::open(root)?).map_err(io::Error::from)?;
+            }
+        }
+    }
     for transaction in &pending {
         if let Err(error) = store.apply(transaction, None) {
             tracing::error!(tx_id = %transaction.tx_id, %error, "could not finish journaled transaction");

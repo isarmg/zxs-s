@@ -19,20 +19,14 @@ use super::{
 impl State {
     pub fn prune(&self, keep: NonZeroUsize, id: Option<ContainerId>) -> Result<usize> {
         let keep = keep.get();
-        let paths = self.db.prune_candidates(keep, id.as_ref())?;
-        if let Some(id) = id
-            && paths.is_empty()
-        {
+        let candidates = self.db.prune_candidates(keep, id.as_ref())?;
+        if let Some(id) = id.filter(|_| candidates.is_empty()) {
             self.container(&id)?;
         }
         let mut removed = 0;
-        for (folder, name) in paths {
-            let path = self.store.paths.container_at(&folder, &name);
-            let detail = self.store.snapshot(&path)?;
-            let to_remove = detail.versions.len().saturating_sub(keep);
-            if to_remove == 0 {
-                continue;
-            }
+        for id in candidates {
+            let detail = self.detail(&id)?;
+            let to_remove = detail.versions.len() - keep;
             let pending = Pending {
                 tx_id: new_tx_id()?,
                 change: Change::Prune {

@@ -3,12 +3,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 import json
-from shutil import copytree
+from shutil import copytree, which
 import socket
 import sqlite3
 import subprocess
 from threading import Barrier
 from time import monotonic, sleep, time
+from unittest import skipUnless
 from urllib.parse import unquote
 
 from behavior_support import ServerCase
@@ -653,6 +654,39 @@ class ServerBehavior(ServerCase):
             signal.signal(signal.SIGIO, handler)
         self.assertFalse((t.data / "disk2/report.txt").exists())
         self.assertEqual(list((t.data / "disk2/.zxs/staging").iterdir()), [])
+
+    @skipUnless(which("strace"), "strace is required for replay sync failure injection")
+    def test_restore_replay_keeps_both_copies_if_mount_sync_fails(self):
+        t = self.zxs
+        name = "note.txt"
+        payload = b"archived bytes"
+        container = self.create("/disk1", name, payload)["container"]
+        entry = t.http("DELETE", f"/containers/{container['container_id']}", 200)[0]
+        t.stop()
+
+        tx = "c" * 32
+        container["folder"] = "/disk2/New/Deep"
+        (t.data / "disk2/New").mkdir()
+        original = t.archived(entry) / name
+        stage = t.data / "disk2/.zxs/staging" / tx / "tree"
+        copytree(original, stage)
+        journal = t.data / ".zxs/inflight" / (tx + ".json")
+        journal.write_text(json.dumps({"tx_id": tx, "change": {
+            "action": "Restore", "container": container, "entry": entry,
+        }}))
+        t.local("strace", ["-e", "trace=syncfs", "-e", "inject=syncfs:error=EIO:when=1",
+                           SERVER, "--data-dir", t.data, "rebuild-index"], expected=1)
+        self.assertTrue(journal.is_file())
+        self.assertFalse(t.path(container).exists())
+        for copy in (original, stage):
+            self.assertEqual((copy / "v000001" / name).read_bytes(), payload)
+
+        t.start()
+        t.login_session()
+        self.assertEqual(self.detail(container["container_id"])["container"], container)
+        self.assertEqual((t.path(container) / "v000001" / name).read_bytes(), payload)
+        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
+        self.assertFalse(journal.exists())
 
     def test_restart_indexes_only_online_disks_and_restore_uses_the_selected_folder(self):
         t = self.zxs

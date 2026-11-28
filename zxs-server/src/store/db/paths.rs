@@ -1,6 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::{Db, FIND_FOLDER, FIND_PATH, FOLDER_OCCUPIED, LONGEST_PATH, rows};
+use super::{Db, FIND_FOLDER, FIND_PATH, FOLDER_OCCUPIED, LONGEST_PATH};
 use crate::domain::{ContainerId, Error, FileName, FolderPath, Result, invalid};
 
 const MOVE_FOLDERS: &str = "UPDATE folders SET
@@ -21,24 +21,24 @@ impl Db {
         &self,
         keep: usize,
         id: Option<&ContainerId>,
-    ) -> Result<Vec<(FolderPath, FileName)>> {
+    ) -> Result<Vec<ContainerId>> {
         let read = self.read()?;
         let mut query = read.prepare_cached(
             "WITH candidates AS (
-                SELECT id,folder,name FROM containers WHERE ?2 IS NULL
-                UNION ALL SELECT id,folder,name FROM containers WHERE id=?2
-            ) SELECT c.folder,c.name FROM candidates c WHERE EXISTS(
+                SELECT id FROM containers WHERE ?2 IS NULL
+                UNION ALL SELECT id FROM containers WHERE id=?2
+            ) SELECT c.id FROM candidates c WHERE EXISTS(
                 SELECT 1 FROM versions v WHERE v.id=c.id LIMIT 1 OFFSET ?1)",
         )?;
         let mut rows = query.query(params![
             i64::try_from(keep).unwrap_or(i64::MAX),
             id.map(ContainerId::as_str)
         ])?;
-        let mut paths = Vec::new();
+        let mut ids = Vec::new();
         while let Some(row) = rows.next()? {
-            paths.push(rows::location(row)?);
+            ids.push(ContainerId::parse(row.get::<_, String>(0)?)?);
         }
-        Ok(paths)
+        Ok(ids)
     }
 }
 
