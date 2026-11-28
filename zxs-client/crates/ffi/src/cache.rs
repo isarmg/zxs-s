@@ -23,7 +23,7 @@ pub(super) fn document(
     let key = format!("{id}-{}-{}", version.version, version.blake3);
     let expected = (version.size, Some(&version.blake3));
     materialize(root, &key, name, expected, |path| {
-        remote.download_new(id, version, path)
+        remote.download_new(id, version, path).map(|()| None)
     })
 }
 
@@ -32,7 +32,7 @@ pub(super) fn materialize(
     key: &str,
     name: &FileName,
     (size, digest): (u64, Option<&Blake3Hash>),
-    write: impl FnOnce(&Path) -> Result<()>,
+    write: impl FnOnce(&Path) -> Result<Option<Blake3Hash>>,
 ) -> Result<PathBuf> {
     fs::create_dir_all(root)?;
     let lock = OpenOptions::new()
@@ -66,9 +66,8 @@ pub(super) fn materialize(
             let _ = remove_directory(&path);
         });
         let staged = stage.join(name.as_str());
-        write(&staged)?;
-        if digest.is_none() {
-            fs::write(stage.join(".zxs"), file_digest(&staged)?.as_str())?;
+        if let Some(hash) = write(&staged)? {
+            fs::write(stage.join(".zxs"), hash.as_str())?;
         }
         remove_directory(&directory)?;
         fs::rename(stage.as_path(), &directory)?;

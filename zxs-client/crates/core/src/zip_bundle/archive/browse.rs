@@ -1,18 +1,13 @@
-use std::{
-    collections::BTreeMap,
-    fs::{self, File, OpenOptions},
-    io::{self, BufReader, Read},
-    iter::successors,
-    path::Path,
-};
+use std::{collections::BTreeMap, fs::File, io::BufReader, iter::successors, path::Path};
 
 use serde::Serialize;
 use zip::read::ZipFile;
 
-use super::Bundle;
+use super::{Bundle, extract_member};
 use crate::{
     domain::{
-        ContainerId, EntryKind, Error, FileName, LocalPath, Result, Version, VersionNum, invalid,
+        Blake3Hash, ContainerId, EntryKind, Error, FileName, LocalPath, Result, Version,
+        VersionNum, invalid,
     },
     store::space,
 };
@@ -142,22 +137,9 @@ impl BundleMember<'_> {
     ///
     /// # Errors
     /// Returns an error if the destination exists or extraction fails validation.
-    pub fn write_new(self, path: &Path) -> Result<()> {
+    pub fn write_new(self, path: &Path) -> Result<Blake3Hash> {
         space::require(path, self.size)?;
-        let mut output = OpenOptions::new().create_new(true).write(true).open(path)?;
-        let mut input = self.file.take(self.size.saturating_add(1));
-        let result = (|| {
-            if io::copy(&mut input, &mut output)? != self.size {
-                return Err(invalid("目录工作区成员长度不匹配"));
-            }
-            output.sync_all()?;
-            Ok(())
-        })();
-        drop(output);
-        if result.is_err() {
-            let _ = fs::remove_file(path);
-        }
-        result
+        extract_member(self.file, path, self.size)
     }
 }
 

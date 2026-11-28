@@ -148,7 +148,7 @@ impl Remote {
         }
         self.check_download_cancelled()?;
         reader.verified();
-        Ok(())
+        self.check_download_cancelled()
     }
 
     /// # Errors

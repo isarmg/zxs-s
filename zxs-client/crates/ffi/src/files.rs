@@ -104,7 +104,7 @@ impl OpenMember {
             let name = member.name.clone();
             let expected = (member.size, None);
             let file = cache::materialize(&members_cache, &key, &name, expected, |path| {
-                member.write_new(path)
+                member.write_new(path).map(Some)
             })?;
             Ok(json!({ "path": file, "type": mime }))
         })

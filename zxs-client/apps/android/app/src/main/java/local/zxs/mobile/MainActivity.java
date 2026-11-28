@@ -69,34 +69,41 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        clearBackAction();
+        setBackCallback(null);
         if (video != null) video.stopPlayback();
         worker.shutdownNow();
         super.onDestroy();
     }
 
     private void reset(String title, String subtitle) {
-        clearBackAction();
+        showScreen(new Screen(this, title, subtitle), null, null);
+    }
+
+    private void showScreen(Screen next, ArchiveList list, OnBackInvokedCallback back) {
+        setBackCallback(back);
         if (video != null) {
             video.stopPlayback();
             video = null;
         }
-        screen = new Screen(this, title, subtitle);
-        setContentView(screen.root);
-        files = null;
+        screen = next;
+        files = list;
+        setContentView(next.root);
     }
 
     private void backAction(String title, Runnable action) {
         screen.back(title, action);
-        systemBack = action::run;
-        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-            OnBackInvokedDispatcher.PRIORITY_DEFAULT, systemBack);
+        setBackCallback(action::run);
     }
 
-    private void clearBackAction() {
-        if (systemBack == null) return;
-        getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(systemBack);
-        systemBack = null;
+    private void setBackCallback(OnBackInvokedCallback callback) {
+        var dispatcher = getOnBackInvokedDispatcher();
+        if (systemBack != null) {
+            dispatcher.unregisterOnBackInvokedCallback(systemBack);
+        }
+        systemBack = callback;
+        if (callback != null) {
+            dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+        }
     }
 
     private void showLogin() {
@@ -231,9 +238,14 @@ public final class MainActivity extends Activity {
     }
 
     private void play(FilePreview.Stream stream, FilePreview.Refresh refresh) {
+        Screen listing = screen;
+        ArchiveList listedFiles = files;
+        OnBackInvokedCallback parentBack = systemBack;
         reset("原件播放", null);
         backAction("返回文件列表", () -> afterWork(() -> {
-            if (video != null) reloadList();
+            if (video != null) {
+                showScreen(listing, listedFiles, parentBack);
+            }
         }));
         video = FilePreview.play(this, screen, stream, refresh);
     }

@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
 from urllib.parse import urlsplit
+import wave
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
@@ -94,9 +95,14 @@ def exercise(t, port, paused_payloads):
     t.http("POST", "/folders", 201, {"folder": "/disk2/上传目标"})
     folder = "/disk2/分页验证"
     t.http("POST", "/folders", 201, {"folder": f"{folder}/保留目录"})
-    paged = [t.http("POST", "/containers", 201, b"paged file",
+    media = BytesIO()
+    with wave.open(media, "wb") as audio:
+        audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        audio.writeframes(bytes(16000))
+    paged = [t.http("POST", "/containers", 201, content,
                     headers=upload_headers(dict(folder=folder, name=name)))[0]["container"]["container_id"]
-             for name in ("file-000.txt", "file-001.txt", "file-002.txt")]
+             for name, content in (("file-000.txt", b"paged file"), ("file-001.txt", b"paged file"),
+                                   ("file-002.wav", media.getvalue()))]
     tap(text="http://")
     adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
     adb("shell", "input", "text", "127.0.0.1")
@@ -120,9 +126,19 @@ def exercise(t, port, paused_payloads):
     tap(text="加载下一页")
     expect_node(text="zzz-renamed.txt")
     names = [node.get("text") for node in screen_nodes()]
-    assert all(names.count(name) == 1 for name in ("保留目录", "file-001.txt", "file-002.txt", "zzz-renamed.txt")), names
+    assert all(names.count(name) == 1 for name in ("保留目录", "file-001.txt", "file-002.wav", "zzz-renamed.txt")), names
     assert "file-000.txt" not in names, names
-    tap(**{"content-desc": "上一级"})
+    tap(text="file-002.wav")
+    expect_node(text="原件播放")
+    relay = f"tcp:{port}"
+    adb("reverse", "--remove", relay)
+    try:
+        tap(**{"content-desc": "返回文件列表"})
+        expect_node(text="zzz-renamed.txt")
+    finally:
+        adb("reverse", relay, relay)
+    adb("shell", "input", "keyevent", 4)
+    expect_node(text="分页验证")
     tap(**{"content-desc": "上一级"})
     tap(text="disk1")
     try:

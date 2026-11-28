@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, BufReader, Read, Seek},
     iter::successors,
     path::Path,
@@ -13,7 +13,9 @@ use super::{
     rules::Rules,
 };
 use crate::{
-    domain::{BUFFER, EntryKind, LocalPath, METADATA_LIMIT, MemberHashes, Result, invalid},
+    domain::{
+        BUFFER, Blake3Hash, EntryKind, LocalPath, METADATA_LIMIT, MemberHashes, Result, invalid,
+    },
     store::{
         digest,
         layout::{IGNORE_FILE, parent},
@@ -86,22 +88,7 @@ impl Bundle {
                 fs::create_dir_all(&target)?;
             } else {
                 fs::create_dir_all(parent(&target)?)?;
-                let mut file = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&target)?;
-                let reader = self
-                    .zip
-                    .by_index(source.index)?
-                    .take(source.size.saturating_add(1));
-                let buffer = usize::try_from(source.size)
-                    .unwrap_or(BUFFER)
-                    .clamp(1, BUFFER);
-                let (length, hash) = digest::copy(reader, &mut file, buffer)?;
-                if length != source.size {
-                    return Err(invalid(format!("invalid entry size: {}", path.as_str())));
-                }
-                file.sync_all()?;
+                let hash = extract_member(self.zip.by_index(source.index)?, &target, source.size)?;
                 hashes.insert(path.clone(), hash);
             }
             included.insert(path.clone(), source.kind);
@@ -114,6 +101,27 @@ impl Bundle {
             hashes,
         })
     }
+}
+
+fn extract_member(input: impl Read, path: &Path, size: u64) -> Result<Blake3Hash> {
+    let file = File::create_new(path)?;
+    let buffer = usize::try_from(size).unwrap_or(BUFFER).clamp(1, BUFFER);
+    let result = (|| {
+        let (length, hash) = digest::copy(input.take(size.saturating_add(1)), &file, buffer)?;
+        if length != size {
+            return Err(invalid(format!(
+                "目录工作区成员长度不匹配 {}",
+                path.display()
+            )));
+        }
+        file.sync_all()?;
+        Ok(hash)
+    })();
+    drop(file);
+    if result.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    result
 }
 
 fn manifest(zip: &mut ZipArchive<impl Read + Seek>) -> Result<Option<Rules>> {
