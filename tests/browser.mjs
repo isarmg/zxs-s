@@ -747,6 +747,53 @@ test("a successful tag edit cannot report a failed follow-up listing in another 
   }
 });
 
+test("a saved tag edit completes when the follow-up history read fails", { timeout: 30_000 }, async t => {
+  let rejectDetail;
+  const fixture = await startFixture(t, { observeServer(request, response) {
+    if (request.method === "GET" && request.url === rejectDetail) {
+      rejectDetail = undefined;
+      response.writeHead(502, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ message: "fixture history unavailable" }));
+    }
+  } });
+  const { browser, entrance, folder, source } = fixture;
+  const { containers: [file] } = await fixture.cliAsync(source, "ls", "/" + folder);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const tags = dialog.getByRole("textbox", { name: "标签，用逗号分隔", exact: true });
+  const tag = "已经保存";
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await button(file.name).click();
+  await fileDetails(page, file.name).waitFor();
+  await button("添加标签").click();
+  await tags.fill(tag);
+
+  const finish = await watchDialogSubmit(page);
+  const response = action => page.waitForResponse(reply => reply.url().endsWith("/api") &&
+    reply.request().postDataJSON().action === action);
+  const saved = response("patch");
+  const read = response("detail");
+  rejectDetail = `/containers/${file.container_id}`;
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  assert.equal((await saved).status(), 200);
+  assert.equal((await read).status(), 502);
+  await finish();
+
+  const { containers } = await fixture.cliAsync(source, "ls", "/" + folder);
+  assert.deepEqual(containers[0].tags, [tag]);
+  assert.equal(await page.locator("#form-dialog").evaluate(element => element.open), false);
+  assert.ok(await page.locator("#details").isHidden());
+  await page.getByText(tag, { exact: true }).waitFor();
+  await button(file.name).click();
+  await fileDetails(page, file.name).waitFor();
+  await button("添加标签").click();
+  assert.equal(await tags.inputValue(), tag);
+});
+
 test("a successful checkout cannot report a failed browse in a newer workspace form", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror } = fixture;

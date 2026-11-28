@@ -211,7 +211,10 @@ function showPathUpdate(result, canReport, success = "已保存。") {
 async function updateContainer(app, id, patch) {
   const origin = target;
   const result = await update(app, "patch", { id, patch });
-  if (result && app.state.selectedFile?.container_id === id) await app.detail(id);
+  const { selectedFile } = app.state;
+  if (result && selectedFile?.container_id === id) await app.detail(id).catch(() => {
+    if (app.state.selectedFile === selectedFile) app.closeDetail();
+  });
   return origin === target ? result : undefined;
 }
 

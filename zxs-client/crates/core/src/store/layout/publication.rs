@@ -46,7 +46,9 @@ pub fn publish_staged_file(
 pub fn move_new(source: &Path, destination: &Path) -> Result<()> {
     fs::create_dir_all(parent(destination)?)?;
     rename_new(source, destination)?;
-    sync_parent(destination)?;
+    if source.parent() != destination.parent() {
+        sync_parent(destination)?;
+    }
     sync_parent(source)
 }
 
