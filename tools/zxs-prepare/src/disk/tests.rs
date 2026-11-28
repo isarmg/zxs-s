@@ -46,6 +46,40 @@ fn empty_disks_get_distinct_identities_without_replacing_an_existing_marker() ->
 }
 
 #[test]
+fn directories_inside_a_prepared_disk_cannot_be_new_disk_roots() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let disk = fixture.0.join("disk1");
+    fs::create_dir(fixture.0.join("lost+found"))?;
+    fs::create_dir(&disk)?;
+    init(&disk, DiskKind::Data)?;
+    let marker = disk.join(".zxs/disk.toml");
+    let identity = fs::read(&marker)?;
+
+    let folder = disk.join("Tax/2025");
+    let container = disk.join("note.txt");
+    let version = container.join("v000001");
+    fs::create_dir_all(&folder)?;
+    fs::create_dir_all(&version)?;
+    fs::write(container.join(paths::SYSTEM), b"container metadata")?;
+    for nested in [&folder, &version] {
+        for result in [
+            scan(nested, "").map(|_| ()),
+            init(nested, DiskKind::Data).map(|_| ()),
+            prepare(nested, None, &[]).map(|_| ()),
+        ] {
+            let error = result
+                .err()
+                .ok_or_else(|| invalid("预期拒绝磁盘内部目录"))?;
+            assert!(error.to_string().contains("所选目录位于已准备磁盘内"));
+        }
+        assert!(!nested.join(paths::SYSTEM).exists());
+    }
+    assert!(matches!(scan(&disk, "")?.status, Status::Prepared));
+    assert_eq!(fs::read(marker)?, identity);
+    Ok(())
+}
+
+#[test]
 fn mixed_input_creates_v1_containers_and_client_readable_bundles() -> Result<()> {
     let disk = Fixture::new()?;
     let root = &disk.0;

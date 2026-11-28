@@ -90,11 +90,12 @@ impl Db {
             end,
         ])?;
         let mut containers = Vec::new();
-        while let Some(row) = result.next()? {
+        while containers.len() < limit
+            && let Some(row) = result.next()?
+        {
             containers.push(rows::container_row(row)?);
         }
-        let more = containers.len() > limit;
-        containers.truncate(limit);
+        let more = result.next()?.is_some();
         let next_cursor = containers
             .last()
             .filter(|_| more)

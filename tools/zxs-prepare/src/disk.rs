@@ -210,6 +210,22 @@ struct Disk {
 impl Disk {
     fn read(path: &Path) -> Result<Self> {
         let root = paths::root(path)?;
+        for parent in root.ancestors().skip(1) {
+            let system = parent.join(SYSTEM);
+            let metadata = match fs::symlink_metadata(&system) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            if paths::kind(&metadata) == EntryKind::Directory
+                && paths::exists(&system.join(MARKER))?
+            {
+                return Err(invalid(format!(
+                    "所选目录位于已准备磁盘内 {}",
+                    parent.display()
+                )));
+            }
+        }
         let system = root.join(SYSTEM);
         let work = system.join(WORK);
         for directory in [&system, &work] {

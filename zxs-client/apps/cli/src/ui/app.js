@@ -196,13 +196,14 @@ function loadView(view, folder, cursor, q, tag) {
 async function detail(id, focus = false) {
   if (state.selectedFile && state.selectedFile.container_id !== id) closeDetail();
   const request = ++state.detailRequest;
-  const isCurrent = () => request === state.detailRequest && state.view === "files" && fileRow(id);
+  const currentRow = () => request === state.detailRequest && state.view === "files" ? fileRow(id) : undefined;
   const version = getDialogVersion();
   const data = await api("detail", { id }).catch(error => {
-    if (error.status !== 404 && isCurrent()) throw error;
+    if (error.status !== 404 && currentRow()) throw error;
   });
-  if (!isCurrent()) return;
-  if (!data || (!state.search && data.container.folder !== state.folder)) {
+  const title = currentRow()?.querySelector(".file-link").title;
+  if (!title) return;
+  if (!data || (state.search ? title : `${state.folder}/${title}`) !== `${data.container.folder}/${data.container.name}`) {
     closeDetail();
     return load(false, version);
   }

@@ -28,7 +28,7 @@ Windows 可双击 `target\release\zxs-prepare.exe`。浏览器打开后输入所
 
 ## 准备空盘
 
-选择已有的空目录。网页可以选择数据盘或回收盘用途。CLI 使用 `init`。
+选择位于已准备磁盘之外的空目录作为新盘根。网页可以选择数据盘或回收盘用途。CLI 使用 `init`。
 
 ```sh
 zxs-prepare init /mnt/disk1 --kind data

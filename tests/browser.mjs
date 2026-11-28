@@ -449,6 +449,66 @@ test("opening a stale file row refreshes the listing after a move or recycle", {
   await openStaleRow(404);
 });
 
+test("opening a stale renamed row refreshes the displayed file and its location", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, source } = fixture;
+  const [file] = fixture.list(`/${folder}`);
+  const name = file.name;
+  const renamed = "已经改名.txt";
+  const moved = "/disk0/归档";
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.getByRole("row").filter({ has: button(name) });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+
+  async function openCurrent(label) {
+    await button(label).waitFor();
+    const lists = requests("list").length;
+    await button(label).click();
+    await fileDetails(page, label).getByText("v1", { exact: true }).waitFor();
+    assert.equal(requests("list").length, lists);
+  }
+
+  async function openStale(label) {
+    const lists = requests("list").length;
+    const trigger = await button(label).elementHandle();
+    await button(label).click();
+    await page.waitForFunction(node => !node.hasAttribute("aria-busy"), trigger);
+    assert.equal(requests("list").length, lists + 1);
+    assert.ok(await page.locator("#details").isHidden());
+  }
+
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await openCurrent(name);
+  fixture.cli(source, "patch", file.container_id, "--name", renamed);
+  await writeFile(join(source, folder, name), "different replacement bytes");
+  const { data: { container: replacement } } = fixture.cli(source, "commit", `${folder}/${name}`);
+  assert.notEqual(replacement.container_id, file.container_id);
+
+  await openStale(name);
+  assert.equal(await row(name).getAttribute("data-row-key"), replacement.container_id);
+  assert.equal(await row(renamed).getAttribute("data-row-key"), file.container_id);
+  await row(name).getByRole("button", { name: "移入回收站", exact: true }).click();
+  await dialog.getByRole("button", { name: "移入回收站", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  const { entries: [removed] } = fixture.cli(source, "recycle", "ls");
+  assert.equal(removed.container.container_id, replacement.container_id);
+  assert.equal(fixture.list(`/${folder}`)[0].container_id, file.container_id);
+
+  const search = page.getByRole("searchbox", { name: "搜索文件名" });
+  await search.fill(renamed);
+  await row(renamed).getByText(`/${folder}`, { exact: true }).waitFor();
+  fixture.cli(source, "patch", file.container_id, "--folder", moved);
+  await openStale(renamed);
+  assert.equal(await search.inputValue(), renamed);
+  assert.equal(await button(renamed).getAttribute("title"), `${moved}/${renamed}`);
+  await openCurrent(renamed);
+});
+
 test("refresh clears a directory and its details after the directory is moved elsewhere", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
