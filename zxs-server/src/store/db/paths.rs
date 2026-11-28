@@ -167,6 +167,9 @@ pub fn put_folder(tx: &Transaction<'_>, folder: &FolderPath) -> Result<()> {
 pub(super) fn put_ancestors(tx: &Transaction<'_>, folder: &FolderPath) -> Result<()> {
     let mut parent = Some(folder.clone());
     while let Some(folder) = parent {
+        if folder_spelling(tx, &folder.key())?.as_deref() == Some(folder.as_str()) {
+            break;
+        }
         put_folder(tx, &folder)?;
         parent = folder.parent();
     }

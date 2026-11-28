@@ -2,7 +2,12 @@ import { $, action, busy, canReportDialog, closeDialog, create, dialog, field, g
 import { withTransfer } from "./progress.js";
 
 let target;
+let recoverSession;
 export const getTarget = () => target;
+
+export function onSessionRejected(recover) {
+  recoverSession = recover;
+}
 
 export function setTarget(current) {
   if (target?.key === current) return false;
@@ -35,10 +40,16 @@ const transferLabels = {
   move_folder: "移动目录", restore: "还原", patch: "更新文件",
 };
 export function api(action, args = {}, expectedTarget = target) {
-  const data = { action, ...args };
   const label = action === "patch" && !args.patch.folder && !args.patch.name ? null : transferLabels[action];
-  const send = id => post("/api", data, id, expectedTarget?.key);
-  return label ? withTransfer(label, send) : send(null);
+  const version = getDialogVersion();
+  const send = id => post("/api", { action, ...args }, id, expectedTarget?.key);
+  return (label ? withTransfer(label, send) : send(null)).catch(async error => {
+    const current = () => expectedTarget === target && canReportDialog(version);
+    if (error.status === 401 && action !== "login" && action !== "session" && current()) {
+      await recoverSession(current);
+    }
+    throw error;
+  });
 }
 
 async function update(app, action, args) {

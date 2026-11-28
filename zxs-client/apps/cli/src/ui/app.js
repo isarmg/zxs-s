@@ -1,6 +1,6 @@
-import { api, connect, editTags, getTarget, initBundle, selectWorkspace, post, purge, setTarget, submitCurrentDirectory, switchAccount } from "./api.js";
+import { api, connect, editTags, getTarget, initBundle, onSessionRejected, selectWorkspace, post, purge, setTarget, submitCurrentDirectory, switchAccount } from "./api.js";
 import { empty, renderDetail, renderList, renderView } from "./view.js";
-import { $, action, busy, canReportDialog, closeDialog, create, getDialogVersion, icon, report, show } from "./widgets.js";
+import { $, action, busy, closeDialog, create, getDialogVersion, icon, report, show } from "./widgets.js";
 
 const state = {
   view: "files", folder: "/", cursor: null, selectedFile: null, server: null, workspace: "",
@@ -97,33 +97,30 @@ async function load(append = false) {
     }
     return true;
   } catch (error) {
-    if (id !== state.listRequest) return;
-    if (error.status === 401 && state.view !== "workspace") {
-      await recoverConnection(() => id === state.listRequest);
-    } else {
-      report(error.message);
-      if (error.status === 404 && state.view === "files" && state.folder !== "/") return select("files");
+    if (id !== state.listRequest || error.status === 401) {
+      return;
     }
+    report(error.message);
+    if (error.status === 404 && state.view === "files" && state.folder !== "/") return select("files");
   } finally {
     if (id === state.listRequest) $("table").removeAttribute("aria-busy");
   }
 }
 
 async function recoverConnection(current) {
-  const server = state.server;
-  const session = await api("session").catch(() => null);
-  if (!current()) {
+  const dialog = $("form-dialog");
+  if (dialog.open) {
+    dialog.addEventListener("close", () => current() && recoverConnection(current), { once: true });
     return;
   }
-  if (session && setConnection(session)) {
-    const recovered = getTarget();
-    await (state.view === "workspace" ? load() : select(state.view));
-    if (session.server || recovered !== getTarget()) {
-      return;
-    }
+  const server = state.server;
+  const session = await api("session").catch(() => null);
+  if (!current() || !session || !setConnection(session)) {
+    return;
   }
-  $("signal").classList.remove("online");
-  if (!$("form-dialog").open) {
+  const recovered = getTarget();
+  await (state.view === "workspace" ? load() : select(state.view));
+  if (!session.server && recovered === getTarget() && !dialog.open) {
     connect(app, server);
   }
 }
@@ -164,13 +161,9 @@ async function syncLocal() {
   const origin = { target: getTarget(), dialog: getDialogVersion() };
   const folder = state.view === "files" ? state.folder : null;
   const result = await api("sync", { folder }).catch(error => {
-    if (origin.target !== getTarget()) {
-      return;
-    }
-    if (error.status !== 401) {
+    if (origin.target === getTarget()) {
       throw error;
     }
-    return recoverConnection(() => origin.target === getTarget() && canReportDialog(origin.dialog));
   });
   if (!result || origin.target !== getTarget()) return;
   state.bundleWarnings = result.bundle_warnings;
@@ -319,6 +312,7 @@ $("purge-all").addEventListener("click", () => purge(app));
 $("account").addEventListener("click", () => switchAccount(app));
 document.addEventListener("keydown", listKeys);
 
+onSessionRejected(recoverConnection);
 renderView(state.view);
 renderPath();
 try {

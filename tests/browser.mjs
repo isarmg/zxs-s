@@ -643,6 +643,60 @@ test("a rejected workspace sync reconnects without blocking local search", { tim
   await button("同步已追踪").waitFor();
 });
 
+async function checkRejectedFileAction(t, editing) {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror } = fixture;
+  const [file] = fixture.list("/" + folder);
+  await rm(join(mirror, folder, ".zxsignore"));
+  fixture.cli(mirror, "checkout", file.container_id);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await button(file.name).click();
+  const restore = button("恢复到工作区");
+  await restore.waitFor();
+  const tags = dialog.getByRole("textbox", { name: "标签，用逗号分隔" });
+  const draft = "尚未保存的标签";
+  if (editing) {
+    await button("添加标签").click();
+    await tags.fill(draft);
+  }
+
+  await fixture.restart("different-fixture-password");
+  const sessions = requests("session").length;
+  const action = editing ? "patch" : "checkout";
+  const rejected = page.waitForResponse(response =>
+    response.url().endsWith("/api") && response.request().postDataJSON().action === action);
+  await (editing ? button("保存") : restore).click();
+  assert.equal((await rejected).status(), 401);
+  if (editing) {
+    await dialog.getByRole("alert").waitFor();
+    assert.equal(await dialog.getByRole("heading").textContent(), "编辑标签");
+    assert.equal(await tags.inputValue(), draft);
+    assert.equal(requests("session").length, sessions);
+    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  }
+  await dialog.getByRole("heading", { name: "连接服务器", exact: true }).waitFor();
+  assert.equal(await dialog.getByRole("textbox", { name: "服务器地址" }).inputValue(), fixture.endpoint);
+  assert.equal(await page.locator("#server").textContent(), "尚未连接");
+  assert.equal(requests("session").length, sessions + 1);
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await button("工作区").click();
+  await page.getByRole("searchbox", { name: "搜索文件名" }).fill(file.name);
+  await page.locator("#rows").getByRole("button", { name: file.name, exact: true }).waitFor();
+  assert.equal(requests(action).length, 1);
+}
+
+test("a rejected history restore asks to reconnect without retrying the restore", { timeout: 30_000 },
+  t => checkRejectedFileAction(t, false));
+test("a rejected tag edit keeps the draft until the form closes and then asks to reconnect", { timeout: 30_000 },
+  t => checkRejectedFileAction(t, true));
+
 test("saving unchanged tags preserves tags added elsewhere", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
