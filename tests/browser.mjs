@@ -477,6 +477,115 @@ test("a late file list error leaves a newer tag editor alone", { timeout: 30_000
 test("a refresh error also leaves a tag editor opened during its session check alone", { timeout: 30_000 },
   t => checkLateRefreshFailure(t, "session"));
 
+test("a successful tag edit cannot report a failed follow-up listing in another tag editor", { timeout: 30_000 }, async t => {
+  let rejectListing = false;
+  const fixture = await startFixture(t, { observeServer(request, response) {
+    const url = new URL(request.url, "http://localhost");
+    if (rejectListing && request.method === "GET" && url.pathname === "/containers" && url.searchParams.has("folder")) {
+      rejectListing = false;
+      response.writeHead(502, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ message: "fixture follow-up list unavailable" }));
+    }
+  } });
+  const { browser, entrance, folder, source } = fixture;
+  const original = "原件.txt";
+  const other = "另一文件.txt";
+  const saved = "已成功保存";
+  const draft = "另一文件的未保存标签";
+  await writeFile(join(source, folder, other), "another independent file");
+  await fixture.cliAsync(source, "commit", `${folder}/${other}`);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const tags = dialog.getByRole("textbox", { name: "标签，用逗号分隔", exact: true });
+  const edit = async name => {
+    await button(name).click();
+    await fileDetails(page, name).waitFor();
+    await button("添加标签").click();
+  };
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await edit(original);
+  await tags.fill(saved);
+
+  const { response, release } = await holdApiResponse(page, request => request.action === "patch");
+  try {
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    assert.equal(await response, 200);
+    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    await edit(other);
+    await tags.fill(draft);
+    const listing = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === "list");
+    rejectListing = true;
+    release();
+    assert.equal((await listing).status(), 502);
+    await page.waitForFunction(() => !document.getElementById("table").hasAttribute("aria-busy"));
+    assert.equal(await tags.inputValue(), draft);
+    assert.ok(await dialog.getByRole("alert").isHidden());
+    const { containers } = await fixture.cliAsync(source, "ls", "/" + folder);
+    assert.deepEqual(containers.find(file => file.name === original).tags, [saved]);
+    assert.deepEqual(containers.find(file => file.name === other).tags, []);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
+test("a successful checkout cannot report a failed browse in a newer workspace form", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const local = join(mirror, folder, file.name);
+  const index = join(mirror, ".zxs", "workspace.sqlite");
+  const savedIndex = index + ".original";
+  await rm(join(mirror, folder, ".zxsignore"));
+  fixture.cli(mirror, "checkout", file.container_id);
+  await rm(local);
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").waitFor();
+  await button("工作区").click();
+  await button("disk0").click();
+  await button("资料").click();
+  const checkout = page.getByRole("row").filter({ has: button(file.name) })
+    .getByRole("button", { name: "重新检出", exact: true });
+  const { response, release } = await holdCheckoutResponse(page);
+  let indexMoved = false;
+  try {
+    await checkout.click();
+    assert.equal(await response, 200);
+    assert.equal(await readFile(local, "utf8"), "published content");
+    await button("选择工作区").click();
+    const path = dialog.getByRole("textbox", { name: "工作区目录", exact: true });
+    await path.fill("尚未保存的工作区路径");
+    await rename(index, savedIndex);
+    indexMoved = true;
+    await mkdir(index);
+    const browse = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === "browse_workspace");
+    release();
+    assert.equal((await browse).status(), 500);
+    await page.waitForFunction(() => !document.getElementById("table").hasAttribute("aria-busy"));
+    assert.equal(await path.inputValue(), "尚未保存的工作区路径");
+    assert.ok(await dialog.getByRole("alert").isHidden());
+    assert.equal(await readFile(local, "utf8"), "published content");
+  } finally {
+    if (indexMoved) {
+      await rm(index, { recursive: true, force: true });
+      await rename(savedIndex, index);
+    }
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("saving an unchanged folder leaves the local mirror untouched but a case-only rename still runs", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source, mirror } = fixture;

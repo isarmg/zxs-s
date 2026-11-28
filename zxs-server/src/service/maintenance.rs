@@ -18,20 +18,17 @@ use super::{
 
 impl State {
     pub fn prune(&self, keep: NonZeroUsize, id: Option<ContainerId>) -> Result<usize> {
-        let keep = keep.get();
         let candidates = self.db.prune_candidates(keep, id.as_ref())?;
         if let Some(id) = id.filter(|_| candidates.is_empty()) {
             self.container(&id)?;
         }
         let mut removed = 0;
-        for id in candidates {
-            let detail = self.detail(&id)?;
-            let to_remove = detail.versions.len() - keep;
+        for (id, first_retained_version, to_remove) in candidates {
             let pending = Pending {
                 tx_id: new_tx_id()?,
                 change: Change::Prune {
-                    container: detail.container,
-                    first_retained_version: detail.versions[to_remove].number,
+                    container: self.container(&id)?,
+                    first_retained_version,
                 },
             };
             let cleanup =

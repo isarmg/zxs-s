@@ -405,6 +405,30 @@ class MobileBehavior(ServerCase):
         self.assertEqual([entry["container"]["container_id"] for entry in recycled], [cid])
         self.assertEqual(source.read_bytes(), edited)
 
+    def test_new_upload_after_case_only_folder_rename_reports_directory_conflict(self):
+        t = self.zxs
+        old, current = "/disk1/projects", "/disk1/Projects"
+        original = self.create(old, "report.txt", b"existing")["container"]
+        self.assertEqual(self.call("browse", connection=self.connection, folder=old)["containers"], [original])
+        t.http("PATCH", "/folders", 200, {"from": old, "to": current})
+        moved = self.detail(original["container_id"])["container"]
+        source = t.root / "selected.txt"
+        request = {"connection": self.connection, "file": str(source)}
+        target = {"kind": "new", "folder": old, "name": "REPORT.txt"}
+        for content, recognized in ((b"existing", "already_present"), (b"edited", "conflict")):
+            with self.subTest(content=content):
+                source.write_bytes(content)
+                progress = []
+                rejected = self.call("commit_file", **request, target=target, progress=progress)
+                self.assertEqual(rejected["outcome"], "conflict")
+                self.assertEqual(progress, [])
+                self.assertNotIn("current", rejected)
+                self.assertIn(f"folder already exists as {current}", rejected["message"])
+                self.assertEqual(self.call("commit_file", **request, target=target | {"folder": current}),
+                                 {"outcome": recognized, "current": moved})
+        self.assertEqual(self.detail(original["container_id"])["container"], moved)
+        self.assertEqual(t.http("GET", f"/containers/{original['container_id']}/versions/1/payload", 200)[0], b"existing")
+
     def test_version_preflight_and_cache_progress(self):
         t = self.zxs
         first = self.create("/disk1", "note.txt", b"v1")["container"]

@@ -1036,15 +1036,20 @@ class ServerBehavior(ServerCase):
         t = self.zxs
         first = self.create("/disk1/docs", "history.txt", b"first")
         cid = first["container"]["container_id"]
-        latest = self.append(cid, 1, b"second")
+        self.append(cid, 1, b"second")
+        self.append(cid, 2, b"third")
+        latest = self.append(cid, 3, b"fourth")
         other = self.create("/disk2/docs", "single.txt", b"other")
 
         t.stop()
         only_version = other["container"]["container_id"]
         self.assertIn("Pruned 0 versions", t.offline("prune", "--keep-last", 1, "--container", only_version))
         t.local(SERVER, ["--data-dir", t.data, "prune", "--keep-last", 1, "--container", "0" * 32], expected=1)
-        self.assertIn("Verified 3 versions", t.offline("verify"))
+        self.assertIn("Verified 5 versions", t.offline("verify"))
         self.assertIn("Pruned 0 versions", t.offline("prune", "--keep-last", str((1 << 64) - 1)))
+        self.assertIn("Pruned 2 versions", t.offline("prune", "--keep-last", 2, "--container", cid))
+        self.assertIn("Verified 3 versions", t.offline("verify"))
+        self.assertIn("Pruned 0 versions", t.offline("prune", "--keep-last", 2, "--container", cid))
         self.assertIn("Pruned 1 versions", t.offline("prune", "--keep-last", 1))
         self.assertIn("Verified 2 versions", t.offline("verify"))
         t.start()

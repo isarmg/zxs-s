@@ -25,7 +25,7 @@ impl Remote {
         Err(invalid(format!("服务器没有登记数据盘 {disk}")))
     }
 
-    /// Looks up one exact file name in a directory.
+    /// Matches a file name by key in the directory with the requested spelling.
     ///
     /// # Errors
     /// Returns an error if the server listing cannot be read.
@@ -43,7 +43,7 @@ impl Remote {
                 .into_iter()
                 .find(|entry| entry.name.key() == key)
             {
-                return Ok(Some(container));
+                return Ok((container.folder == *folder).then_some(container));
             }
             let Some(cursor) = page.next_cursor else {
                 return Ok(None);

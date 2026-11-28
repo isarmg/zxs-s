@@ -35,9 +35,7 @@ impl Photo {
                         let Some(current) = remote.find_name(&self.folder, &current.name)? else {
                             continue;
                         };
-                        if current.folder == self.folder
-                            && file.matches_digest(&current.latest_blake3)?
-                        {
+                        if file.matches_digest(&current.latest_blake3)? {
                             return Ok(Outcome::AlreadyPresent { current });
                         }
                     }

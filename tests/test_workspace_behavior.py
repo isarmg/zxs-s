@@ -1558,6 +1558,25 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual((composed / "one.txt").read_bytes(), b"first spelling")
         self.assertEqual((decomposed / "two.txt").read_bytes(), b"second spelling")
 
+    def test_historical_checkout_marks_a_recycled_container_unavailable(self):
+        t = self.zxs
+        cid = self.create("/disk1", "note.txt", b"first version")["container"]["container_id"]
+        self.append(cid, 1, b"current version")
+        t.cli(t.b, "login", t.endpoint)
+        checked = self.checkout(cid)
+        local = t.b / checked["local"]
+        local.write_bytes(b"unsaved local edits")
+        row, = t.cli(t.b, "status")["entries"]
+        self.assertEqual((row["state"], row["remote_missing"]), ("modified", False))
+        t.http("DELETE", f"/containers/{cid}", 200)
+
+        t.cli(t.b, "checkout", cid, "--version", 1, expected=1)
+        self.assertEqual(local.read_bytes(), b"unsaved local edits")
+        self.assertFalse((t.b / ".zxs/backups").exists())
+        row, = t.cli(t.b, "status")["entries"]
+        self.assertEqual((row["container_id"], row["version"], row["state"], row["remote_missing"]),
+                         (cid, 2, "modified", True))
+
     def test_pruned_version_cannot_replace_or_back_up_the_active_checkout(self):
         t = self.zxs
         cid = self.create("/disk1", "note.txt", b"expired")["container"]["container_id"]

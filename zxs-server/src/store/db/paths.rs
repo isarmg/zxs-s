@@ -1,7 +1,9 @@
+use std::num::NonZeroUsize;
+
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{Db, FIND_FOLDER, FIND_PATH, FOLDER_OCCUPIED, LONGEST_PATH};
-use crate::domain::{ContainerId, Error, FileName, FolderPath, Result, invalid};
+use crate::domain::{ContainerId, Error, FileName, FolderPath, Result, VersionNum, invalid};
 
 const MOVE_FOLDERS: &str = "UPDATE folders SET
     path=?3||substr(path,length(?2)+1),path_key=?4||substr(path_key,length(?1)+1),
@@ -19,26 +21,35 @@ impl Db {
 
     pub fn prune_candidates(
         &self,
-        keep: usize,
+        keep: NonZeroUsize,
         id: Option<&ContainerId>,
-    ) -> Result<Vec<ContainerId>> {
+    ) -> Result<Vec<(ContainerId, VersionNum, usize)>> {
+        let keep = u32::try_from(keep.get()).unwrap_or(u32::MAX);
         let read = self.read()?;
         let mut query = read.prepare_cached(
             "WITH candidates AS (
-                SELECT id FROM containers WHERE ?2 IS NULL
-                UNION ALL SELECT id FROM containers WHERE id=?2
-            ) SELECT c.id FROM candidates c WHERE EXISTS(
-                SELECT 1 FROM versions v WHERE v.id=c.id LIMIT 1 OFFSET ?1)",
+                SELECT id FROM containers WHERE ?1 IS NULL
+                UNION ALL SELECT id FROM containers WHERE id=?1
+            ) SELECT c.id, (SELECT min(version) FROM versions v WHERE v.id=c.id),
+                           (SELECT max(version) FROM versions v WHERE v.id=c.id)
+              FROM candidates c",
         )?;
-        let mut rows = query.query(params![
-            i64::try_from(keep).unwrap_or(i64::MAX),
-            id.map(ContainerId::as_str)
-        ])?;
-        let mut ids = Vec::new();
+        let mut rows = query.query([id.map(ContainerId::as_str)])?;
+        let mut candidates = Vec::new();
         while let Some(row) = rows.next()? {
-            ids.push(ContainerId::parse(row.get::<_, String>(0)?)?);
+            let first: u32 = row.get(1)?;
+            let last: u32 = row.get(2)?;
+            // The offline rebuild has already checked that this version range is continuous.
+            if last - first >= keep {
+                let retained = last - keep + 1;
+                candidates.push((
+                    ContainerId::parse(row.get::<_, String>(0)?)?,
+                    VersionNum::new(retained)?,
+                    (retained - first) as usize,
+                ));
+            }
         }
-        Ok(ids)
+        Ok(candidates)
     }
 }
 

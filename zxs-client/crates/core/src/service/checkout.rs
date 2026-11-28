@@ -63,8 +63,8 @@ impl Workspace {
             .as_ref()
             .map(|entry| entry.version)
             .or(request.version);
-        let (container, version) = match remote.version(&request.id, selected) {
-            Err(error @ Error::Remote { status: 404, .. }) if selected.is_none() => {
+        let (container, version) = match remote.detail(&request.id) {
+            Err(error @ Error::Remote { status: 404, .. }) => {
                 if let Some(track) = self
                     .db
                     .track_for_container(&request.id)?
@@ -74,7 +74,7 @@ impl Workspace {
                 }
                 return Err(error);
             }
-            result => result?,
+            result => result?.select_version(selected)?,
         };
         let mut prior = self.db.track_for_container(&request.id)?;
         self.bind_container(remote, &container, (prior.as_mut(), interrupted.as_mut()))?;
