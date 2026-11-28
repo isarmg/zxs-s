@@ -217,8 +217,10 @@ impl Workspace {
         }) {
             return Err(Error::CheckoutInterrupted);
         }
-        let Some(track) = track else { return Ok(None) };
-        match self.tracked_container(remote, &track) {
+        let Some(mut track) = track else {
+            return Ok(None);
+        };
+        match self.tracked_container(remote, &mut track) {
             Err(Error::Remote { status: 404, .. }) => Err(self.mark_missing(local)?),
             result => Ok(Some((track, result?))),
         }

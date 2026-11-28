@@ -1,4 +1,4 @@
-import { $, action, busy, canReportDialog, closeDialog, create, dialog, field, getDialogVersion, isZipName, show } from "./widgets.js";
+import { $, action, busy, canReportDialog, closeDialog, create, dialog, field, getDialogVersion, isZipName, show, time } from "./widgets.js";
 import { withTransfer } from "./progress.js";
 
 let target;
@@ -151,7 +151,7 @@ export function deleteFolder(app, folder) {
 export function purge(app, entry = null) {
   const title = entry ? "彻底删除" : "清空回收站";
   const item = entry?.container;
-  const summary = item && [item.name, `v${item.latest_version}`, ...item.tags].join(" · ");
+  const summary = item && [item.name, `v${item.latest_version}`, time(entry.recycle.recycled_at), ...item.tags].join(" · ");
   const message = summary ? `将彻底删除「${summary}」的全部版本。` : "将彻底删除回收站中的所有项目及其版本。";
   dialog(title, [create("p", message)], { label: title, danger: true,
     submit: () => update(app, "purge", { id: entry?.recycle.recycle_id ?? null }),

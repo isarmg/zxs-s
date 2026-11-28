@@ -42,7 +42,7 @@ impl Workspace {
         (expected_id, expected_version): (Option<&ContainerId>, Option<VersionNum>),
     ) -> Result<Recycled> {
         let path = self.layout.local(path)?;
-        let track = self
+        let mut track = self
             .track_at(&path, expected_id)?
             .ok_or_else(|| invalid("the local file is not tracked"))?;
         if self.db.interrupted_checkout(&track.container_id)?.is_some() {
@@ -54,7 +54,7 @@ impl Workspace {
             ));
         }
         if track.endpoint != remote.endpoint() {
-            self.tracked_container(remote, &track)?;
+            self.tracked_container(remote, &mut track)?;
         }
         let version = expected_version.unwrap_or(track.version);
         match remote.recycle_file(&track.container_id, Some(version)) {

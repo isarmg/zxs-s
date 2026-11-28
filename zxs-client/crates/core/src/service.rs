@@ -104,17 +104,13 @@ impl Workspace {
         Ok(())
     }
 
-    fn tracked_container(&self, remote: &Remote, track: &Track) -> Result<Container> {
-        let rebound = track.endpoint != remote.endpoint();
+    fn tracked_container(&self, remote: &Remote, track: &mut Track) -> Result<Container> {
         match remote.summary(&track.container_id) {
             Ok(container) => {
-                if rebound || track.remote_missing {
-                    self.db
-                        .bind_container(&track.container_id, remote.endpoint())?;
-                }
+                self.bind_container(remote, &container, (Some(track), None))?;
                 Ok(container)
             }
-            Err(Error::Remote { status: 404, .. }) if rebound => {
+            Err(Error::Remote { status: 404, .. }) if track.endpoint != remote.endpoint() => {
                 Err(Error::LocalConflict(format!(
                     "本地路径关联 {}，当前服务器没有对应的文件容器",
                     track.endpoint

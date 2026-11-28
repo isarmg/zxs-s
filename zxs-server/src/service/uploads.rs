@@ -30,7 +30,7 @@ pub struct Upload {
     next: VersionNum,
     base: Base,
     staging: StageGuard,
-    _write: WritePermit,
+    write: WritePermit,
 }
 
 impl State {
@@ -79,7 +79,7 @@ impl State {
             next,
             base,
             staging,
-            _write: write,
+            write,
         }))
     }
 
@@ -120,8 +120,8 @@ impl State {
     pub fn finish_upload(&self, mut upload: Upload) -> Result<Commit> {
         let version = upload.metadata(now())?;
         upload.staging.save_version(&version)?;
-        let (commit, cleanup) = self.serialize_publication(|| {
-            let mut container = self.publication_target(&upload)?;
+        let published = self.serialize_publication(|| {
+            let mut container = self.publication_target(&upload.container, &upload.base)?;
             container.latest_version = upload.next;
             container.latest_blake3 = Some(version.blake3.clone());
             container.updated_at = now();
@@ -138,23 +138,23 @@ impl State {
                 Prepared::None,
             )?;
             Ok((commit, cleanup))
-        })?;
+        });
+        drop(upload.write);
+        let (commit, cleanup) = published?;
         Store::finish(cleanup);
         Ok(commit)
     }
 
-    fn publication_target(&self, upload: &Upload) -> Result<Container> {
-        match upload.base {
+    fn publication_target(&self, container: &Container, base: &Base) -> Result<Container> {
+        match base {
             Base::Create => {
-                self.available(&upload.container.folder, &upload.container.name, None)?;
-                Ok(upload.container.clone())
+                self.available(&container.folder, &container.name, None)?;
+                Ok(container.clone())
             }
             Base::Append(expected) => {
-                let current = self.container(&upload.container.id)?;
-                check_expected(current.latest_version, expected)?;
-                if current.name != upload.container.name
-                    || current.folder != upload.container.folder
-                {
+                let current = self.container(&container.id)?;
+                check_expected(current.latest_version, *expected)?;
+                if current.name != container.name || current.folder != container.folder {
                     return Err(Error::Conflict(
                         "container moved or was renamed during upload".into(),
                     ));
