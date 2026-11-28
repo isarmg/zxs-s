@@ -116,13 +116,21 @@ fn browse(root: &Path, within: &str) -> Result<(Status, Vec<Listed>)> {
 
 pub fn init(path: &Path, kind: DiskKind) -> Result<Report> {
     let disk = Disk::read(path)?;
-    if !paths::entries(&disk.root, true)?.is_empty() {
+    let has_data = || -> std::io::Result<bool> {
+        for entry in fs::read_dir(&disk.root)? {
+            if entry?.file_name() != SYSTEM {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    if has_data()? {
         disk.require_fresh()?;
         return Err(invalid("初始化空盘要求所选目录为空"));
     }
     let _lock = disk.lock()?;
     disk.require_fresh()?;
-    if !paths::entries(&disk.root, true)?.is_empty() {
+    if has_data()? {
         return Err(invalid("所选目录已有数据"));
     }
     clean_stage(&disk.stage())?;

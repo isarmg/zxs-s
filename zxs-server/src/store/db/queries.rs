@@ -44,8 +44,9 @@ impl Db {
         rows::detail(&*self.read()?, id, check)
     }
 
-    pub fn recycled(&self, id: &RecycleId) -> Result<Option<Recycled>> {
-        rows::one(&*self.read()?, FIND_RECYCLED, [id.as_str()])
+    pub fn recycled(&self, id: &RecycleId) -> Result<Recycled> {
+        rows::one(&*self.read()?, FIND_RECYCLED, [id.as_str()])?
+            .ok_or(Error::Missing("recycle entry not found"))
     }
 
     pub fn containers(&self, filter: Filter) -> Result<ContainerPage> {

@@ -118,7 +118,7 @@ pub(in crate::store) fn directory() -> Result<PathBuf> {
 
 fn absolute_config_path() -> Result<PathBuf> {
     let path = std::path::absolute(config_path()?)?;
-    for ancestor in path.ancestors().skip(1) {
+    for ancestor in path.ancestors() {
         match ancestor.canonicalize() {
             Ok(resolved) => {
                 let suffix = path

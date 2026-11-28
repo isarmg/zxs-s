@@ -41,6 +41,24 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual(result.stdout, "")
         return result.stderr
 
+    def test_existing_config_directory_alias_can_save_login_and_workspace(self):
+        t = self.zxs
+        t.cli(t.a, "login", t.endpoint)
+        alias = t.root / "linked-config"
+        alias.symlink_to(t.config, target_is_directory=True)
+        t.env["ZXS_CONFIG_DIR"] = str(alias)
+        self.assertEqual(t.cli(t.a, "ls", "/")["folders"], [{"folder": "/disk1"}, {"folder": "/disk2"}])
+        self.assertEqual(t.cli(t.a, "login", t.endpoint), {"server": t.endpoint})
+
+        with ui(t.a, alias) as action:
+            self.assertEqual(action("select_workspace", path=str(t.b))["workspace"], str(t.b.resolve()))
+        self.assertTrue(alias.is_symlink())
+        self.assertEqual(alias.resolve(), t.config.resolve())
+        self.assertEqual(json.loads((t.config / "profile.json").read_text())["endpoint"], t.endpoint)
+        with ui(t.a, t.config) as action:
+            session = action("session")
+            self.assertEqual((session["server"], session["workspace"]), (t.endpoint, str(t.b.resolve())))
+
     def test_cli_file_search_respects_the_selected_folder(self):
         t = self.zxs
         folder = "/disk1/Selected"

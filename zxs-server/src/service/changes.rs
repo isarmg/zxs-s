@@ -39,7 +39,7 @@ impl State {
 
     pub fn patch(&self, id: &ContainerId, patch: Patch) -> Result<Container> {
         let tx_id = new_tx_id()?;
-        let (previous, mut container, source, target, _write) = self.read_publication(|| {
+        let (previous, mut container, source, target, write) = self.read_publication(|| {
             let previous = self.container(id)?;
             let (container, source, target) = patch_target(&previous, patch)?;
             self.available(&container.folder, &container.name, Some(id))?;
@@ -79,13 +79,14 @@ impl State {
             };
             self.transact(&pending, stage.as_mut_slice(), Prepared::None)
         })?;
+        drop(write);
         Store::finish(cleanup);
         Ok(container)
     }
 
     pub fn recycle(&self, id: &ContainerId, expected: Option<VersionNum>) -> Result<Recycled> {
         let tx_id = new_tx_id()?;
-        let (history, _write) = self.read_publication(|| {
+        let (history, write) = self.read_publication(|| {
             let history = self
                 .db
                 .detail_checked(id, |container| {
@@ -135,14 +136,15 @@ impl State {
                 Prepared::Archives(std::slice::from_ref(&entry)),
             )
         })?;
+        drop(write);
         Store::finish(cleanup);
         Ok(entry)
     }
 
     pub fn restore(&self, recycle_id: &RecycleId, restore: Restore) -> Result<Container> {
         let tx_id = new_tx_id()?;
-        let (entry, mut container, _write) = self.read_publication(|| {
-            let entry = self.ready_recycle(recycle_id)?;
+        let (entry, mut container, write) = self.read_publication(|| {
+            let entry = self.db.recycled(recycle_id)?;
             let container = entry.container.restore(restore);
             self.available(&container.folder, &container.name, None)?;
             let path = container.folder.child(container.name.as_str())?;
@@ -154,11 +156,11 @@ impl State {
             self.store
                 .prepare_restore(&entry, &disk, &tx_id)
                 .or_else(|error| {
-                    self.read_publication(|| self.ready_recycle(recycle_id))?;
+                    self.read_publication(|| self.db.recycled(recycle_id))?;
                     Err(error)
                 })?;
         let (container, cleanup) = self.serialize_publication(|| {
-            self.ready_recycle(recycle_id)?;
+            self.db.recycled(recycle_id)?;
             self.available(&container.folder, &container.name, None)?;
             container.updated_at = now();
             container.latest_blake3 = versions.last().map(|version| version.blake3.clone());
@@ -180,21 +182,16 @@ impl State {
             )?;
             Ok((restored.container, cleanup))
         })?;
+        drop(write);
         Store::finish(cleanup);
         Ok(container)
-    }
-
-    fn ready_recycle(&self, id: &RecycleId) -> Result<Recycled> {
-        self.db
-            .recycled(id)?
-            .ok_or(Error::Missing("recycle entry not found"))
     }
 
     pub fn purge(&self, id: Option<&RecycleId>) -> Result<u64> {
         let (count, cleanup) = self.serialize_publication(|| {
             let entries;
             let (change, count, prepared) = if let Some(id) = id {
-                let entry = Box::new(self.ready_recycle(id)?);
+                let entry = Box::new(self.db.recycled(id)?);
                 (Change::Purge { entry }, 1, Prepared::None)
             } else {
                 let disks: Vec<_> = self
