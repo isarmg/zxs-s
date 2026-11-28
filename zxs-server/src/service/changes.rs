@@ -192,28 +192,30 @@ impl State {
 
     pub fn purge(&self, id: Option<&RecycleId>) -> Result<u64> {
         let (count, cleanup) = self.serialize_publication(|| {
-            let (change, count) = if let Some(id) = id {
+            let entries;
+            let (change, count, prepared) = if let Some(id) = id {
                 let entry = Box::new(self.ready_recycle(id)?);
-                (Change::Purge { entry }, 1)
+                (Change::Purge { entry }, 1, Prepared::None)
             } else {
+                let disks: Vec<_> = self
+                    .store
+                    .paths
+                    .recycle_disks
+                    .iter()
+                    .map(|disk| disk.name.clone())
+                    .collect();
+                entries = self.store.prepare_purge(None)?;
                 (
-                    Change::PurgeAll {
-                        disks: self
-                            .store
-                            .paths
-                            .recycle_disks
-                            .iter()
-                            .map(|disk| disk.name.clone())
-                            .collect(),
-                    },
-                    self.db.recycle_count()?,
+                    Change::PurgeAll { disks },
+                    entries.len() as u64,
+                    Prepared::Archives(&entries),
                 )
             };
             let pending = Pending {
                 tx_id: new_tx_id()?,
                 change,
             };
-            Ok((count, self.transact(&pending, &mut [], Prepared::None)?))
+            Ok((count, self.transact(&pending, &mut [], prepared)?))
         })?;
         Store::finish(cleanup);
         Ok(count)

@@ -346,11 +346,10 @@ fn replay_clear_recycle_after_the_last_batch_was_renamed() -> Result<()> {
     mkdir(&trash.join("already-renamed"))?;
     store.start(&pending)?;
 
-    // Replay must sync the trash and recycle roots even when there are no batches left.
-    let cleanup = store.apply(&pending, None)?;
-    assert_eq!(cleanup, std::slice::from_ref(&trash));
+    // Startup flushes the online disks before replay and cleans staging after ending the journal.
+    assert_eq!(store.apply(&pending, None)?, Vec::<PathBuf>::new());
     store.end(&pending)?;
-    Store::finish(cleanup);
+    store.clean_stages()?;
     assert!(!trash.exists());
     Ok(())
 }

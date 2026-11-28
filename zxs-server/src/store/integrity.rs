@@ -34,6 +34,17 @@ impl Store {
         Ok(entry)
     }
 
+    pub fn prepare_purge(&self, disks: Option<&[DiskName]>) -> Result<Vec<Recycled>> {
+        self.recycle_paths(disks)?
+            .into_iter()
+            .map(|(disk, path)| {
+                self.archive_entry(&disk, &path)
+                    .map(|(entry, _)| entry)
+                    .map_err(|_| Error::IncompleteHistory(path))
+            })
+            .collect()
+    }
+
     fn archive_entry(&self, disk: &DiskName, batch: &Path) -> Result<(Recycled, ContainerMeta)> {
         let (entry, meta) = Self::read_recycled(disk, batch)
             .map_err(|error| invalid(format!("{}: {error}", batch.display())))?;

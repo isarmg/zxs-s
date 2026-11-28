@@ -1,8 +1,8 @@
 use rusqlite::{Connection, Params, params};
 
 use super::{
-    COUNT_RECYCLE, Db, FIND_CONTAINER, FIND_PAYLOAD, FIND_RECYCLED, LIST_DESCENDANTS, LIST_FOLDERS,
-    LIST_RECYCLED, LOOKUP_CONTAINERS, SUBTREE_CONTAINERS, container_listing, paths, rows,
+    Db, FIND_CONTAINER, FIND_PAYLOAD, FIND_RECYCLED, LIST_DESCENDANTS, LIST_FOLDERS, LIST_RECYCLED,
+    LOOKUP_CONTAINERS, SUBTREE_CONTAINERS, container_listing, paths, rows,
 };
 use crate::domain::{
     Container, ContainerCursor, ContainerId, ContainerPage, Detail, Error, FileName, Filter,
@@ -187,12 +187,6 @@ impl Db {
             entries,
             next_cursor,
         })
-    }
-
-    pub fn recycle_count(&self) -> Result<u64> {
-        Ok(self
-            .read()?
-            .query_row(COUNT_RECYCLE, [], |row| row.get(0))?)
     }
 
     pub fn check_container(

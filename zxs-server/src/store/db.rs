@@ -43,7 +43,6 @@ CREATE INDEX IF NOT EXISTS by_tag ON tags(tag,id);
 CREATE TABLE IF NOT EXISTS recycle_bin(id TEXT PRIMARY KEY, recycled_at INTEGER NOT NULL, recycle_disk TEXT NOT NULL, data TEXT NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS recycle_time ON recycle_bin(recycled_at DESC,id DESC);";
 
-const COUNT_RECYCLE: &str = "SELECT count(*) FROM recycle_bin";
 const FIND_CONTAINER: &str = "SELECT folder,name,latest_blake3,data FROM containers WHERE id=?1";
 const FIND_PAYLOAD: &str = "SELECT c.folder,c.name,v.data FROM containers c LEFT JOIN versions v
     ON v.id=c.id AND v.version=?2 WHERE c.id=?1";

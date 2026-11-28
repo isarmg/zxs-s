@@ -66,7 +66,7 @@ pub fn verify(store: &Store) -> Result<usize> {
         ));
     }
     let live = store.live_tree()?;
-    let archives = store.recycle_paths(true)?;
+    let archives = store.recycle_paths(None)?;
     let live = live.containers.par_iter().map(|path| {
         let result = store
             .paths

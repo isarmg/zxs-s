@@ -755,6 +755,68 @@ class ServerBehavior(ServerCase):
         self.assertEqual(archived["container"]["container_id"], cid)
         self.assertEqual((t.archived(archived) / "note.txt/v000001/note.txt").read_bytes(), b"original")
 
+    def test_purge_all_rejects_damaged_archives_before_moving_any_entries(self):
+        t = self.zxs
+        entries = []
+        for online, offline in (("rec1", "rec2"), ("rec2", "rec1")):
+            t.stop()
+            saved_disk = t.root / offline
+            (t.recycle / offline).rename(saved_disk)
+            t.start()
+            t.login_session()
+            name = online + ".txt"
+            cid = self.create("/disk1", name, online.encode())["container"]["container_id"]
+            entry = t.http("DELETE", f"/containers/{cid}", 200)[0]
+            self.assertEqual(entry["recycle_disk"], online)
+            entries.append(entry)
+            t.stop()
+            saved_disk.rename(t.recycle / offline)
+
+        unrelated = t.recycle / "rec2" / "unrelated"
+        unrelated.mkdir()
+        note = unrelated / "keep.txt"
+        note.write_bytes(b"unrelated contents")
+        t.start()
+        t.login_session()
+        live = self.create("/disk2", "still-online.txt", b"live")
+        live_id = live["container"]["container_id"]
+        valid, damaged = map(t.archived, entries)
+        manifest = damaged / ".zxs"
+        container = damaged / "rec2.txt" / ".zxs"
+        inflight = t.data / ".zxs/inflight"
+        purging = [t.recycle / entry["recycle_disk"] / ".zxs/purging" for entry in entries]
+        damage = ((manifest, None), (manifest, b"{"), (container, b"{"))
+        for check, (path, replacement) in enumerate(damage):
+            original = path.read_bytes()
+            if replacement is None:
+                path.unlink()
+            else:
+                path.write_bytes(replacement)
+            try:
+                rejected, _ = t.http("DELETE", "/recycle", 500)
+                self.assertEqual(rejected["code"], "internal")
+                self.assertCountEqual(t.http("GET", "/recycle", 200)[0]["entries"], entries)
+                self.assertEqual((valid / "rec1.txt/v000001/rec1.txt").read_bytes(), b"rec1")
+                self.assertEqual((damaged / "rec2.txt/v000001/rec2.txt").read_bytes(), b"rec2")
+                self.assertEqual(note.read_bytes(), b"unrelated contents")
+                self.assertEqual(list(inflight.iterdir()), [])
+                self.assertTrue(all(not list(directory.iterdir()) for directory in purging))
+                t.http("PATCH", f"/containers/{live_id}", 200, {"tags": [f"usable-{check}"]})
+            finally:
+                if path.parent.is_dir():
+                    path.write_bytes(original)
+
+        self.assertEqual(t.http("DELETE", "/recycle", 200)[0], {"purged": 2})
+        self.assertFalse(valid.exists() or damaged.exists())
+        t.stop()
+        t.start()
+        t.login_session()
+        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
+        self.assertEqual(self.detail(live_id)["versions"], [live["version"]])
+        self.assertEqual(list(inflight.iterdir()), [])
+        self.assertTrue(all(not list(directory.iterdir()) for directory in purging))
+        self.assertEqual(note.read_bytes(), b"unrelated contents")
+
     def test_purge_all_replay_keeps_untouched_archives_on_offline_disk(self):
         t = self.zxs
         entries = []

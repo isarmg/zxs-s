@@ -22,7 +22,7 @@ enum Record {
 
 pub(in crate::service) fn rebuild(store: &Store, db: &Db, indexed: bool) -> Result<()> {
     let live = store.live_tree()?;
-    let archives = store.recycle_paths(true)?;
+    let archives = store.recycle_paths(None)?;
     let (send, receive) = mpsc::sync_channel(16);
     thread::scope(|scope| {
         let containers = live.containers.as_slice();

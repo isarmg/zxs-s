@@ -85,15 +85,16 @@ impl Store {
         Ok(tree)
     }
 
-    pub fn recycle_paths(&self, include_damaged: bool) -> Result<Vec<(DiskName, PathBuf)>> {
+    pub fn recycle_paths(&self, disks: Option<&[DiskName]>) -> Result<Vec<(DiskName, PathBuf)>> {
         use rayon::prelude::*;
         let batches = self
             .paths
             .recycle_disks
             .par_iter()
+            .filter(|disk| disks.is_none_or(|names| names.contains(&disk.name)))
             .map(|disk| -> Result<_> {
                 Ok(self
-                    .recycle_batches(&disk.name, include_damaged)?
+                    .recycle_batches(&disk.name)?
                     .into_iter()
                     .map(|path| (disk.name.clone(), path)))
             })
@@ -101,18 +102,12 @@ impl Store {
         Ok(batches.into_iter().flatten().collect())
     }
 
-    pub(super) fn recycle_batches(
-        &self,
-        disk: &DiskName,
-        include_damaged: bool,
-    ) -> Result<Vec<PathBuf>> {
+    fn recycle_batches(&self, disk: &DiskName) -> Result<Vec<PathBuf>> {
         let mut items = Vec::new();
         for entry in fs::read_dir(self.paths.disk_root(DiskKind::Recycle, disk))? {
             let entry = entry?;
             let path = entry.path();
-            if entry.file_type()?.is_dir()
-                && ((include_damaged && recycle_batch_name(&path)) || has_metadata(&path)?)
-            {
+            if entry.file_type()?.is_dir() && (recycle_batch_name(&path) || has_metadata(&path)?) {
                 items.push(path);
             }
         }

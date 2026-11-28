@@ -14,7 +14,7 @@ use crate::{
 
 use super::{
     Layout, RecycleManifest, Store, copy_tree, copy_tree_contents, mkdir, parent, remove_dir,
-    rename, require_container, sync, sync_parent, sync_rename,
+    rename, require_container, sync, sync_rename,
 };
 use crate::store::{DiskKind, fs_ops::write_staged_json};
 
@@ -150,29 +150,18 @@ impl Store {
         Ok(Some(detached))
     }
 
-    pub(super) fn detach_all(&self, disks: &[DiskName], op: &TxId) -> Result<Vec<PathBuf>> {
-        let mut cleanup = Vec::new();
-        for registered in &self.paths.recycle_disks {
-            let disk = &registered.name;
-            if !disks.contains(disk) {
-                continue;
+    pub(super) fn detach_all(&self, op: &TxId, entries: &[Recycled]) -> Result<Vec<PathBuf>> {
+        let mut disks = BTreeSet::new();
+        for entry in entries {
+            if disks.insert(&entry.recycle_disk) {
+                mkdir(&self.paths.trash(&entry.recycle_disk, op))?;
             }
-            let batches = self.recycle_batches(disk, false)?;
+            let source = self.paths.recycled_entry(entry);
+            fs::rename(source, self.paths.trash_entry(op, entry))?;
+        }
+        let mut cleanup = Vec::with_capacity(disks.len());
+        for disk in disks {
             let trash = self.paths.trash(disk, op);
-            if trash.try_exists()? {
-                sync_parent(&trash)?;
-            } else if batches.is_empty() {
-                continue;
-            } else {
-                mkdir(&trash)?;
-            }
-            for path in batches {
-                let (entry, _) = Self::read_recycled(disk, &path)?;
-                if self.paths.recycled_entry(&entry) != path {
-                    return Err(Error::Recovery);
-                }
-                fs::rename(path, self.paths.trash_entry(op, &entry))?;
-            }
             sync(&trash)?;
             sync(&self.paths.disk_root(DiskKind::Recycle, disk))?;
             cleanup.push(trash);

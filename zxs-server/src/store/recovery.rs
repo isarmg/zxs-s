@@ -127,7 +127,13 @@ impl Store {
                 cleanup.extend(detached);
             }
             Change::Purge { entry } => cleanup.push(self.trash_entry(entry, tx)?),
-            Change::PurgeAll { disks } => cleanup = self.detach_all(disks, tx)?,
+            Change::PurgeAll { disks } => {
+                return if let Some(entries) = archives {
+                    self.detach_all(tx, entries)
+                } else {
+                    self.detach_all(tx, &self.prepare_purge(Some(disks))?)
+                };
+            }
             Change::CreateFolder { folder } => {
                 self.paths.data_disk(folder)?;
                 mkdir(&self.paths.folder(folder))?;
