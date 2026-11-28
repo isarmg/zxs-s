@@ -97,6 +97,51 @@ test("workspace submission and restoration show progress and verify file content
   assert.ok(progress.transferred < progress.total);
 });
 
+test("a successful upload completes while its progress responses are delayed", { timeout: 30_000 }, async t => {
+  const { browser, entrance, folder, mirror, data } = await startFixture(t);
+  const name = "短传输.bin";
+  const bytes = Buffer.alloc(16 * 1024, 42);
+  await rm(join(mirror, folder, ".zxsignore"));
+  await writeFile(join(mirror, folder, name), bytes);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").waitFor();
+  await button("工作区").click();
+  await row("disk0").click();
+  await row("资料").click();
+  const submit = page.getByRole("row").filter({ has: button(name) }).getByRole("button", { name: "提交", exact: true });
+  const trigger = await submit.elementHandle();
+  const final = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  let samples = 0;
+  await page.route("**/transfer/**", async route => {
+    const terminal = ++samples === 2;
+    const response = await route.fetch();
+    if (terminal) final.resolve(await response.json());
+    await gate.promise;
+    await route.fulfill({ response });
+  });
+  try {
+    const receipt = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === "commit");
+    await submit.click();
+    assert.equal((await receipt).status(), 200);
+    const sample = await final.promise;
+    assert.equal(sample.transferred, bytes.length);
+    assert.deepEqual(await readFile(join(data, folder, name, "v000001", name)), bytes);
+    await page.locator("#notice").getByText("已提交 v1。", { exact: true }).waitFor();
+    await page.waitForFunction(node => !node.hasAttribute("aria-busy"), trigger);
+    assert.equal(await row(name).count(), 0);
+    await page.locator("#transfers .transfer").waitFor({ state: "detached" });
+  } finally {
+    gate.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("desktop removes page titles and shows only version history in file details", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, source } = fixture;

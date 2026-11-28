@@ -66,13 +66,21 @@ impl UploadFile {
 
 struct UploadReader<'f> {
     input: io::Take<BufReader<&'f mut File>>,
-    hasher: blake3::Hasher,
+    hasher: Option<blake3::Hasher>,
 }
 
 impl Read for UploadReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let count = self.input.read(buffer)?;
-        self.hasher.update(&buffer[..count]);
+        if count == 0 && self.input.limit() > 0 && !buffer.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "source was truncated during upload",
+            ));
+        }
+        if let Some(hasher) = &mut self.hasher {
+            hasher.update(&buffer[..count]);
+        }
         Ok(count)
     }
 }
@@ -267,29 +275,19 @@ impl Remote {
         let input = BufReader::with_capacity(digest::buffer_size(source.size), &mut source.file)
             .take(source.size);
         if let Some(hash) = &source.hash {
-            let request = request.header("zxs-blake3", hash.as_str());
-            return self.send_upload(request, source.size, input);
+            request = request.header("zxs-blake3", hash.as_str());
         }
         let mut reader = UploadReader {
             input,
-            hasher: blake3::Hasher::new(),
+            hasher: source.hash.is_none().then(blake3::Hasher::new),
         };
-        let result = self.send_upload(request, source.size, &mut reader);
-        if reader.input.limit() == 0 {
-            source.hash = Some(Blake3Hash::parse(
-                reader.hasher.finalize().to_hex().to_string(),
-            )?);
+        let mut transfer = self.track(&mut reader, TransferDirection::Upload, source.size);
+        let result = self.send(request, ureq::SendBody::from_reader(&mut transfer));
+        if let Some(hasher) = reader.hasher
+            && reader.input.limit() == 0
+        {
+            source.hash = Some(Blake3Hash::parse(hasher.finalize().to_hex().to_string())?);
         }
         result
-    }
-
-    fn send_upload(
-        &self,
-        request: super::Builder,
-        size: u64,
-        input: impl Read,
-    ) -> Result<Response<Body>> {
-        let mut reader = self.track(input, TransferDirection::Upload, size);
-        self.send(request, ureq::SendBody::from_reader(&mut reader))
     }
 }

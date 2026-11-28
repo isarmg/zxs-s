@@ -196,7 +196,7 @@ impl StageGuard {
 impl Drop for StageGuard {
     fn drop(&mut self) {
         if !self.journaled
-            && let Err(error) = remove_dir(&self.path)
+            && let Err(error) = discard_temporary_dir(&self.path)
         {
             tracing::error!(?error, "staging cleanup failed");
         }
@@ -317,8 +317,12 @@ pub fn rename(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn remove_dir(path: &Path) -> Result<()> {
-    sync_removal(path, fs::remove_dir_all(path))
+pub fn discard_temporary_dir(path: &Path) -> Result<()> {
+    // Startup also cleans any temporary directories that reappear after a crash.
+    match fs::remove_dir_all(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result.map_err(Into::into),
+    }
 }
 
 pub fn remove_file(path: &Path) -> Result<()> {

@@ -13,8 +13,8 @@ use crate::{
 };
 
 use super::{
-    Layout, RecycleManifest, Store, copy_tree, copy_tree_contents, mkdir, parent, remove_dir,
-    rename, require_container, sync,
+    Layout, RecycleManifest, Store, copy_tree, copy_tree_contents, discard_temporary_dir, mkdir,
+    parent, rename, require_container, sync,
 };
 use crate::store::{DiskKind, fs_ops::write_staged_json};
 
@@ -95,7 +95,7 @@ impl Store {
     pub fn finish(paths: Vec<PathBuf>) {
         use rayon::prelude::*;
         paths.into_par_iter().for_each(|path| {
-            if let Err(error) = remove_dir(&path) {
+            if let Err(error) = discard_temporary_dir(&path) {
                 tracing::warn!(path = %path.display(), %error, "temporary storage cleanup deferred");
             }
         });

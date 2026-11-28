@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use super::{
     Layout, Store,
     fs_ops::{
-        atomic_bytes_limited, entries, mkdir, parent, read_json, read_json_limited, remove_dir,
-        remove_empty_folder, remove_file, rename, sync, sync_parent,
+        atomic_bytes_limited, discard_temporary_dir, entries, mkdir, parent, read_json,
+        read_json_limited, remove_empty_folder, remove_file, rename, sync, sync_parent,
     },
 };
 use crate::domain::{
@@ -84,13 +84,13 @@ impl Store {
         sync(&inflight)?;
         self.paths.spools().par_iter().try_for_each(|root| {
             for path in entries(root)? {
-                remove_dir(&path)?;
+                discard_temporary_dir(&path)?;
             }
             Ok::<(), Error>(())
         })?;
         for path in entries(&inflight)? {
             match path.extension().and_then(OsStr::to_str) {
-                Some("items") => remove_dir(&path)?,
+                Some("items") => discard_temporary_dir(&path)?,
                 Some("tmp") => remove_file(&path)?,
                 _ => {}
             }

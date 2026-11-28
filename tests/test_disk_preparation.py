@@ -112,6 +112,12 @@ class DiskPreparation(TestCase):
                              expected=0 if fail_at is None else 1)
             return output, trace.read_text().splitlines()
 
+        def invalid_mount_error(disk):
+            result = run([PREPARE, "prepare", disk, "--mount-name", "Cafe\u0301"],
+                         capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            return result.stderr
+
         def verify_sync_order(disk, calls):
             work = disk / ".zxs/prepare"
             sync = next(i for i, call in enumerate(calls) if
@@ -127,13 +133,17 @@ class DiskPreparation(TestCase):
             directory.mkdir()
             (directory / "notes.txt").write_bytes(b"original")
 
+        self.assertIn("须采用 NFC", invalid_mount_error(disk))
+        self.assertFalse((disk / ".zxs").exists())
         _, calls = traced("prepare", baseline)
         first_work_sync = verify_sync_order(baseline, calls)
+        self.assertIn("已准备", invalid_mount_error(baseline))
         _, calls = traced("prepare", disk, fail_at=first_work_sync)
         self.assertTrue(any("(INJECTED)" in call for call in calls))
         pending = disk / ".zxs/prepare/pending.json"
         disk_id = json.loads(pending.read_text())["disk_id"]
         self.assertEqual((disk / "notes.txt").read_bytes(), b"original")
+        self.assertIn("请使用 resume", invalid_mount_error(disk))
 
         _, calls = traced("resume", disk, fail_at=1)
         self.assertTrue(any("(INJECTED)" in call for call in calls))

@@ -23,6 +23,11 @@ class SlowPayloads(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def handle_expect_100(self):
+        if self.server.before_continue is not None:
+            self.server.before_continue(self)
+        return super().handle_expect_100()
+
     def pipe(self, source, write, length, limited, pause=None):
         while length:
             block = source.read(min(length, 128 * 1024))
@@ -59,8 +64,8 @@ class SlowPayloads(BaseHTTPRequestHandler):
             self.end_headers()
             self.pipe(result, self.wfile.write, int(result.getheader("Content-Length", "0")),
                       self.path.endswith("/payload"), self.server.paused_payloads.get(self.path))
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except (EOFError, BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
         finally:
             remote.close()
 
@@ -68,12 +73,13 @@ class SlowPayloads(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def slow_payloads(port, block_delay=.035, page_limit=None, paused_payloads=None):
+def slow_payloads(port, block_delay=.035, page_limit=None, paused_payloads=None, before_continue=None):
     with ThreadingHTTPServer(("127.0.0.1", 0), SlowPayloads) as relay:
         relay.upstream = port
         relay.block_delay = block_delay
         relay.page_limit = page_limit
         relay.paused_payloads = {} if paused_payloads is None else paused_payloads
+        relay.before_continue = before_continue
         worker = Thread(target=relay.serve_forever, daemon=True)
         worker.start()
         try:
@@ -84,6 +90,35 @@ def slow_payloads(port, block_delay=.035, page_limit=None, paused_payloads=None)
 
 
 class TransferBehavior(ServerCase):
+    def test_upload_source_shortened_during_transfer_fails_without_hanging(self):
+        t = self.zxs
+        original = self.create("/disk1", "report.txt", b"original")
+        cid = original["container"]["container_id"]
+        path = f"/containers/{cid}/versions"
+        shortened = b"shorter draft"
+        changed = False
+
+        def shorten_source(request):
+            nonlocal changed
+            if request.path == path and not changed:
+                local.write_bytes(shortened)
+                changed = True
+
+        with slow_payloads(t.port, before_continue=shorten_source) as endpoint:
+            t.cli(t.a, "login", endpoint)
+            relative = t.cli(t.a, "checkout", cid)["local"]
+            local = t.a / relative
+            local.write_bytes(b"new draft\n" * 4096)
+            failed = run([CLIENT, "--workspace", t.a, "commit", relative], env=t.env,
+                         timeout=6, text=True, capture_output=True)
+            self.assertTrue(changed)
+            self.assertEqual(failed.returncode, 1, (failed.stdout, failed.stderr))
+            self.assertIn("source was truncated during upload", failed.stderr)
+            self.assertEqual(self.detail(cid)["versions"], [original["version"]])
+            self.assertEqual(t.http("GET", path + "/1/payload", 200)[0], b"original")
+            self.assertEqual(t.cli(t.a, "commit", relative)["data"]["version"]["version"], 2)
+            self.assertEqual(t.http("GET", path + "/2/payload", 200)[0], shortened)
+
     def test_commit_reports_a_remote_move_between_preflight_and_append(self):
         t = self.zxs
         for choice in ("stop", "append"):

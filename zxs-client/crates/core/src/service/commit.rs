@@ -107,6 +107,7 @@ impl Workspace {
         )?;
         let path = self.layout.path(&local)?;
         if scanned.is_none() {
+            self.require_outside_bundle(local.parent().as_ref())?;
             check_unique_name(&path)?;
         }
         let tracked = self.commit_track(remote, &local, request.expected_container.as_ref())?;

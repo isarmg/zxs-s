@@ -16,12 +16,12 @@ export async function withTransfer(label, run) {
   let timer;
   let keep = false;
 
-  async function sample() {
+  async function sample(final = false) {
     if (!row.isConnected) return;
     try {
       const response = await fetch("/transfer/" + id);
       const data = response.ok && await response.json();
-      if (finished || !data) return;
+      if ((!final && finished) || !row.isConnected || !data) return;
       const { direction, transferred, total, bytes_per_second: rate } = data;
       const fraction = total ? Math.min(1, transferred / total) : 1;
       bar.value = fraction;
@@ -40,8 +40,10 @@ export async function withTransfer(label, run) {
     const pending = run(id);
     void poll();
     const result = await pending;
-    await sample();
-    keep = bar.hasAttribute("value");
+    keep = true;
+    void sample(true).then(() => {
+      if (!bar.hasAttribute("value")) row.remove();
+    });
     return result;
   } finally {
     finished = true;

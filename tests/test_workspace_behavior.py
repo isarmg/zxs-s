@@ -93,6 +93,40 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual(list(occupied.iterdir()), [])
         self.assertFalse((local / ".zxsignore").exists())
 
+    def test_explicit_submit_keeps_members_inside_a_new_directory_bundle(self):
+        t = self.zxs
+        t.cli(t.a, "login", t.endpoint)
+        directory = t.a / "disk1/project"
+        directory.mkdir()
+        bundle = t.a / t.cli(t.a, "init-bundle", directory)
+        (bundle / ".zxsignore").write_text("private.txt\n")
+        nested = bundle / "drafts"
+        nested.mkdir()
+        private = nested / "private.txt"
+        private.write_bytes(b"local only")
+        (bundle / "shared.txt").write_bytes(b"project contents")
+
+        self.assertIn("路径与本地目录包冲突", self.failure(t.a, "commit", private))
+        self.assertEqual(self.listing(folder="/disk1", recursive="true")["containers"], [])
+        self.assertEqual(private.read_bytes(), b"local only")
+        entry, = t.cli(t.a, "status")["entries"]
+        self.assertEqual((entry["state"], entry["bundle"]), ("untracked", True))
+
+        committed = t.cli(t.a, "commit", bundle)["data"]["container"]
+        self.assertEqual((committed["folder"], committed["name"]), ("/disk1", "project.zip"))
+        payload, _ = t.http("GET", f"/containers/{committed['container_id']}/versions/1/payload", 200)
+        with ZipFile(BytesIO(payload)) as archive:
+            self.assertEqual(archive.read("shared.txt"), b"project contents")
+            self.assertNotIn("drafts/private.txt", archive.namelist())
+
+        manual = t.a / "disk1/Manual"
+        manual.mkdir()
+        (manual / ".zxsignore").write_text("notes.txt\n")
+        ordinary = manual / "notes.txt"
+        ordinary.write_bytes(b"ordinary contents")
+        standalone = t.cli(t.a, "commit", ordinary)["data"]["container"]
+        self.assertEqual((standalone["folder"], standalone["name"]), ("/disk1/Manual", "notes.txt"))
+
     def test_submit_rejects_a_directory_bundle_after_its_suffix_is_removed(self):
         t = self.zxs
         t.cli(t.a, "login", t.endpoint)

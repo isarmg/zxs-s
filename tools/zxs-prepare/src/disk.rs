@@ -139,12 +139,20 @@ pub fn prepare(path: &Path, mount_name: Option<&str>, bundle: &[String]) -> Resu
     let disk = Disk::read(path)?;
     let mount = mount_name
         .or_else(|| default_mount_name(&disk.root))
-        .ok_or_else(|| invalid("请指定服务端的一级挂载目录名"))?;
-    if paths::name(mount)? != mount {
-        return Err(invalid(
-            "服务端挂载名须采用 NFC，或用 --mount-name 指定实际挂载名",
-        ));
-    }
+        .ok_or_else(|| invalid("请指定服务端的一级挂载目录名"))
+        .and_then(|mount| {
+            if paths::name(mount)? == mount {
+                Ok(mount)
+            } else {
+                Err(invalid(
+                    "服务端挂载名须采用 NFC，或用 --mount-name 指定实际挂载名",
+                ))
+            }
+        })
+        .or_else(|error| {
+            disk.require_fresh()?;
+            Err(error)
+        })?;
     let _lock = disk.lock()?;
     disk.require_fresh()?;
     let stage = disk.stage();
