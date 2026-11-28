@@ -167,7 +167,7 @@ async function syncLocal() {
   });
   if (!result || origin.target !== getTarget()) return;
   state.bundleWarnings = result.bundle_warnings;
-  if (!result.password_rejected) {
+  if (!result.password_rejected && !result.inventory_incomplete) {
     await refresh(false);
   }
   if (origin.target !== getTarget()) return;

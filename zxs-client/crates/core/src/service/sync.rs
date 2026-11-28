@@ -22,6 +22,7 @@ pub struct SyncReport {
     updated: usize,
     current: usize,
     local_changes: usize,
+    inventory_incomplete: bool,
     pub password_rejected: bool,
     pub issues: Vec<SyncIssue>,
     bundle_warnings: Vec<LocalPath>,
@@ -86,19 +87,18 @@ impl Workspace {
     /// Checks out the selected server directory and updates its locally clean copies.
     ///
     /// # Errors
-    /// Returns an error if the selected directory or its inventory cannot be read.
+    /// Returns an error if the initial remote listing or the local inventory cannot be read.
     pub fn sync_directory(&self, remote: &Remote, folder: &FolderPath) -> Result<SyncReport> {
         let mut report = SyncReport::default();
-        let root = folder == &FolderPath::root();
         let children = remote.descendant_folders(folder)?.folders;
-        let folders = (!root)
-            .then_some(folder)
-            .into_iter()
-            .chain(children.iter().map(|child| &child.folder));
+        let selected = (folder.as_str() != "/").then_some(folder);
         let tracked = self.db.reserved_paths()?;
         let mut directories = BTreeSet::new();
         let mut blocked = BTreeMap::new();
-        for folder in folders {
+        for folder in selected
+            .into_iter()
+            .chain(children.iter().map(|child| &child.folder))
+        {
             let local = LocalPath::parse(folder.as_str().trim_start_matches('/'))?;
             if self.sync_folder(&local, &tracked).is_err() {
                 blocked.insert(folder, local);
@@ -106,12 +106,7 @@ impl Workspace {
                 directories.insert(local);
             }
         }
-        let mut deferred = self.sync_inventory(
-            remote,
-            (!root).then(|| folder.clone()),
-            &blocked,
-            &mut report,
-        )?;
+        let mut deferred = self.sync_inventory(remote, folder, &blocked, &mut report)?;
         let mut delayed: Vec<_> = deferred
             .extract_if(.., |entry| blocked.contains_key(&entry.folder))
             .collect();
@@ -140,18 +135,25 @@ impl Workspace {
     fn sync_inventory(
         &self,
         remote: &Remote,
-        folder: Option<FolderPath>,
+        folder: &FolderPath,
         blocked: &BTreeMap<&FolderPath, LocalPath>,
         report: &mut SyncReport,
     ) -> Result<Vec<Container>> {
         let mut filter = Filter {
-            recursive: folder.is_some(),
-            folder,
+            recursive: true,
+            folder: Some(folder.clone()),
             ..Filter::default()
         };
         let mut deferred = Vec::new();
         loop {
-            let page = remote.list(&filter)?;
+            let page = match remote.list(&filter) {
+                Err(error) if filter.cursor.is_some() => {
+                    report.inventory_incomplete = true;
+                    report.record_sync(folder.as_str().into(), Err(error));
+                    return Ok(deferred);
+                }
+                result => result?,
+            };
             for entry in page.containers {
                 if blocked.contains_key(&entry.folder) || self.sync_occupant(&entry)?.is_some() {
                     deferred.push(entry);

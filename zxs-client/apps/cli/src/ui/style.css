@@ -117,11 +117,13 @@ h2 { font: 600 var(--type-section) var(--font-sans); letter-spacing: -0.015em; }
 .shell:has(.details:not([hidden])) {
   grid-template-columns: var(--side-panel-width) minmax(0, 1fr) var(--side-panel-width);
 }
-.sidebar {
+.sidebar, .details {
   position: sticky;
   top: var(--space-8);
   height: var(--panel-height);
   overflow-y: auto;
+}
+.sidebar {
   display: flex;
   flex-direction: column;
   padding-inline: var(--space-12);

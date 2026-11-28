@@ -100,10 +100,6 @@ col.col-action { width: 104px; }
 .load-next { margin-top: var(--space-12); }
 
 .details {
-  position: sticky;
-  top: var(--space-8);
-  height: var(--panel-height);
-  overflow-y: auto;
   transition: transform var(--panel-motion), opacity var(--panel-motion);
 }
 @starting-style { .details:not([hidden]) { opacity: 0; transform: translateX(var(--space-8)); } }

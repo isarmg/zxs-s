@@ -1354,6 +1354,113 @@ test("synchronizing an empty server directory reports success", { timeout: 30_00
   assert.ok((await stat(local)).isDirectory());
 });
 
+async function checkDirectorySyncPageFailure(t, changePassword) {
+  const password = "different-fixture-password";
+  let fixture;
+  let syncing = false;
+  let interrupted = false;
+  let outage = false;
+  const pages = [];
+  const payloads = [];
+  fixture = await startFixture(t, { async observeServer(request, response) {
+    if (!syncing || request.method !== "GET") return;
+    if (request.url.endsWith("/payload")) payloads.push(request.url);
+    const url = new URL(request.url, "http://localhost");
+    if (url.pathname !== "/containers") return;
+    if (url.searchParams.get("recursive") === "true") {
+      const cursor = url.searchParams.get("cursor");
+      pages.push(cursor);
+      url.searchParams.set("limit", "1");
+      request.url = url.pathname + url.search;
+      if (cursor && !interrupted) {
+        interrupted = true;
+        if (changePassword) {
+          await fixture.restart(password);
+          return;
+        }
+        outage = true;
+      }
+    }
+    if (outage) {
+      response.writeHead(502, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ message: "temporary inventory outage" }));
+    }
+  } });
+  const { browser, entrance, endpoint, folder, mirror, source } = fixture;
+  const first = "A-first.txt";
+  const remaining = "原件.txt";
+  const path = `${folder}/${first}`;
+  await rm(join(mirror, folder, ".zxsignore"));
+  await writeFile(join(source, path), "first page contents");
+  const { data: { container } } = await fixture.cliAsync(source, "commit", path);
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  const openScope = async () => {
+    await row("disk0").click();
+    await row("资料").click();
+    await row(first).waitFor();
+  };
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await openScope();
+  const listings = requests("list").length;
+  const sessions = requests("session").length;
+  const response = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+    reply.request().postDataJSON().action === "sync");
+  syncing = true;
+  await button("同步此目录").click();
+  const partial = await response;
+  assert.equal(partial.status(), 200);
+  const report = await partial.json();
+  assert.equal(report.updated, 1);
+  assert.deepEqual(report.issues.map(issue => issue.path), ["/" + folder]);
+  const status = changePassword ? /HTTP 401/ : /HTTP 502/;
+  assert.match(report.issues[0].reason, status);
+  await dialog.getByRole("alert").getByText(/已同步 1 项到本地工作区/).waitFor();
+  await page.waitForFunction(() => !document.getElementById("sync").hasAttribute("aria-busy"));
+  assert.match(await dialog.getByRole("alert").textContent(), status);
+  assert.equal(requests("list").length, listings);
+  assert.equal(requests("session").length, sessions);
+  assert.equal(pages.length, 2);
+  assert.equal(pages[0], null);
+  assert.ok(pages[1]);
+  assert.deepEqual(payloads, [`/containers/${container.container_id}/versions/1/payload`]);
+  assert.equal(await readFile(join(mirror, path), "utf8"), "first page contents");
+  await assert.rejects(stat(join(mirror, folder, remaining)), { code: "ENOENT" });
+
+  outage = false;
+  if (changePassword) {
+    await closePartialReport(page, endpoint);
+    assert.equal(requests("session").length, sessions + 1);
+  } else {
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    assert.equal(await page.locator("#server").textContent(), endpoint);
+    assert.equal(requests("session").length, sessions);
+  }
+  await button("工作区").click();
+  await page.getByRole("searchbox", { name: "搜索文件名" }).fill(first);
+  await row(first).waitFor();
+  assert.equal(requests("sync").length, 1);
+  if (changePassword) await reconnectForSync(page, endpoint, password);
+  await button("文件").click();
+  await openScope();
+  await button("同步此目录").click();
+  await page.getByText("已同步 1 项到本地工作区。", { exact: true }).waitFor();
+  assert.equal(payloads.length, 2);
+  assert.notEqual(payloads[0], payloads[1]);
+  assert.equal(await readFile(join(mirror, path), "utf8"), "first page contents");
+  assert.equal(await readFile(join(mirror, folder, remaining), "utf8"), "published content");
+}
+
+test("directory sync retains completed files when a later page loses authentication", { timeout: 30_000 },
+  t => checkDirectorySyncPageFailure(t, true));
+test("directory sync shows partial progress after a later inventory page returns 502", { timeout: 30_000 },
+  t => checkDirectorySyncPageFailure(t, false));
+
 test("directory sync refreshes the displayed current version without rechecking the session", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror } = fixture;
