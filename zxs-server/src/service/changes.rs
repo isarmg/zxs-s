@@ -78,9 +78,9 @@ impl State {
                 },
             };
             self.transact(&pending, stage.as_mut_slice(), Prepared::None)
-        })?;
+        });
         drop(write);
-        Store::finish(cleanup);
+        Store::finish(cleanup?);
         Ok(container)
     }
 
@@ -135,9 +135,9 @@ impl State {
                 std::slice::from_mut(&mut stage),
                 Prepared::Archives(std::slice::from_ref(&entry)),
             )
-        })?;
+        });
         drop(write);
-        Store::finish(cleanup);
+        Store::finish(cleanup?);
         Ok(entry)
     }
 
@@ -159,7 +159,7 @@ impl State {
                     self.read_publication(|| self.db.recycled(recycle_id))?;
                     Err(error)
                 })?;
-        let (container, cleanup) = self.serialize_publication(|| {
+        let published = self.serialize_publication(|| {
             self.db.recycled(recycle_id)?;
             self.available(&container.folder, &container.name, None)?;
             container.updated_at = now();
@@ -181,8 +181,9 @@ impl State {
                 Prepared::Restore(&restored),
             )?;
             Ok((restored.container, cleanup))
-        })?;
+        });
         drop(write);
+        let (container, cleanup) = published?;
         Store::finish(cleanup);
         Ok(container)
     }

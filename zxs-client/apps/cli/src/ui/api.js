@@ -298,7 +298,7 @@ export async function initBundle(app) {
   const current = app.state.folder;
   await (current === folder || current.startsWith(folder + "/")
     ? app.select("workspace", path + current.slice(folder.length)) : app.load());
-  show("已创建 .zxsignore。");
+  if (target === expected) show("已创建 .zxsignore。");
 }
 
 export function submitLocal(app, path, expectedContainer = null) {

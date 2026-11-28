@@ -2119,6 +2119,7 @@ async function checkBundleNavigation(t, enterChild) {
       assert.ok(await row(name).isHidden());
     }
     assert.equal(await crumb(enterChild ? child : "disk0").getAttribute("aria-current"), "location");
+    await page.getByText("已创建 .zxsignore。", { exact: true }).waitFor();
     assert.equal(await readFile(join(original + ".zip", child, member), "utf8"), "packed member");
     await assert.rejects(stat(original), { code: "ENOENT" });
   } finally {
@@ -2131,6 +2132,50 @@ test("bundle initialization refreshes the parent when the user has already retur
   t => checkBundleNavigation(t, false));
 test("bundle initialization keeps a browsed child at the renamed path", { timeout: 30_000 },
   t => checkBundleNavigation(t, true));
+
+test("a late bundle initialization cannot notify a different workspace", { timeout: 30_000 }, async t => {
+  const { browser, entrance, mirror, root } = await startFixture(t);
+  const name = "新建目录包";
+  const directory = `disk0/${name}`;
+  const bundle = directory + ".zip";
+  const other = join(root, "新工作区");
+  await mkdir(join(mirror, directory));
+  await mkdir(other);
+  await writeFile(join(mirror, directory, "成员.txt"), "existing local content");
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const crumb = name => page.locator("#crumbs").getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await button("disk0").click();
+  await button(name).click();
+  await button("成员.txt").waitFor();
+
+  const { response, release } = await holdApiResponse(page,
+    request => request.action === "browse_workspace" && request.directory === bundle);
+  try {
+    await button("创建 .zxsignore").click();
+    assert.equal(await response, 200);
+    await button("选择工作区").click();
+    await dialog.getByRole("textbox", { name: "工作区目录" }).fill(other);
+    await button("保存").click();
+    await crumb("新工作区").waitFor();
+    await page.getByText("没有本地变更。", { exact: true }).waitFor();
+
+    release();
+    await page.waitForFunction(() => !document.getElementById("init-bundle").hasAttribute("aria-busy"));
+    assert.ok((await stat(join(mirror, bundle, ".zxsignore"))).isFile());
+    assert.equal(await readFile(join(mirror, bundle, "成员.txt"), "utf8"), "existing local content");
+    await assert.rejects(stat(join(other, ".zxsignore")), { code: "ENOENT" });
+    assert.ok(await crumb("新工作区").isVisible());
+    assert.ok(await page.locator("#notice").isHidden());
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
 
 async function checkConflictDialog(t, failUpload) {
   const fixture = await startFixture(t);

@@ -14,6 +14,8 @@
 
 浏览器未自动打开时，可手动打开终端显示的本机地址。在终端中按 `Ctrl+C` 可结束工具。显式调用 `ui` 的启动方式和 `scan`、`init`、`prepare`、`resume` 命令同样可用。
 
+在解压目录运行下文命令时，Linux 和 macOS 用 `./zxs-prepare`，Windows PowerShell 用 `.\zxs-prepare.exe`。已将程序所在目录加入 `PATH` 时，可直接使用 `zxs-prepare`。
+
 从源码构建时运行以下命令。
 
 ```sh
@@ -37,7 +39,7 @@ zxs-prepare init /mnt/rec1 --kind recycle
 
 ### Linux 专用子目录
 
-ext4 磁盘的挂载根有 `lost+found` 时，可在盘内为 zxs-s 创建专用子目录。先确认物理数据盘和回收盘已分别挂载到 `/mnt/disk1` 和 `/mnt/rec1`。在服务停止时，从主 README「从空目录开始」所用的工作目录执行本节命令。示例由当前用户运行准备工具和服务端。
+ext4 磁盘的挂载根有 `lost+found` 时，可在盘内为 zxs-s 创建专用子目录。先确认物理数据盘和回收盘已分别挂载到 `/mnt/disk1` 和 `/mnt/rec1`。在服务停止时，选定一个固定的工作目录，从该目录执行本节命令。示例由当前用户运行准备工具和服务端。
 
 ```sh
 sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/disk1/zxs /mnt/rec1/zxs
@@ -51,11 +53,11 @@ sudo mount --bind /mnt/disk1/zxs ./zxs-data/disk1
 sudo mount --bind /mnt/rec1/zxs ./zxs-recycle/rec1
 ```
 
-空盘绑定完成后，对数据根和回收根下的一级目录运行 `zxs-prepare init`，再按「接入服务端」登记。重启后先恢复物理盘和对应的绑定挂载，再启动服务。若先准备已有数据的子目录再绑定，使用 `zxs-prepare prepare /mnt/disk1/zxs --mount-name disk1` 按最终目录名校验路径长度。
+空盘绑定完成后，把快速开始中的数据根、回收根分别换成 `./zxs-data` 和 `./zxs-recycle`，从同一工作目录执行其中的初始化和启动命令。重启后先恢复物理盘和对应的绑定挂载，再启动服务。若先准备已有数据的子目录再绑定，使用 `zxs-prepare prepare /mnt/disk1/zxs --mount-name disk1` 按最终目录名校验路径长度。 [快速开始](https://github.com/isarmg/zxs-s#快速开始)
 
 ## 准备已有数据的盘
 
-选择尚未登记的盘目录，准备期间停止其他程序向该目录写入。网页可逐层浏览，在项目一行选择处理方式。CLI 用 `scan` 查看目录，用 `--within .` 可列出盘根，用可重复的 `--bundle` 指定扫描结果中的原始路径。生成的容器和目录名称采用 NFC。
+选择尚未登记的盘目录，准备期间停止其他程序向该目录写入。网页可逐层浏览，在项目一行选择处理方式。CLI 用 `scan` 列出盘根，用 `--within` 浏览子目录，用可重复的 `--bundle` 指定扫描结果中的原始路径。生成的容器和目录名称采用 NFC。
 
 ```sh
 zxs-prepare scan /mnt/disk1

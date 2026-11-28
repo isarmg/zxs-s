@@ -28,20 +28,19 @@ impl State {
         let result = Folder {
             folder: folder.clone(),
         };
-        let (created, cleanup) = self.serialize_publication(|| {
+        let created = self.serialize_publication(|| {
             if create {
                 if self.db.has_folder(&result.folder)? {
-                    return Ok((false, Vec::new()));
+                    return Ok(false);
                 }
                 self.db.check_new_folder(&result.folder)?;
             } else {
                 self.db.check_delete_folder(&result.folder)?;
                 self.store.check_empty_folder(&result.folder)?;
             }
-            let pending = Pending { tx_id, change };
-            Ok((create, self.transact(&pending, &mut [], Prepared::None)?))
+            self.transact(&Pending { tx_id, change }, &mut [], Prepared::None)?;
+            Ok(create)
         })?;
-        Store::finish(cleanup);
         Ok((result, created))
     }
 
@@ -85,10 +84,10 @@ impl State {
                 },
             };
             self.transact(&pending, stage.as_mut_slice(), Prepared::None)
-        })?;
+        });
         drop(frozen);
         drop(write);
-        Store::finish(cleanup);
+        Store::finish(cleanup?);
         Ok(Folder { folder: to })
     }
 
@@ -166,9 +165,9 @@ impl State {
         };
         let cleanup = self.serialize_publication(|| {
             self.transact(&pending, &mut stages, Prepared::Archives(&archives))
-        })?;
+        });
         drop(frozen);
-        Store::finish(cleanup);
+        Store::finish(cleanup?);
         Ok(Folder { folder })
     }
 }
