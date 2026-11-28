@@ -22,7 +22,7 @@ cargo build --offline --locked --release
 ./target/release/zxs-prepare
 ```
 
-Windows 可双击 `target\release\zxs-prepare.exe`。浏览器打开后输入所选磁盘的挂载目录，例如 `/mnt/disk1`、`/Volumes/disk1` 或 `D:\ZXS`。
+Windows 可双击 `target\release\zxs-prepare.exe`。浏览器打开后输入所选磁盘的挂载目录，例如 `/mnt/disk1`、`/Volumes/disk1` 或 `D:\zxs-s`。
 
 ## 准备空盘
 
@@ -55,7 +55,7 @@ sudo mount --bind /mnt/rec1/zxs ./zxs-recycle/rec1
 
 ## 准备已有数据的盘
 
-选择尚未登记的盘目录，准备期间停止其他程序向该目录写入。网页可逐层浏览，在项目一行选择处理方式。CLI 用 `scan` 查看目录，用可重复的 `--bundle` 指定扫描结果中的原始路径。生成的容器和目录名称采用 NFC。
+选择尚未登记的盘目录，准备期间停止其他程序向该目录写入。网页可逐层浏览，在项目一行选择处理方式。CLI 用 `scan` 查看目录，用 `--within .` 可列出盘根，用可重复的 `--bundle` 指定扫描结果中的原始路径。生成的容器和目录名称采用 NFC。
 
 ```sh
 zxs-prepare scan /mnt/disk1

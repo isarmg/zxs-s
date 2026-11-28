@@ -227,6 +227,6 @@ $("confirm").addEventListener("close", () => {
   });
 });
 
-$("root").placeholder = navigator.userAgent.includes("Windows") ? "D:\\ZXS" : "/mnt/disk1";
+$("root").placeholder = navigator.userAgent.includes("Windows") ? "D:\\zxs-s" : "/mnt/disk1";
 if (!hasAccess) notice("请使用终端显示的本机链接。", true);
 render();

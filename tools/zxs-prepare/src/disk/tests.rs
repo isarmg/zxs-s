@@ -144,6 +144,11 @@ fn nested_scan_and_selection_accept_native_separators() -> Result<()> {
     fs::write(directory.join("image.jpg"), b"photo")?;
     fs::write(root.join("note.txt"), b"note")?;
 
+    for path in ["", ".", "./", &format!(".{separator}")] {
+        let listing = scan(root, path)?;
+        let paths = listing.entries.into_iter().map(|entry| entry.path);
+        assert!(paths.eq(["Docs", "note.txt"]));
+    }
     let complete = format!("{native}{separator}");
     let prefixed = format!(".{separator}{complete}");
     for path in [&native, &complete, &prefixed] {
@@ -166,8 +171,14 @@ fn nested_scan_and_selection_accept_native_separators() -> Result<()> {
         assert!(prepare(root, None, &[path.into()]).is_err(), "{path}");
     }
     assert!(scan(root, "Docs/Photos/image.jpg/").is_err());
+    assert!(prepare(root, None, &[".".into()]).is_err());
     assert!(prepare(root, None, &["./note.txt/".into()]).is_err());
-    prepare(root, None, &[prefixed, format!(".{separator}note.txt")])?;
+    let report = prepare(
+        root,
+        None,
+        &[native, prefixed, format!(".{separator}note.txt")],
+    )?;
+    assert_eq!(report.containers, 2);
     assert!(root.join("Docs/Photos.zip/v000001/Photos.zip").is_file());
     assert!(root.join("note.txt.zip/v000001/note.txt.zip").is_file());
     Ok(())

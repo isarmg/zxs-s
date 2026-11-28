@@ -3,6 +3,8 @@ mod publication;
 mod tests;
 
 use std::{
+    collections::BTreeSet,
+    ffi::OsStr,
     fs::{self, File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
 };
@@ -12,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Result, build, invalid,
-    paths::{self, Entry, EntryKind, SYSTEM},
+    paths::{self, EntryKind, SYSTEM},
 };
 
 use publication::Pending;
@@ -90,6 +92,7 @@ pub fn scan(path: &Path, within: &str) -> Result<Scan> {
 }
 
 fn browse(root: &Path, within: &str) -> Result<(Status, Vec<Listed>)> {
+    let within = if within == "." { "" } else { within };
     let within = paths::relative_path(within);
     let within = paths::without_trailing_separator(&within);
     let directory = paths::within(root, within)?;
@@ -148,7 +151,7 @@ pub fn prepare(path: &Path, mount_name: Option<&str>, bundle: &[String]) -> Resu
     clean_stage(&stage)?;
     fs::create_dir(&stage)?;
     let tree = match build::stage(&disk.root, &stage, mount, bundle).and_then(|tree| {
-        check_names(&paths::entries(&disk.root, true)?, &tree.originals)?;
+        check_names(&disk.root, &tree.originals)?;
         Ok(tree)
     }) {
         Ok(tree) => tree,
@@ -262,8 +265,13 @@ impl Disk {
     }
 }
 
-fn check_names(entries: &[Entry], expected: &[String]) -> Result<()> {
-    if entries.iter().map(|entry| &entry.name).eq(expected.iter()) {
+fn check_names(root: &Path, expected: &[String]) -> Result<()> {
+    let mut names = fs::read_dir(root)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<std::io::Result<BTreeSet<_>>>()?;
+    names.remove(OsStr::new(SYSTEM));
+    if names.len() == expected.len() && expected.iter().all(|name| names.contains(OsStr::new(name)))
+    {
         Ok(())
     } else {
         Err(invalid("准备期间磁盘根目录发生变动"))
