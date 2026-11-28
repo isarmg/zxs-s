@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use rusqlite::{Connection, OptionalExtension, Params};
+use rusqlite::{Connection, Params, Row};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{FIND_CONTAINER, FIND_VERSIONS};
@@ -28,14 +28,9 @@ pub(super) fn one<T: DeserializeOwned>(
     sql: &str,
     parameters: impl Params,
 ) -> Result<Option<T>> {
-    let json: Option<String> = conn
-        .prepare_cached(sql)?
-        .query_row(parameters, |r| r.get(0))
-        .optional()?;
-    json.as_deref()
-        .map(serde_json::from_str)
-        .transpose()
-        .map_err(Into::into)
+    let mut statement = conn.prepare_cached(sql)?;
+    let mut rows = statement.query(parameters)?;
+    rows.next()?.map(|row| decode_json(row, 0)).transpose()
 }
 
 pub(super) fn many<T: DeserializeOwned>(
@@ -47,9 +42,17 @@ pub(super) fn many<T: DeserializeOwned>(
     let mut rows = statement.query(parameters)?;
     let mut result = Vec::new();
     while let Some(row) = rows.next()? {
-        result.push(serde_json::from_str(&row.get::<_, String>(0)?)?);
+        result.push(decode_json(row, 0)?);
     }
     Ok(result)
+}
+
+fn decode_json<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> Result<T> {
+    // The owned accessor preserves rusqlite's detailed type and UTF-8 errors.
+    match row.get_ref(index)?.as_str() {
+        Ok(text) => Ok(serde_json::from_str(text)?),
+        Err(_) => Ok(serde_json::from_str(&row.get::<_, String>(index)?)?),
+    }
 }
 
 pub(super) fn json(value: &impl Serialize) -> Result<String> {
@@ -103,8 +106,7 @@ pub(super) fn location(row: &rusqlite::Row<'_>) -> Result<(FolderPath, FileName)
 pub(super) fn container_row(row: &rusqlite::Row<'_>) -> Result<Container> {
     let (folder, name) = location(row)?;
     let hash = Blake3Hash::parse(row.get::<_, String>(2)?)?;
-    let metadata = row.get::<_, String>(3)?;
-    let metadata: IndexedContainer = serde_json::from_str(&metadata)?;
+    let metadata: IndexedContainer = decode_json(row, 3)?;
     Ok(Container {
         id: metadata.id,
         folder,

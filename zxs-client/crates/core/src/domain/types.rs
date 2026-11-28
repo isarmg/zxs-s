@@ -178,6 +178,10 @@ pub(crate) fn file_name_key(name: &str) -> String {
 pub struct VersionNum(NonZeroU32);
 
 impl VersionNum {
+    pub(crate) const fn get(self) -> u32 {
+        self.0.get()
+    }
+
     /// # Errors
     ///
     /// Returns an error when the version number is zero.

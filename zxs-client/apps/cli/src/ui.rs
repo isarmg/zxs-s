@@ -9,7 +9,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Mutex, RwLock},
+    sync::{Mutex, MutexGuard, RwLock},
 };
 
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
@@ -155,11 +155,12 @@ impl Ui {
         Ok(profile)
     }
 
+    fn lock_auth(&self) -> Result<MutexGuard<'_, Option<(Profile, Remote)>>> {
+        self.auth.lock().map_err(|error| invalid(error.to_string()))
+    }
+
     fn remote(&self, profile: Option<Profile>) -> Result<Remote> {
-        let mut state = self
-            .auth
-            .lock()
-            .map_err(|error| invalid(error.to_string()))?;
+        let mut state = self.lock_auth()?;
         if state.as_ref().map(|(profile, _)| profile) != profile.as_ref() {
             if let Some((_, previous)) = state.take() {
                 let _ = previous.logout();

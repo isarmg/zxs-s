@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, path::Path};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::domain::{ContainerId, InterruptedCheckout, LocalPath, Result, Track};
+use crate::domain::{ContainerId, InterruptedCheckout, LocalPath, Result, Track, VersionNum};
 
 const SCHEMA: &str = "
 PRAGMA journal_mode=WAL;
@@ -53,6 +53,16 @@ impl Db {
             "SELECT data FROM tracks WHERE json_extract(data, '$.container_id')=?1",
             [id.as_str()],
         )
+    }
+
+    pub fn is_bundle(&self, id: &ContainerId, version: VersionNum, hash: &str) -> Result<bool> {
+        let sql = "SELECT 1 FROM tracks WHERE json_extract(data,'$.container_id')=?1
+                   AND json_extract(data,'$.version')=?2 AND json_extract(data,'$.remote_blake3')=?3
+                   AND json_extract(data,'$.snapshot.kind')='bundle' AND json_extract(data,'$.restored_from') IS NULL";
+        Ok(self
+            .0
+            .prepare_cached(sql)?
+            .exists(params![id.as_str(), version.get(), hash])?)
     }
 
     pub fn bind_container(&self, id: &ContainerId, endpoint: &str) -> Result<()> {

@@ -280,6 +280,28 @@ class WorkspaceBehavior(ServerCase):
 
         self.assertEqual(self.detail(cid)["container"]["latest_version"], 2)
 
+    def test_catalog_marks_only_the_tracked_current_directory_bundle(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        payload = bundle_bytes("", {"note.txt": "bundle member"})
+        bundle = self.create("/disk1", "project.ZIP", payload)["container"]["container_id"]
+        archive = self.create("/disk1", "ordinary.zip", plain_zip("ordinary member"))["container"]["container_id"]
+        self.assertFalse(self.checkout(archive)["bundle"])
+        self.assertTrue(self.checkout(bundle)["bundle"])
+        self.assertEqual(t.cli(t.b, "ls", "/disk1")["bundles"], [bundle])
+        self.assertEqual(t.cli(t.b, "detail", bundle)["bundles"], [bundle])
+
+        self.append(bundle, 1, payload)
+        self.assertEqual(t.cli(t.b, "ls", "/disk1")["bundles"], [])
+        self.assertEqual(self.checkout(bundle, t.b, "--version", 1)["restored_from"], 1)
+        self.assertEqual(t.cli(t.b, "detail", bundle)["bundles"], [])
+        self.assertIsNone(self.checkout(bundle, t.b, "--backup").get("restored_from"))
+        self.assertEqual(t.cli(t.b, "ls", "/disk1")["bundles"], [bundle])
+
+        t.http("DELETE", f"/containers/{bundle}", 200)
+        t.http("DELETE", f"/containers/{archive}", 200)
+        self.assertEqual(t.cli(t.b, "recycle", "ls")["bundles"], [bundle])
+
     def test_recycled_bundle_restored_under_a_bare_name_preserves_local_directory(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::{
     domain::{
         Blake3Hash, Container, ContainerId, ContainerPage, Detail, FileName, Filter, Folder,
-        FolderPath, RecycleFilter, RecyclePage, Result, Snapshot, VersionNum,
+        FolderPath, RecycleFilter, RecyclePage, Result, VersionNum,
     },
     store::{db::Db, layout::Layout},
     transport::Remote,
@@ -102,14 +102,7 @@ impl<'a> Catalog<'a> {
         };
         let mut bundles = Vec::new();
         for (id, name, version, hash) in containers {
-            if zip_stem(name.as_str()).is_some()
-                && index.track_for_container(id)?.is_some_and(|track| {
-                    track.version == version
-                        && track.restored_from.is_none()
-                        && track.baseline_hash() == Some(hash)
-                        && matches!(track.snapshot, Snapshot::Bundle(_))
-                })
-            {
+            if zip_stem(name.as_str()).is_some() && index.is_bundle(id, version, hash.as_str())? {
                 bundles.push(id.clone());
             }
         }

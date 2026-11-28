@@ -131,10 +131,7 @@ pub fn api(state: &Ui, request: &mut Request, observer: Option<TransferObserver>
 }
 
 fn login(state: &Ui, root: &Path, server: &str, password: &str) -> Result<Value> {
-    let mut auth = state
-        .auth
-        .lock()
-        .map_err(|error| invalid(error.to_string()))?;
+    let mut auth = state.lock_auth()?;
     let connected = Profile::login(server, password)?;
     let session = info(state, root, Some(&connected.0));
     if let Some((_, previous)) = auth.replace(connected) {
@@ -144,10 +141,7 @@ fn login(state: &Ui, root: &Path, server: &str, password: &str) -> Result<Value>
 }
 
 fn logout(state: &Ui, root: &Path, profile: Option<&Profile>) -> Result<Value> {
-    let mut auth = state
-        .auth
-        .lock()
-        .map_err(|error| invalid(error.to_string()))?;
+    let mut auth = state.lock_auth()?;
     if let Some(profile) = profile {
         profile.clear()?;
     }
