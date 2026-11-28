@@ -119,8 +119,7 @@ impl Db {
     ) -> Result<Option<LocalPath>> {
         let excluded = except.map_or("", ContainerId::as_str);
         let key = path.key();
-        let mut ancestor = Some(path.clone());
-        while let Some(candidate) = ancestor {
+        for candidate in std::iter::successors(Some(path.clone()), LocalPath::parent) {
             let found = self.one(
                 "SELECT json_quote(json_extract(data,'$.path')) FROM (
                    SELECT data FROM tracks WHERE key=?1
@@ -132,7 +131,6 @@ impl Db {
             if found.is_some() {
                 return Ok(found);
             }
-            ancestor = candidate.parent();
         }
         if path.is_root() {
             return self.one(

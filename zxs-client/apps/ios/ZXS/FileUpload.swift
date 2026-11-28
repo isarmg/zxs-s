@@ -278,7 +278,8 @@ struct UploadSheet: View {
         } catch let error as ZXSFailure where error.passwordRejected {
             throw error
         } catch {
-            let detail = (error as? CocoaError)?.code == .fileReadNoPermission
+            let code = (error as? CocoaError)?.code
+            let detail = code == .fileReadNoPermission || code == .fileReadNoSuchFile
                 ? "无法读取所选文件，请重新选择" : error.localizedDescription
             return UploadOutcome(item: item, status: .failed, detail: detail)
         }
