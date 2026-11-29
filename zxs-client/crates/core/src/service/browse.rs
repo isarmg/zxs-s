@@ -75,10 +75,11 @@ pub(super) struct DirectoryEntry {
     pub(super) kind: EntryKind,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub struct WorkspaceSearch {
     pub(super) entries: Vec<DirectoryEntry>,
     pub(super) truncated: bool,
+    pub(super) name_conflicts: bool,
 }
 
 impl Workspace {
@@ -98,11 +99,12 @@ impl Workspace {
         let root = root.canonicalize()?;
         let query = file_name_key(query.trim());
         let directory = LocalPath::parse(".")?;
-        let mut entries = Vec::new();
-        let truncated =
-            !query.is_empty() && scan::search_files(&root, &directory, &query, &mut entries)?;
-        entries.sort_unstable_by(|left, right| left.path.cmp(&right.path));
-        Ok(WorkspaceSearch { entries, truncated })
+        let mut page = WorkspaceSearch::default();
+        page.truncated =
+            !query.is_empty() && scan::search_files(&root, &directory, &query, &mut page)?;
+        page.entries
+            .sort_unstable_by(|left, right| left.path.cmp(&right.path));
+        Ok(page)
     }
 
     pub(super) fn scan_directory(

@@ -45,7 +45,10 @@ impl Workspace {
         let folder = directory.remote_folder()?;
         remote.check_disk(&folder)?;
         match kind(&self.layout.path(&directory)?)? {
-            None => return Ok(DirectoryCommitReport::default()),
+            None => {
+                self.layout.checkout_path(&directory, true)?;
+                return Ok(DirectoryCommitReport::default());
+            }
             Some(EntryKind::File) => return Err(invalid("请选择目录提交")),
             Some(EntryKind::Directory) => {}
         }

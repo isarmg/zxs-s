@@ -209,6 +209,7 @@ export function renderList(app, page, append) {
   if (view === "workspace") {
     const warning = $("bundle-warning");
     const messages = [];
+    if (localSearch && page.name_conflicts) messages.push("已跳过 Unicode 写法冲突的本地名称。请在文件管理器中改名后重试。");
     if (localSearch && page.truncated) messages.push("仅显示部分匹配结果，请缩小搜索范围。");
     if (layout === "workspace") {
       const paths = new Set([...page.bundle_warnings, ...app.state.bundleWarnings]);

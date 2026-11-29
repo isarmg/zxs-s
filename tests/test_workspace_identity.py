@@ -111,6 +111,13 @@ class WorkspaceIdentity(ServerCase):
                 row, = (row for row in page["entries"] if row["path"] == recorded)
                 self.assertEqual((row.get("spelling_aliases"), row["can_submit"]),
                                  ([actual], False))
+            with self.assertRaisesRegex(AssertionError, "disk1/Docs"):
+                action("commit_directory", directory=parent)
+            batch = action("commit_directory", directory="disk1/Docs/sub")
+            self.assertEqual(batch["committed"], 0)
+            self.assertIn(actual, batch["issues"][0]["reason"])
+            self.assertEqual((t.b / actual).read_bytes(), b"draft")
+            self.assertEqual(self.detail(cid)["container"]["latest_version"], 1)
             (t.b / actual).unlink()
             page = action("browse_workspace", directory=parent)
             row, = (row for row in page["entries"] if row["path"] == recorded)

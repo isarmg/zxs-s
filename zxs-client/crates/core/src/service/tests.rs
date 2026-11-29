@@ -102,6 +102,36 @@ fn workspace_listing_keeps_missing_tracked_paths_reachable() -> Result<()> {
 }
 
 #[test]
+fn workspace_search_does_not_redirect_canonically_equivalent_entries() -> Result<()> {
+    let temporary = TempDir::create(&std::env::temp_dir())?;
+    let root = temporary.child("workspace");
+    fs::create_dir(&root)?;
+    let duplicate = root.join("Cafe\u{301}.txt");
+    fs::write(&duplicate, b"separate local file")?;
+    let canonical = root.join("Café.txt");
+    if canonical.exists() {
+        return Ok(()); // This filesystem cannot keep the two spellings as distinct names.
+    }
+    fs::write(&canonical, b"canonical file")?;
+    fs::create_dir(root.join("Café"))?;
+    fs::create_dir(root.join("Cafe\u{301}"))?;
+    fs::write(
+        root.join("Cafe\u{301}/Café-only-here.txt"),
+        b"hidden by the alias",
+    )?;
+
+    let page = Workspace::search_files(&root, "café")?;
+    let paths: Vec<_> = page
+        .entries
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .collect();
+    assert_eq!(paths, ["Café.txt"]);
+    assert!(page.name_conflicts);
+    Ok(())
+}
+
+#[test]
 fn workspace_search_finds_regular_files_by_normalized_basename() -> Result<()> {
     let temporary = TempDir::create(&std::env::temp_dir())?;
     let root = temporary.child("workspace");

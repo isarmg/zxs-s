@@ -2170,6 +2170,27 @@ test("workspace filename search finds clean and new local files across directori
   assert.equal(requests("list").length, remoteLists);
 });
 
+test("workspace search warns about distinct Unicode spellings instead of opening the wrong file", { timeout: 30_000 }, async t => {
+  const { browser, entrance, mirror } = await startFixture(t);
+  const name = "Café.txt";
+  const alternate = "Cafe\u0301.txt";
+  await writeFile(join(mirror, alternate), "separate local file");
+  if (await stat(join(mirror, name)).then(() => true, error => {
+    if (error.code !== "ENOENT") throw error;
+    return false;
+  })) return t.skip("filesystem coalesces canonically equivalent names");
+  await writeFile(join(mirror, name), "canonical file");
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await page.getByRole("searchbox", { name: "搜索文件名" }).fill("café");
+  await page.getByText(/已跳过 Unicode 写法冲突/).waitFor();
+  assert.equal(await page.locator("#rows").getByRole("button", { name, exact: true }).count(), 1);
+  assert.equal(await readFile(join(mirror, alternate), "utf8"), "separate local file");
+});
+
 test("workspace filename search can open a local file while another is uploading", { timeout: 30_000 }, async t => {
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();

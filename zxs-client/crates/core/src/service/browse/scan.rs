@@ -3,11 +3,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use unicode_normalization::is_nfc;
+use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use super::{
     DirectoryEntry, EntryKind, FileState, IGNORE_FILE, LocalPath, MAX_UNTRACKED, Result,
-    ScanPurpose, Status, has_manifest, local_entry, read_directory, untracked,
+    ScanPurpose, Status, WorkspaceSearch, has_manifest, local_entry, read_directory, untracked,
 };
 use crate::{domain::file_name_key, store::layout::Layout};
 
@@ -15,28 +15,57 @@ pub(super) fn search_files(
     physical: &Path,
     directory: &LocalPath,
     query: &str,
-    entries: &mut Vec<DirectoryEntry>,
+    page: &mut WorkspaceSearch,
 ) -> Result<bool> {
+    let mut duplicate_names = None;
     for child in read_directory(physical)?.into_iter().flatten() {
         let child = child?;
         let name = child.file_name();
         let Some(entry) = local_entry(directory, &name, child.file_type()?) else {
             continue;
         };
-        if entry.kind == EntryKind::Directory {
-            if search_files(&child.path(), &entry.path, query, entries)? {
-                return Ok(true);
-            }
-        } else if !name.eq_ignore_ascii_case(IGNORE_FILE)
-            && file_name_key(entry.path.name()).contains(query)
+        if entry.kind == EntryKind::File
+            && (name.eq_ignore_ascii_case(IGNORE_FILE)
+                || !file_name_key(entry.path.name()).contains(query))
         {
-            if entries.len() == MAX_UNTRACKED {
+            continue;
+        }
+        if name.to_str().is_some_and(|name| !is_nfc(name)) {
+            let duplicates = match &duplicate_names {
+                Some(names) => names,
+                None => duplicate_names.insert(duplicate_spellings(physical)?),
+            };
+            if duplicates.contains(entry.path.name()) {
+                page.name_conflicts = true;
+                continue;
+            }
+        }
+        if entry.kind == EntryKind::Directory {
+            if search_files(&child.path(), &entry.path, query, page)? {
                 return Ok(true);
             }
-            entries.push(entry);
+        } else {
+            if page.entries.len() == MAX_UNTRACKED {
+                return Ok(true);
+            }
+            page.entries.push(entry);
         }
     }
     Ok(false)
+}
+
+fn duplicate_spellings(physical: &Path) -> Result<HashSet<String>> {
+    let mut names = HashSet::new();
+    let mut duplicates = HashSet::new();
+    for child in read_directory(physical)?.into_iter().flatten() {
+        if let Ok(name) = child?.file_name().into_string() {
+            let normalized: String = name.nfc().collect();
+            if !names.insert(normalized.clone()) {
+                duplicates.insert(normalized);
+            }
+        }
+    }
+    Ok(duplicates)
 }
 
 pub(super) struct Scan<'a> {
