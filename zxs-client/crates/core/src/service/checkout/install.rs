@@ -235,7 +235,13 @@ impl Workspace {
             )));
         }
         let bundle = (entry == EntryKind::Directory)
-            .then(|| zip_bundle::plan_retirement(source, previous.map(|track| &track.hashes)))
+            .then(|| {
+                zip_bundle::plan_retirement(
+                    source,
+                    previous.map(|track| &track.hashes),
+                    install.choice == Checkout::Backup,
+                )
+            })
             .transpose()?;
         Ok(Some(Retirement {
             source: source.into(),

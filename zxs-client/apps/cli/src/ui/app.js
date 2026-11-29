@@ -71,15 +71,16 @@ function select(view, folder, version, { preserveSearch = false } = {}) {
   return load(false, version);
 }
 
-async function load(append = false, version = getDialogVersion()) {
+async function load(append = false, version = getDialogVersion(), { background = false } = {}) {
   const cursor = append ? state.cursor : null;
-  if (append && !cursor) return;
-  if (!append) {
+  if ((append && !cursor) || (background && $("table").hasAttribute("aria-busy"))) return;
+  if (!append && !background) {
     clearTimeout(filterTimer);
     resetPagination();
   }
   const id = ++state.listRequest;
   const detailRequest = state.detailRequest;
+  const current = () => id === state.listRequest && (!background || detailRequest === state.detailRequest);
   if (state.view !== "workspace" && !state.server) {
     $("table").removeAttribute("aria-busy");
     return empty("连接 zxs-s 服务器后即可查看文件。", "connect");
@@ -89,7 +90,7 @@ async function load(append = false, version = getDialogVersion()) {
   $("table").setAttribute("aria-busy", "true");
   try {
     const page = await loadView(state.view, state.folder, cursor, q, tag);
-    if (id !== state.listRequest) return;
+    if (!current()) return;
     state.search = Boolean(q || tag);
     state.workspaceBundle = state.view === "workspace" && page.mode === "bundle" ? page : null;
     if (state.view === "workspace" && page.mode === "changes") updateBundleWarnings(page.bundle_warnings);
@@ -104,7 +105,7 @@ async function load(append = false, version = getDialogVersion()) {
     } else renderSelection(selected);
     return true;
   } catch (error) {
-    if (id !== state.listRequest || error.status === 401) {
+    if (!current() || error.status === 401) {
       return;
     }
     if (version !== null) report(error.message, version);
@@ -217,7 +218,7 @@ function loadView(view, folder, cursor, q, tag) {
   } });
 }
 
-async function detail(id, focus = false, fromList = false, version = getDialogVersion()) {
+async function detail(id, focus = false, fromList = false, version = getDialogVersion(), { background = false } = {}) {
   if (fromList || (state.selectedFile && state.selectedFile.container_id !== id)) closeDetail();
   const request = ++state.detailRequest;
   const currentRow = () => request === state.detailRequest && state.view === "files" ? fileRow(id) : undefined;
@@ -228,7 +229,7 @@ async function detail(id, focus = false, fromList = false, version = getDialogVe
   if (!title) return;
   if (!data || (state.search ? title : `${state.folder}/${title}`) !== `${data.container.folder}/${data.container.name}`) {
     closeDetail();
-    return fromList ? undefined : load(false, version);
+    return fromList ? undefined : load(false, version, { background });
   }
   renderDetail(app, data);
   renderSelection(data.container);

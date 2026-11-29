@@ -1326,6 +1326,103 @@ test("a successful tag edit cannot report a failed follow-up listing in another 
   }
 });
 
+test("a pending refresh keeps the tag draft while the selected file is renamed", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, source } = fixture;
+  const [original] = fixture.list("/" + folder);
+  const name = "另一端重命名.txt";
+  const draft = "尚未保存标签";
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = label => page.getByRole("button", { name: label, exact: true });
+  const dialog = page.getByRole("dialog");
+  const tags = dialog.getByRole("textbox", { name: "标签，用逗号分隔", exact: true });
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await button(original.name).click();
+  await fileDetails(page, original.name).waitFor();
+  const { response, release } = await holdApiResponse(page, request => request.action === "session");
+  try {
+    await button("刷新").click();
+    assert.equal(await response, 200);
+    await button("添加标签").click();
+    await tags.fill(draft);
+    fixture.cli(source, "patch", original.container_id, "--name", name);
+    release();
+    await page.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
+    assert.equal(await tags.inputValue(), draft);
+    assert.equal(await page.locator("#details").getAttribute("aria-label"), name);
+    assert.ok(await dialog.getByRole("alert").isHidden());
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    const [saved] = fixture.list("/" + folder);
+    assert.deepEqual([saved.container_id, saved.name, saved.tags], [original.container_id, name, [draft]]);
+    assert.deepEqual(requests("patch"), [{ action: "patch", id: original.container_id, patch: { tags: [draft] } }]);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
+test("a tag save on the renamed file cannot report a failed retry in its newer tag editor", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, source } = fixture;
+  const [original] = fixture.list("/" + folder);
+  const name = "另一端重命名.txt";
+  const saved = "已保存标签";
+  const draft = "后来输入的标签草稿";
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = label => page.getByRole("button", { name: label, exact: true });
+  const dialog = page.getByRole("dialog");
+  const tags = dialog.getByRole("textbox", { name: "标签，用逗号分隔", exact: true });
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await button(original.name).click();
+  await fileDetails(page, original.name).waitFor();
+  await button("添加标签").click();
+  await tags.fill(saved);
+  fixture.cli(source, "patch", original.container_id, "--name", name);
+  const finish = await watchDialogSubmit(page);
+  const { response, release } = await holdApiResponse(page, request => request.action === "patch",
+    async reply => ({ status: reply.status(), body: await reply.json() }));
+  let failures = 0;
+  try {
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    const { status, body } = await response;
+    assert.deepEqual([status, body.container.container_id, body.container.name, body.container.tags],
+      [200, original.container_id, name, [saved]]);
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await button("添加标签").click();
+    await tags.fill(draft);
+    await page.route("**/api", route => {
+      if (route.request().postDataJSON().action !== "list") return route.fallback();
+      ++failures;
+      return route.fulfill({ status: 502, json: { message: "fixture follow-up listing unavailable" } });
+    });
+    release();
+    await finish();
+    assert.equal(failures, 2);
+    assert.equal(requests("patch").length, 1);
+    const [published] = fixture.list("/" + folder);
+    assert.deepEqual([published.container_id, published.name, published.tags], [original.container_id, name, [saved]]);
+    assert.equal(await tags.inputValue(), draft);
+    assert.ok(await dialog.getByRole("alert").isHidden());
+    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  await button("刷新").click();
+  await button(name).waitFor();
+  await page.locator("#rows").getByText(saved, { exact: true }).waitFor();
+});
+
 test("a saved tag edit completes when the follow-up history read fails", { timeout: 30_000 }, async t => {
   let rejectDetail;
   const fixture = await startFixture(t, { observeServer(request, response) {
@@ -4197,6 +4294,114 @@ test("an acknowledged history checkout refreshes the old listing after a remote 
     assert.ok(await receipt.isVisible());
   } finally {
     release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
+async function openMovedHistoryForPagination(t) {
+  let folderFilter;
+  const fixture = await startFixture(t, { secondDisk: true, observeServer(request) {
+    const url = new URL(request.url, "http://localhost");
+    if (request.method === "GET" && url.pathname === "/containers" && url.searchParams.get("folder") === folderFilter) {
+      url.searchParams.set("limit", "1");
+      request.url = url.pathname + url.search;
+    }
+  } });
+  const { browser, entrance, folder, mirror, source } = fixture;
+  folderFilter = "/" + folder;
+  await rm(join(mirror, folder, ".zxsignore"));
+  const original = `${folder}/原件.txt`;
+  await writeFile(join(source, original), "published second version");
+  const { data: { container: file } } = await fixture.cliAsync(source, "commit", original);
+  const [first, earlier, selected, later] = ["a.txt", "b.txt", "c.txt", "d.txt"];
+  await fixture.cliAsync(source, "patch", file.container_id, "--name", first);
+  for (const name of [earlier, selected, later]) {
+    await writeFile(join(source, folder, name), name);
+    await fixture.cliAsync(source, "commit", `${folder}/${name}`);
+  }
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const more = button("加载下一页");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").click();
+  await row("资料").click();
+  await more.click();
+  await row(earlier).waitFor();
+  await more.click();
+  await row(selected).waitFor();
+  await row(first).click();
+  const history = fileDetails(page, first);
+  const restore = history.locator(".version")
+    .filter({ has: page.getByText("v1", { exact: true }) }).getByRole("button", { name: "恢复到工作区", exact: true });
+  await restore.waitFor();
+
+  const moved = "disk1/新位置";
+  await fixture.cliAsync(source, "patch", file.container_id, "--folder", "/" + moved);
+  const receipt = page.locator("#notice").getByText(`已恢复 v1 到工作区 · ${moved}/${first}，待提交`, { exact: true });
+  return { page, row, button, more, restore, receipt, history, mirror, moved, first, earlier, selected, later, folderFilter };
+}
+
+test("a history checkout's fallback refresh keeps a newer later-page selection", { timeout: 30_000 }, async t => {
+  const { page, row, button, more, restore, receipt, mirror, moved, first, earlier, selected, later, folderFilter } =
+    await openMovedHistoryForPagination(t);
+  const { response, release } = await holdApiResponse(page,
+    ({ action, filter }) => action === "list" && filter.folder === folderFilter && filter.cursor === null,
+    reply => reply.json());
+  try {
+    await restore.click();
+    assert.deepEqual((await response).containers.map(container => container.name), [earlier]);
+    await receipt.waitFor();
+    await row(selected).click();
+    const history = fileDetails(page, selected);
+    await history.getByText("v1", { exact: true }).waitFor();
+    await button("添加标签").click();
+    const dialog = page.getByRole("dialog");
+    const tags = dialog.getByRole("textbox", { name: "标签，用逗号分隔", exact: true });
+    await tags.fill("我的新标签");
+    release();
+    await page.waitForFunction(() => !document.getElementById("table").hasAttribute("aria-busy"));
+    assert.equal(await tags.inputValue(), "我的新标签");
+    assert.ok(await history.isVisible());
+    assert.ok(await receipt.isVisible());
+    assert.equal(await readFile(join(mirror, moved, first), "utf8"), "published content");
+
+    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    await more.click();
+    await row(later).waitFor();
+    assert.equal(await row(selected).getAttribute("aria-current"), "true");
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
+test("a history checkout's fallback refresh does not replace a pending next page", { timeout: 30_000 }, async t => {
+  const { page, row, more, restore, receipt, history, moved, later, folderFilter } = await openMovedHistoryForPagination(t);
+  const requests = observeApi(page);
+  const detail = await holdApiResponse(page, request => request.action === "detail", reply => reply.json());
+  let nextPage;
+  try {
+    await restore.click();
+    assert.equal((await detail.response).container.folder, "/" + moved);
+    await receipt.waitFor();
+    nextPage = await holdApiResponse(page,
+      ({ action, filter }) => action === "list" && filter.folder === folderFilter && filter.cursor !== null,
+      reply => reply.json());
+    await more.click();
+    assert.deepEqual((await nextPage.response).containers.map(container => container.name), [later]);
+    detail.release();
+    await history.waitFor({ state: "hidden" });
+    nextPage.release();
+    await page.waitForFunction(() => !document.getElementById("table").hasAttribute("aria-busy"));
+    assert.equal(requests("list").length, 1);
+    await row(later).waitFor();
+    assert.ok(await receipt.isVisible());
+  } finally {
+    detail.release();
+    nextPage?.release();
     await page.unrouteAll({ behavior: "wait" });
   }
 });

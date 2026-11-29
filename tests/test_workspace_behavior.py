@@ -1963,6 +1963,48 @@ class WorkspaceBehavior(ServerCase):
                 else:
                     self.assertEqual(destination.read_bytes(), ordinary)
 
+    def test_explicit_bundle_to_plain_zip_backup_keeps_empty_directories(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        rule = b"*.local\n"
+        original = bundle_bytes(rule, {"report.txt": "archived", "archived/empty/": b""})
+        ordinary = plain_zip(b"ordinary ZIP")
+        cid = self.create("/disk1", "history.zip", original)["container"]["container_id"]
+        target = t.b / self.checkout(cid)["local"]
+        (target / "report.txt").write_bytes(b"local draft")
+        new_empty = target / "drafts/notes/ideas"
+        new_empty.mkdir(parents=True)
+        private = target / "private.local"
+        private.write_bytes(b"local-only data")
+        self.append(cid, 1, ordinary)
+
+        t.cli(t.b, "checkout", cid, expected=3)
+        error = self.failure(t.b, "checkout", cid, "--backup")
+        self.assertIn("本地存在未纳入目录包的内容", error)
+        self.assertTrue(new_empty.is_dir())
+        self.assertEqual(private.read_bytes(), b"local-only data")
+        saved_private = private.rename(t.root / "saved-private.local")
+
+        replaced = self.checkout(cid, t.b, "--backup")
+        self.assertEqual((replaced["version"], replaced["bundle"]), (2, False))
+        backup = Path(replaced["backup"])
+        self.assertEqual(target.read_bytes(), ordinary)
+        self.assertEqual((backup / "report.txt").read_bytes(), b"local draft")
+        self.assertEqual((backup / ".zxsignore").read_bytes(), rule)
+        self.assertTrue((backup / new_empty.relative_to(target)).is_dir())
+        self.assertTrue((backup / "archived/empty").is_dir())
+        self.assertFalse((backup / "private.local").exists())
+        self.assertEqual(saved_private.read_bytes(), b"local-only data")
+
+        history = self.checkout(cid, t.b, "--version", 1, "--backup")
+        self.assertEqual((history["restored_from"], history["bundle"]), (1, True))
+        self.assertNotEqual(Path(history["backup"]), backup)
+        self.assertEqual(Path(history["backup"]).read_bytes(), ordinary)
+        self.assertEqual((target / "report.txt").read_bytes(), b"archived")
+        self.assertTrue((target / "archived/empty").is_dir())
+        self.assertFalse(new_empty.exists())
+        self.assertTrue((backup / new_empty.relative_to(target)).is_dir())
+
     def test_checkout_and_sync_delete_protect_a_local_case_variant(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

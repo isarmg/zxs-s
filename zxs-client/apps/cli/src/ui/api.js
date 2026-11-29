@@ -87,7 +87,7 @@ export async function checkout(app, id, { version = null, to = null, choice = "i
     if (target === origin.target) {
       show(message + (result.restored_from ? "，待提交" : "") + (result.backup ? "，备份位于 " + result.backup : ""));
       if (state.view === "files" && state.detailRequest === origin.detailRequest && state.selectedFile?.container_id === id) {
-        void app.detail(id, false, false, null).catch(() => {});
+        void app.detail(id, false, false, null, { background: true }).catch(() => {});
       }
     }
   } catch (error) {
@@ -241,7 +241,7 @@ async function updateContainer(app, id, patch) {
   const origin = target;
   const result = await update(app, "patch", { id, patch });
   const { selectedFile } = app.state;
-  if (result && selectedFile?.container_id === id) await app.detail(id).catch(() => {
+  if (result && selectedFile?.container_id === id) await app.detail(id, false, false, null).catch(() => {
     if (app.state.selectedFile === selectedFile) app.closeDetail();
   });
   return origin === target ? result : undefined;

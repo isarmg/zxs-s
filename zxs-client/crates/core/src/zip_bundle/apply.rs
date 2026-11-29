@@ -26,7 +26,11 @@ pub enum Checkout {
     Sync,
 }
 
-pub fn plan_retirement(root: &Path, verified: Option<&ContentHashes>) -> Result<BundlePlan> {
+pub fn plan_retirement(
+    root: &Path,
+    verified: Option<&ContentHashes>,
+    backup_directories: bool,
+) -> Result<BundlePlan> {
     let members = super::rules::inventory(root, &Rules::from_file(root)?)?;
     let expected = members.len();
     let mut files = BTreeMap::new();
@@ -53,7 +57,7 @@ pub fn plan_retirement(root: &Path, verified: Option<&ContentHashes>) -> Result<
         files,
         members: BTreeMap::new(),
         remove_directories: directories,
-        backup_directories: false,
+        backup_directories,
     })
 }
 
