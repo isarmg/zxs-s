@@ -4514,13 +4514,9 @@ test("desktop workspace in Chromium", { timeout: 100_000 }, async t => {
     await button("工作区").click();
     await row("disk0").click();
     const createMarker = button("创建 .zxsignore");
-    await createMarker.click();
-    await dialog.getByRole("alert").getByText(/目录包须在已登记的数据盘内创建/).waitFor();
-    assert.equal(await dialog.getByRole("textbox").count(), 0);
-    assert.deepEqual(requests("init_bundle").at(-1), { action: "init_bundle", path: "disk0" });
+    await row("目录包").waitFor();
+    assert.ok(await page.locator("#init-bundle").isHidden());
     await assert.rejects(stat(join(mirror, "disk0/.zxsignore")), { code: "ENOENT" });
-    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
-    await dialog.waitFor({ state: "hidden" });
 
     await row("目录包").click();
     await createMarker.click();
@@ -4623,7 +4619,7 @@ test("desktop workspace in Chromium", { timeout: 100_000 }, async t => {
     await fixture.restart();
     await button("文件").click();
     await row("disk0").click();
-    await row("目录包.zip").waitFor();
+    await row(folder.split("/").at(-1)).waitFor();
     assert.ok(await dialog.isHidden());
     assert.deepEqual(errors, []);
   });
