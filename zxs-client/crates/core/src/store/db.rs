@@ -304,7 +304,8 @@ mod tests {
         let index = directory.join("workspace.sqlite");
         assert!(index.to_string_lossy().len() > 1040);
         let writer = Db::open(&index)?;
-        let reader = Db::read_only(&index)?.expect("workspace index exists");
+        let reader =
+            Db::read_only(&index)?.ok_or_else(|| super::invalid("workspace index is missing"))?;
         let transaction = reader.begin_read()?;
         assert!(writer.all_checkouts()?.is_empty());
         transaction.rollback()?;
