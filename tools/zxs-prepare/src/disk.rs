@@ -105,14 +105,17 @@ fn browse(root: &Path, within: &str) -> Result<(Status, Vec<Listed>)> {
         Status::Data
     };
     let entries = entries
-        .into_iter()
-        .map(|entry| Listed {
-            path: paths::child(within, &entry.name),
-            name: entry.name,
-            kind: entry.kind,
-            bytes: entry.bytes,
+        .iter()
+        .map(|entry| {
+            let name = entry.utf8_name()?;
+            Ok(Listed {
+                path: paths::child(within, name),
+                name: name.to_owned(),
+                kind: entry.kind,
+                bytes: entry.bytes,
+            })
         })
-        .collect();
+        .collect::<Result<_>>()?;
     Ok((status, entries))
 }
 

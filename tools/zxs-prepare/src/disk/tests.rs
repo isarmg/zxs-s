@@ -151,6 +151,51 @@ fn mixed_input_creates_v1_containers_and_client_readable_bundles() -> Result<()>
 
 #[cfg(target_os = "linux")]
 #[test]
+fn bundle_skips_only_explicitly_ignored_non_utf8_names() -> Result<()> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let disk = Fixture::new()?;
+    let root = &disk.0;
+    let photos = root.join("Photos");
+    let cache = photos.join("cache");
+    fs::create_dir_all(&cache)?;
+    let raw = OsStr::from_bytes(b"\xc4\xd0.tmp");
+    let temporary = cache.join(raw);
+    fs::write(&temporary, b"local only")?;
+    fs::write(photos.join("cover.jpg"), b"photo")?;
+    let selected = ["Photos".into()];
+
+    let rejects = |bundles: &[String]| -> Result<()> {
+        let error = prepare(root, None, bundles)
+            .err()
+            .ok_or_else(|| invalid("预期拒绝非 UTF-8 名称"))?;
+        assert!(error.to_string().contains("非 UTF-8"));
+        assert_eq!(fs::read(&temporary)?, b"local only");
+        assert!(!root.join(".zxs/disk.toml").exists());
+        assert!(!root.join(".zxs/prepare/tree").exists());
+        Ok(())
+    };
+    rejects(&selected)?;
+    fs::write(photos.join(".zxsignore"), b"cache/*.tmp\n")?;
+    rejects(&[])?;
+
+    assert_eq!(prepare(root, None, &selected)?.containers, 1);
+    let mut archive = ZipArchive::new(File::open(root.join("Photos.zip/v000001/Photos.zip"))?)?;
+    assert_eq!(archive.len(), 3);
+    assert_eq!(archive.by_index(0)?.name(), ".zxsignore");
+    assert!(archive.by_name("cache/")?.is_dir());
+    let mut photo = Vec::new();
+    archive.by_name("cover.jpg")?.read_to_end(&mut photo)?;
+    assert_eq!(photo, b"photo");
+    assert_eq!(
+        fs::read(root.join(".zxs/originals/Photos/cache").join(raw))?,
+        b"local only"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn bundle_selection_distinguishes_original_paths_with_equivalent_unicode() -> Result<()> {
     let disk = Fixture::new()?;
     let root = &disk.0;

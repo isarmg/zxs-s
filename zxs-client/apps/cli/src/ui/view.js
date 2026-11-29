@@ -155,7 +155,8 @@ function workspaceRows(app, items) {
     const file = { key: entry.path, name, kind, busyKey, subtitle: aliases,
       tooltip: aliases ? `${name} · 本地实际路径：${aliases}` : undefined };
     const open = aliases ? () => show(`请将「${aliases}」改回「${entry.path}」后再提交。`)
-      : entry.remote_missing && !entry.local_kind ? () => untrack(app, entry)
+      : entry.remote_missing && !entry.local_kind
+        ? (entry.state === "interrupted" ? () => show("远端当前不可用。") : () => untrack(app, entry))
       : directory ? () => app.select("workspace", entry.path)
       : missing ? (app.state.server ? job : () => show("请先连接服务器再检出。"))
       : () => api("open", { path: entry.path });
@@ -179,6 +180,7 @@ function localRows(app, entries, search) {
 function workspaceActions(app, entry, job, missing, group) {
   if (!app.state.server && !entry.remote_missing) return "";
   if (entry.state === "interrupted") {
+    if (entry.remote_missing) return "";
     return action("重新检出", () => checkout(app, entry.container_id, { to: entry.path, version: entry.version }),
       { busyKey: operationKey("checkout", entry.container_id, entry.version) });
   }

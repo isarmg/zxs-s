@@ -227,6 +227,13 @@ impl Db {
         self.all("SELECT data FROM interrupted_checkout ORDER BY key", [])
     }
 
+    pub fn remote_missing_checkouts(&self) -> Result<BTreeSet<ContainerId>> {
+        let sql = "SELECT json_quote(c.id) FROM interrupted_checkout c
+                   WHERE EXISTS (SELECT 1 FROM tracks WHERE json_extract(data,'$.container_id')=c.id
+                                 AND json_extract(data,'$.remote_missing'))";
+        Ok(self.all(sql, [])?.into_iter().collect())
+    }
+
     pub fn start_checkout(&self, checkout: &InterruptedCheckout) -> Result<()> {
         self.0.execute(
             "INSERT INTO interrupted_checkout VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET key=excluded.key,data=excluded.data",

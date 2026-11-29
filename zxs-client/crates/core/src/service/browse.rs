@@ -123,8 +123,13 @@ impl Workspace {
             .into_iter()
             .filter(|path| contains(directory, path))
             .collect();
-        let (mut entries, mut links) =
-            inspect::status(&self.layout, &tracks, checkouts, (directory, committing))?;
+        let (mut entries, mut links) = inspect::status(
+            &self.layout,
+            &tracks,
+            checkouts,
+            &self.db.remote_missing_checkouts()?,
+            (directory, committing),
+        )?;
         let (parents, tracked) = tracked_paths(entries.iter().map(|entry| &entry.path));
         let mut scanner = Scan::new(
             &self.layout,
@@ -222,8 +227,13 @@ impl Workspace {
             .into_iter()
             .filter(|path| contains(directory, path))
             .collect();
-        let (mut tracked_status, mut links) =
-            inspect::status(&self.layout, &tracks, checkouts, (directory, false))?;
+        let (mut tracked_status, mut links) = inspect::status(
+            &self.layout,
+            &tracks,
+            checkouts,
+            &self.db.remote_missing_checkouts()?,
+            (directory, false),
+        )?;
         let mut scan = Scan::new(
             &self.layout,
             (&parents, &tracked),

@@ -9,6 +9,7 @@ from zipfile import ZipFile
 
 from behavior_support import ServerCase
 from smoke import proxy_requests
+from workspace_selection import ui
 
 
 def bundle(a, b):
@@ -124,6 +125,63 @@ class ScopedSync(ServerCase):
         t.cli(t.b, "mv-folder", clean, "/disk2/clean")
         self.assertFalse((t.b / clean[1:]).exists())
         self.assertTrue((t.b / "disk1").is_dir())
+
+    def test_recycled_interrupted_checkout_shows_unavailable_until_restored(self):
+        t = self.zxs
+        old_folder, new_folder = "/disk1/docs", "/disk2/restore"
+        name = "report.txt"
+        cid = self.create(old_folder, name, b"historical")["container"]["container_id"]
+        self.append(cid, 1, b"current")
+        original = t.b / old_folder[1:] / name
+        destination = t.b / new_folder[1:] / name
+        interrupted_once = False
+
+        def interrupt(request, _response, _data):
+            nonlocal interrupted_once
+            if request.path == f"/containers/{cid}/versions/1/payload" and not interrupted_once:
+                destination.parent.rmdir()
+                destination.parent.write_bytes(b"local directory temporarily replaced")
+                interrupted_once = True
+            return True
+
+        with proxy_requests(t.port, interrupt) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            t.cli(t.b, "checkout", cid)
+            self.assertEqual(original.read_bytes(), b"current")
+            t.http("PATCH", f"/containers/{cid}", 200, {"folder": new_folder})
+            destination.parent.mkdir(parents=True)
+            t.cli(t.b, "checkout", cid, "--version", 1, expected=1)
+            self.assertTrue(interrupted_once)
+            destination.parent.unlink()
+            destination.parent.mkdir()
+
+            def status(rows):
+                row, = (row for row in rows if row.get("container_id") == cid)
+                return row
+
+            row = status(t.cli(t.b, "status")["entries"])
+            backup = Path(row["backup"])
+            self.assertEqual((row["state"], row["remote_missing"], backup.read_bytes()),
+                             ("interrupted", False, b"current"))
+            recycled, _ = t.http("DELETE", f"/containers/{cid}", 200)
+            self.assertEqual(t.cli(t.b, "sync")["remote_missing"], [f"{old_folder[1:]}/{name}"])
+            row = status(t.cli(t.b, "status")["entries"])
+            self.assertEqual((row["state"], row["remote_missing"], Path(row["backup"])),
+                             ("interrupted", True, backup))
+            with ui(t.b, t.config) as action:
+                row = status(action("browse_workspace", directory=new_folder[1:])["entries"])
+                self.assertEqual((row["state"], row["remote_missing"], row["can_submit"]),
+                                 ("interrupted", True, False))
+
+                rid = recycled["recycle"]["recycle_id"]
+                t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": new_folder})
+                self.assertEqual(t.cli(t.b, "sync", expected=1)["remote_missing"], [])
+                row = status(action("browse_workspace", directory=new_folder[1:])["entries"])
+                self.assertEqual((row["state"], row["remote_missing"]), ("interrupted", False))
+
+            recovered = t.cli(t.b, "checkout", cid, "--version", 1, "--backup")
+            self.assertEqual(Path(recovered["backup"]), backup)
+            self.assertEqual((destination.read_bytes(), backup.read_bytes()), (b"historical", b"current"))
 
     def test_bundle_retry_keeps_one_backup_across_partial_retirement(self):
         t = self.zxs

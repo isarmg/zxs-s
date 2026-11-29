@@ -2,6 +2,7 @@
 use std::io::BufReader;
 use std::{
     borrow::Cow,
+    ffi::OsString,
     fs::{self, File, Metadata},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -25,11 +26,18 @@ pub enum EntryKind {
 }
 
 pub struct Entry {
-    pub name: String,
-    #[cfg(any(feature = "full", windows))]
+    pub name: OsString,
     pub path: PathBuf,
     pub kind: EntryKind,
     pub bytes: u64,
+}
+
+impl Entry {
+    pub fn utf8_name(&self) -> Result<&str> {
+        self.name
+            .to_str()
+            .ok_or_else(|| invalid(format!("目录含非 UTF-8 名称 {}", self.path.display())))
+    }
 }
 
 pub fn root(path: &Path) -> Result<PathBuf> {
@@ -45,10 +53,7 @@ pub fn entries(directory: &Path, skip_system: bool) -> Result<Vec<Entry>> {
     let read_error = |error| path_error(directory, &error);
     for entry in fs::read_dir(directory).map_err(read_error)? {
         let entry = entry.map_err(read_error)?;
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| invalid(format!("目录含非 UTF-8 名称 {}", directory.display())))?;
+        let name = entry.file_name();
         if skip_system && name == SYSTEM {
             continue;
         }
@@ -56,7 +61,6 @@ pub fn entries(directory: &Path, skip_system: bool) -> Result<Vec<Entry>> {
         let metadata = fs::symlink_metadata(&path).map_err(|error| path_error(&path, &error))?;
         entries.push(Entry {
             name,
-            #[cfg(any(feature = "full", windows))]
             path,
             kind: kind(&metadata),
             bytes: metadata.len(),

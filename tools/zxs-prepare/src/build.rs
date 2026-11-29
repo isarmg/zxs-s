@@ -46,7 +46,10 @@ pub fn stage(root: &Path, output: &Path, mount: &str, selected: &[String]) -> Re
         return Err(invalid(format!("找不到所选项目 {missing}")));
     }
     Ok(Tree {
-        originals: entries.into_iter().map(|entry| entry.name).collect(),
+        originals: entries
+            .iter()
+            .map(|entry| entry.utf8_name().map(str::to_owned))
+            .collect::<Result<_>>()?,
         published,
         containers: builder.containers,
     })
@@ -107,8 +110,9 @@ impl Builder {
         let mut names = BTreeSet::new();
         let mut checked = Vec::with_capacity(entries.len());
         for entry in entries {
-            let name = paths::name(&entry.name)?;
-            let relative = paths::child(source_parent, &entry.name);
+            let original = entry.utf8_name()?;
+            let name = paths::name(original)?;
+            let relative = paths::child(source_parent, original);
             let packed = self.remaining.remove(&relative);
             let filename = if packed {
                 packed_name(entry.kind, name)?

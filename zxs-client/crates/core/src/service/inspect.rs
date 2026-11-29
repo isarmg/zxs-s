@@ -4,8 +4,8 @@ use rayon::prelude::*;
 
 use crate::{
     domain::{
-        Blake3Hash, ContentHashes, EntryKind, Error, FileState, InterruptedCheckout, LocalPath,
-        MemberHashes, Result, Snapshot, Stamp, Status, Track,
+        Blake3Hash, ContainerId, ContentHashes, EntryKind, Error, FileState, InterruptedCheckout,
+        LocalPath, MemberHashes, Result, Snapshot, Stamp, Status, Track,
     },
     store::{
         digest,
@@ -18,6 +18,7 @@ pub(super) fn status(
     layout: &Layout,
     tracks: &[Track],
     checkouts: Vec<InterruptedCheckout>,
+    unavailable: &BTreeSet<ContainerId>,
     (directory, verify_contents): (&LocalPath, bool),
 ) -> Result<(Vec<Status>, Vec<PathBuf>)> {
     let interrupted: BTreeSet<_> = checkouts.iter().map(|entry| &entry.container_id).collect();
@@ -53,6 +54,7 @@ pub(super) fn status(
         .into_iter()
         .filter(|entry| super::browse::contains(directory, &entry.path))
     {
+        let remote_missing = unavailable.contains(&checkout.container_id);
         statuses.push(Status {
             path: checkout.path,
             container_id: Some(checkout.container_id),
@@ -60,7 +62,7 @@ pub(super) fn status(
             bundle: checkout.kind == EntryKind::Directory,
             state: FileState::Interrupted,
             file_digest: None,
-            remote_missing: false,
+            remote_missing,
             restored_from: None,
             backup: checkout
                 .backup

@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeSet,
+    ffi::OsStr,
     fs::File,
     io::{Read, Seek, Write},
     path::Path,
@@ -61,8 +62,9 @@ pub fn pack(source: &Entry, output: impl Write) -> Result<()> {
     match source.kind {
         EntryKind::Directory => bundle.level(&entries, "")?,
         EntryKind::File => {
-            check_file_member(&source.name)?;
-            bundle.file(source, &paths::name(&source.name)?)?;
+            let name = source.utf8_name()?;
+            check_file_member(name)?;
+            bundle.file(source, &paths::name(name)?)?;
         }
         EntryKind::Unsupported => return Err(invalid(MEMBER_ERROR)),
     }
@@ -71,7 +73,9 @@ pub fn pack(source: &Entry, output: impl Write) -> Result<()> {
 }
 
 fn take_manifest(entries: &mut Vec<Entry>) -> Result<Option<Entry>> {
-    let mut matches = entries.extract_if(.., |entry| entry.name.eq_ignore_ascii_case(MANIFEST));
+    let mut matches = entries.extract_if(.., |entry| {
+        entry.name.eq_ignore_ascii_case(OsStr::new(MANIFEST))
+    });
     let manifest = matches.next();
     if matches.next().is_some() {
         return Err(invalid(format!("ZIP 根目录有多个 {MANIFEST} 大小写变体")));
@@ -106,9 +110,22 @@ impl<W: Write + Seek> Bundle<W> {
     fn level(&mut self, entries: &[Entry], parent: &str) -> Result<()> {
         let mut names = BTreeSet::new();
         for entry in entries {
-            let name: String = entry.name.nfc().collect();
-            let relative = paths::child(parent, &name);
             let is_directory = entry.kind == EntryKind::Directory;
+            let name: String = match entry.utf8_name() {
+                Ok(name) => name.nfc().collect(),
+                Err(error) => {
+                    if !entry.name.as_encoded_bytes().contains(&b'\\')
+                        && self
+                            .rules
+                            .matched(Path::new(parent).join(&entry.name), is_directory)
+                            .is_ignore()
+                    {
+                        continue;
+                    }
+                    return Err(error);
+                }
+            };
+            let relative = paths::child(parent, &name);
             if self
                 .rules
                 .matched(Path::new(&relative), is_directory)
