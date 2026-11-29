@@ -29,8 +29,9 @@ pub struct Upload {
     container: Container,
     next: VersionNum,
     base: Base,
-    staging: StageGuard,
+    // Release the path before cleaning up an unpublished upload.
     write: WritePermit,
+    staging: StageGuard,
 }
 
 impl State {
@@ -79,8 +80,8 @@ impl State {
             container,
             next,
             base,
-            staging,
             write,
+            staging,
         }))
     }
 

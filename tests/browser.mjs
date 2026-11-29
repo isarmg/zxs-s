@@ -142,6 +142,57 @@ test("a successful upload completes while its progress responses are delayed", {
   }
 });
 
+test("refresh keeps an active history restore disabled until its download completes", { timeout: 30_000 }, async t => {
+  const downloading = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let downloads = 0;
+  const { browser, entrance, folder, mirror } = await startFixture(t, { async observeServer(request) {
+    if (request.method !== "GET" || !request.url.endsWith("/payload")) return;
+    ++downloads;
+    downloading.resolve();
+    await release.promise;
+  } });
+  const name = "原件.txt";
+  await rm(join(mirror, folder, ".zxsignore"));
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const restore = fileDetails(page, name).getByRole("button", { name: "恢复到工作区", exact: true });
+  const requests = observeApi(page);
+
+  try {
+    await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+    await button("disk0").click();
+    await button("资料").click();
+    await button(name).click();
+    const completed = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === "checkout");
+    await restore.click();
+    await downloading.promise;
+    assert.ok(await restore.isDisabled());
+    await page.locator("#transfers .transfer").waitFor();
+    const lists = requests("list").length;
+    const details = requests("detail").length;
+
+    await button("刷新").click();
+    await page.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
+    assert.ok(await restore.isDisabled());
+    assert.equal(requests("list").length, lists + 1);
+    assert.equal(requests("detail").length, details);
+
+    release.resolve();
+    assert.equal((await completed).status(), 200);
+    await page.locator("#notice").getByText(/已恢复 v1 到工作区/).waitFor();
+    assert.ok(await restore.isEnabled());
+    assert.equal(requests("checkout").length, 1);
+    assert.equal(downloads, 1);
+    assert.equal(await readFile(join(mirror, folder, name), "utf8"), "published content");
+    assert.ok(await page.getByRole("dialog").isHidden());
+  } finally {
+    release.resolve();
+  }
+});
+
 test("desktop removes page titles and shows only version history in file details", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, source } = fixture;

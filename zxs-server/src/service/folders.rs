@@ -123,7 +123,8 @@ impl State {
         &self,
         folder: &FolderPath,
         tx: &TxId,
-    ) -> Result<(Vec<StageGuard>, Vec<Recycled>)> {
+        stages: &mut Vec<StageGuard>,
+    ) -> Result<Vec<Recycled>> {
         let containers = self.read_publication(|| {
             self.db.require_folder(folder)?;
             self.db.subtree_containers(folder)
@@ -131,7 +132,6 @@ impl State {
         self.store
             .check_subtree(&self.store.paths.folder(folder), &containers)?;
         let mut selection = self.store.recycle_targets()?;
-        let mut stages = Vec::new();
         let mut disks = BTreeSet::new();
         let mut archives = Vec::with_capacity(containers.len());
         let at = now();
@@ -146,7 +146,7 @@ impl State {
             archives.push(entry);
         }
         stages.push(self.store.stage_plan(tx, &archives)?);
-        Ok((stages, archives))
+        Ok(archives)
     }
 
     fn folder_disk(&self, folder: &FolderPath) -> Result<DiskName> {
@@ -160,9 +160,11 @@ impl State {
         }
         self.folder_disk(&folder)?;
         self.read_publication(|| self.db.require_folder(&folder))?;
+        // Drop the freeze before cleaning up staging left by a failed copy.
+        let mut stages = Vec::new();
         let frozen = self.writes.freeze(&folder, FolderOperation::Recycle)?;
         let tx_id = new_tx_id()?;
-        let (mut stages, archives) = self.prepare_recycle_tree(&folder, &tx_id)?;
+        let archives = self.prepare_recycle_tree(&folder, &tx_id, &mut stages)?;
         let pending = Pending {
             tx_id,
             change: Change::RecycleTree {

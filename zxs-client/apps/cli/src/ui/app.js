@@ -135,7 +135,8 @@ async function refresh(checkSession = true, version = getDialogVersion()) {
   if (target !== getTarget()) return;
   const { view, workspace, folder, selectedFile, detailRequest } = state;
   if (session && setConnection(session)) return select(view, view === "workspace" && session.workspace === workspace ? folder : undefined);
-  if (await load(false, version) && selectedFile && detailRequest === state.detailRequest) {
+  if (await load(false, version) && selectedFile && detailRequest === state.detailRequest &&
+      !$("details").querySelector("button[aria-busy=true]")) {
     await detail(selectedFile.container_id, false, false, version);
   }
 }
