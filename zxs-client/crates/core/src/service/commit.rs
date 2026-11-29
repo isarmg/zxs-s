@@ -153,13 +153,7 @@ impl Workspace {
             file: contents.upload(scanned.and_then(|entry| entry.file_digest.clone()))?,
         };
         let target = match existing {
-            Some((_, container)) => {
-                let target = Target::Existing(container);
-                if let Some(error) = conflict {
-                    return self.handle_conflict(&mut job, request, &target, Some(error), true);
-                }
-                target
-            }
+            Some((_, container)) => Target::Existing(container),
             _ => Target::New(new_container(
                 request,
                 &local,
@@ -167,6 +161,9 @@ impl Workspace {
                 tracked.as_ref().map(|(_, container)| container),
             )?),
         };
+        if let Some(error) = conflict {
+            return self.handle_conflict(&mut job, request, &target, Some(error), true);
+        }
         if !save_as
             && matches!(
                 request.expected_container,
@@ -176,9 +173,6 @@ impl Workspace {
             return self.handle_conflict(&mut job, request, &target, None, false);
         }
         match self.send(&mut job, &target) {
-            Err(Error::Remote { status: 404, .. }) if matches!(target, Target::Existing(_)) => {
-                Err(self.mark_missing(&local)?)
-            }
             Err(error @ Error::Remote { status: 409, .. }) => {
                 self.handle_conflict(&mut job, request, &target, Some(error), false)
             }
@@ -286,7 +280,7 @@ impl Workspace {
             job.file.ensure_digest()?;
             job.check_source()?;
         }
-        let commit = match target {
+        let result = match target {
             Target::Existing(container) => job.remote.append(
                 &container.container_id,
                 &NewVersion {
@@ -296,8 +290,15 @@ impl Workspace {
                 &mut job.file,
             ),
             Target::New(new) => job.remote.create(new, &mut job.file),
-        }?;
-        self.record_commit(job, commit)
+        };
+        match (target, result, job.prior) {
+            (Target::Existing(container), Err(Error::Remote { status: 404, .. }), Some(track))
+                if track.container_id == container.container_id =>
+            {
+                Err(self.mark_missing(job.local)?)
+            }
+            (_, commit, _) => self.record_commit(job, commit?),
+        }
     }
 
     fn record_commit(&self, job: &CommitJob<'_>, commit: Commit) -> Result<CommitOutcome> {
@@ -342,16 +343,14 @@ fn new_container(
         Some(folder) => folder.clone(),
         None => local.parent().as_ref().unwrap_or(local).remote_folder()?,
     };
-    let name = match (&request.name, original) {
+    let mut name = match (&request.name, original) {
         (Some(name), _) => name.clone(),
         (None, Some(container)) => container.name.clone(),
         (None, None) => FileName::parse(local.name())?,
     };
-    let name = if matches!(snapshot, Snapshot::Bundle(_)) {
-        zip_bundle::bundle_name(&name)?
-    } else {
-        name
-    };
+    if matches!(snapshot, Snapshot::Bundle(_)) {
+        name = zip_bundle::bundle_name(&name)?;
+    }
     let tags = original
         .filter(|_| request.tags.is_empty())
         .map_or_else(|| request.tags.clone(), |entry| entry.tags.clone());

@@ -975,6 +975,46 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual(t.http("GET", f"{versions}/3/payload", 200)[0], b"saved by another client")
         self.assertEqual(t.http("GET", f"{versions}/4/payload", 200)[0], b"append my changes")
 
+    def test_append_marks_a_recycled_target_only_when_it_is_tracked(self):
+        t = self.zxs
+        for mode in ("current", "stale", "same-name"):
+            with self.subTest(mode=mode):
+                tracked = mode != "same-name"
+                name = f"{mode}.txt"
+                cid = self.create("/disk1", name, b"first")["container"]["container_id"]
+                detail = f"/containers/{cid}"
+                local = f"disk1/{name}"
+                draft = b"unsent local changes"
+                armed = False
+                requests = []
+
+                def recycle_after_lookup(request, response, _body):
+                    if armed and request.path.startswith("/containers"):
+                        requests.append((request.command, response.status))
+                        if request.command == "GET" and response.status == 200:
+                            t.http("DELETE", detail, 200)
+                    return True
+
+                with proxy_requests(t.port, recycle_after_lookup) as endpoint:
+                    t.cli(t.b, "login", endpoint)
+                    if tracked:
+                        self.assertEqual(self.checkout(cid)["local"], local)
+                    if mode == "stale":
+                        self.append(cid, 1, b"upstream second version")
+                    (t.b / local).write_bytes(draft)
+                    armed = True
+                    t.cli(t.b, "commit", local, "--on-conflict", "append", expected=1)
+                    armed = False
+
+                initial = [] if tracked else [("POST", 409)]
+                self.assertEqual(requests, initial + [("GET", 200), ("POST", 404)])
+                row = next(row for row in t.cli(t.b, "status")["entries"] if row["path"] == local)
+                self.assertEqual(row["container_id"], cid if tracked else None)
+                self.assertEqual(row["state"], "modified" if tracked else "untracked")
+                self.assertEqual(row["remote_missing"], tracked)
+                self.assertEqual((t.b / local).read_bytes(), draft)
+                t.http("GET", detail, 404)
+
     def test_receipt_claim_asks_again_if_the_confirmed_path_changes_before_detail(self):
         t = self.zxs
         folder = "/disk1/Selected"

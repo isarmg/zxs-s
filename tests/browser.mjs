@@ -1111,6 +1111,9 @@ async function checkLateFolderMove(t, changeWorkspace) {
     assert.equal(await dialog.getByRole("heading").textContent(), "选择工作区");
     assert.equal(await path.inputValue(), draft);
     assert.equal(requests("browse_workspace").length, listings + (changeWorkspace ? 0 : 1));
+    const notice = page.locator("#notice");
+    if (changeWorkspace) assert.ok(await notice.isHidden());
+    else await notice.getByText("服务器已保存，本地镜像有待处理项。", { exact: true }).waitFor();
   } finally {
     release();
     await page.unrouteAll({ behavior: "wait" });

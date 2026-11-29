@@ -191,6 +191,8 @@ impl Store {
         let metadata = Layout::metadata(&path);
         if metadata.try_exists()? {
             require_container(&path, &container.id)?;
+        } else {
+            mkdir(&path)?;
         }
         let destination = Layout::version(&path, version.number);
         if destination.try_exists()? {
@@ -199,7 +201,6 @@ impl Store {
                 return Err(Error::Recovery);
             }
         } else {
-            mkdir(&path)?;
             let stage = self.paths.staging(&disk, tx);
             rename(&Layout::staged_version(&stage), &destination)?;
         }
