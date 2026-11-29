@@ -167,7 +167,7 @@ impl SyncArgs {
         let workspace = Workspace::open(root)?;
         match &self.folder {
             Some(folder) => workspace.sync_directory(remote, folder),
-            None => workspace.refresh(remote),
+            None => workspace.refresh(remote, true),
         }
     }
 }

@@ -117,13 +117,13 @@ async function recoverConnection(current) {
     dialog.addEventListener("close", () => current() && recoverConnection(current), { once: true });
     return;
   }
-  const server = state.server;
+  const { server, workspace } = state;
   const session = await api("session").catch(() => null);
   if (!current() || !session || !setConnection(session, true)) {
     return;
   }
   const recovered = getTarget();
-  await (state.view === "workspace" ? load() : select(state.view));
+  await (state.view === "workspace" && session.workspace === workspace ? load() : select(state.view));
   if (!session.server && recovered === getTarget() && !dialog.open) {
     connect(app, server);
   }

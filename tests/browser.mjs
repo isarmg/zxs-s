@@ -1346,6 +1346,69 @@ test("a rejected workspace sync reconnects without blocking local search", { tim
   await button("同步已追踪").waitFor();
 });
 
+test("authentication recovery opens the root of a workspace selected in another tab", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, endpoint, folder, mirror, root } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const otherName = "第二工作区";
+  const other = join(root, otherName);
+  const draft = "新工作区草稿.txt";
+  const password = "changed-workspace-recovery-password";
+  await rm(join(mirror, folder, ".zxsignore"));
+  fixture.cli(mirror, "checkout", file.container_id);
+  await mkdir(other);
+  await writeFile(join(other, draft), "new workspace original");
+
+  const context = await browser.newContext();
+  context.setDefaultTimeout(8_000);
+  const page = await context.newPage();
+  const peer = await context.newPage();
+  const button = (tab, name) => tab.getByRole("button", { name, exact: true });
+  const row = (tab, name) => tab.locator("#rows").getByRole("button", { name, exact: true });
+  const dialog = tab => tab.getByRole("dialog");
+  const current = tab => tab.locator("#crumbs [aria-current=location]");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button(page, "工作区").click();
+  await row(page, "disk0").click();
+  await row(page, "资料").click();
+  await page.waitForFunction(() => !document.getElementById("table").hasAttribute("aria-busy"));
+  assert.equal(await current(page).textContent(), "资料");
+  await fixture.restart(password);
+  const { response, release } = await holdApiResponse(page, request => request.action === "sync");
+  try {
+    await button(page, "同步已追踪").click();
+    assert.equal(await response, 401);
+
+    await peer.goto(entrance.origin, { waitUntil: "domcontentloaded" });
+    await dialog(peer).getByRole("heading", { name: "连接服务器", exact: true }).waitFor();
+    await dialog(peer).getByRole("button", { name: "取消", exact: true }).click();
+    await button(peer, "工作区").click();
+    await button(peer, "选择工作区").click();
+    await dialog(peer).getByRole("textbox", { name: "工作区目录" }).fill(other);
+    await dialog(peer).getByRole("button", { name: "保存", exact: true }).click();
+    await row(peer, draft).waitFor();
+
+    release();
+    const login = dialog(page);
+    await login.getByRole("heading", { name: "连接服务器", exact: true }).waitFor();
+    assert.equal(await current(page).textContent(), otherName);
+    assert.equal(requests("browse_workspace").at(-1).directory, ".");
+    assert.equal(await login.getByRole("textbox", { name: "服务器地址" }).inputValue(), endpoint);
+    await login.getByLabel("口令").fill(password);
+    await login.getByRole("button", { name: "登录", exact: true }).click();
+    await login.waitFor({ state: "hidden" });
+    await row(page, draft).waitFor();
+    assert.equal(await current(page).textContent(), otherName);
+    assert.equal(requests("sync").length, 1);
+    assert.equal(await readFile(join(other, draft), "utf8"), "new workspace original");
+    assert.equal(await readFile(join(mirror, folder, file.name), "utf8"), "published content");
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 async function checkRejectedFileAction(t, editing) {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror } = fixture;
@@ -3464,6 +3527,50 @@ test("a newer historical restore owns the backup prompt for the same file", { ti
     assert.ok(await dialog.isHidden(), "the older request reopened a backup prompt");
     assert.equal(prompt, "备份当前修改后恢复 v2。");
     assert.equal(await readFile(local, "utf8"), "published second version");
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
+test("a newer historical restore owns the sidebar notice for the same file", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror } = fixture;
+  await fixture.updateOriginal("published second version");
+  const [file] = fixture.list("/" + folder);
+  const path = `${folder}/${file.name}`;
+  const local = join(mirror, path);
+  await rm(join(mirror, folder, ".zxsignore"));
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const restore = number => fileDetails(page, file.name).locator(".version")
+    .filter({ has: page.getByText(`v${number}`, { exact: true }) })
+    .getByRole("button", { name: "恢复到工作区", exact: true });
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await button(file.name).click();
+  const trigger = await restore(2).elementHandle();
+  const { response, release } = await holdApiResponse(page,
+    request => request.action === "checkout" && request.version === 2);
+  try {
+    await restore(2).click();
+    assert.equal(await response, 200);
+    assert.equal(await readFile(local, "utf8"), "published second version");
+    await restore(1).click();
+    const notice = page.locator("#notice");
+    await notice.getByText(/已恢复 v1 到工作区.*待提交/).waitFor();
+    release();
+    await page.waitForFunction(node => !node.hasAttribute("aria-busy"), trigger);
+    assert.match(await notice.textContent(), /已恢复 v1 到工作区.*待提交/);
+    assert.deepEqual(requests("checkout").map(request => request.version), [2, 1]);
+    assert.equal(await readFile(local, "utf8"), "published content");
+    const tracked = fixture.cli(mirror, "status").entries.find(entry => entry.path === path);
+    assert.equal(tracked.restored_from, 1);
+    assert.ok(await page.getByRole("dialog").isHidden());
   } finally {
     release();
     await page.unrouteAll({ behavior: "wait" });

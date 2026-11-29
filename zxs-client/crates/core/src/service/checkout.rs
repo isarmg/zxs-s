@@ -59,11 +59,7 @@ impl Workspace {
     /// Returns an error on server or integrity failures or if local data cannot be safely replaced.
     pub fn checkout(&self, remote: &Remote, request: CheckoutRequest) -> Result<CheckoutResult> {
         let mut interrupted = self.db.interrupted_checkout(&request.id)?;
-        let selected = interrupted
-            .as_ref()
-            .map(|entry| entry.version)
-            .or(request.version);
-        let (container, version) = match remote.detail(&request.id) {
+        let detail = match remote.detail(&request.id) {
             Err(error @ Error::Remote { status: 404, .. }) => {
                 if let Some(track) = self
                     .db
@@ -74,10 +70,13 @@ impl Workspace {
                 }
                 return Err(error);
             }
-            result => result?.select_version(selected)?,
+            result => result?,
         };
         let mut prior = self.db.track_for_container(&request.id)?;
-        self.bind_container(remote, &container, (prior.as_mut(), interrupted.as_mut()))?;
+        let tracking = (prior.as_mut(), interrupted.as_mut());
+        self.bind_container(remote, &detail.container, tracking)?;
+        let saved_version = interrupted.as_ref().map(|entry| entry.version);
+        let (container, version) = detail.select_version(saved_version.or(request.version))?;
         if interrupted.is_none()
             && request.choice != Checkout::Backup
             && let Some(track) = &prior

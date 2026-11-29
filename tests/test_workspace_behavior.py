@@ -2199,6 +2199,21 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual(list(backups.glob("**/*")), before)
         self.assertEqual(self.checkout(cid, t.b, "--version", 2)["version"], 2)
 
+        draft = b"unsaved local changes"
+        local.write_bytes(draft)
+        archived, _ = t.http("DELETE", f"/containers/{cid}", 200)
+        self.assertEqual(t.cli(t.b, "sync")["remote_missing"], ["disk1/note.txt"])
+        rid = archived["recycle"]["recycle_id"]
+        restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk1"})
+        self.assertEqual(restored["container_id"], cid)
+
+        t.cli(t.b, "checkout", cid, "--version", 1, "--backup", expected=1)
+        row, = t.cli(t.b, "status")["entries"]
+        self.assertEqual((row["container_id"], row["version"], row["state"], row["remote_missing"]),
+                         (cid, 2, "modified", False))
+        self.assertEqual(local.read_bytes(), draft)
+        self.assertEqual(list(backups.glob("**/*")), before)
+
     def test_directory_commit_reports_stale_empty_folder_without_blocking_tracked_edits(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

@@ -48,7 +48,9 @@ impl State {
         let FolderMove { from, to } = &movement;
         let cross_disk = self.folder_disk(from)? != self.folder_disk(to)?;
         let tx_id = new_tx_id()?;
-        let (write, frozen, mut stage) = if cross_disk {
+        // Keep failed staging until the path registrations have dropped.
+        let mut stage = None;
+        let (write, frozen) = if cross_disk {
             // Recycling the destination must wait for this move if it has already been admitted.
             let write = self.writes.admit(&tx_id, &[to])?;
             self.read_publication(|| {
@@ -56,10 +58,12 @@ impl State {
                 self.db.check_new_folder(to)
             })?;
             let frozen = self.writes.freeze(from, FolderOperation::Move)?;
-            let stage = self.copy_folder(&movement, &tx_id)?;
-            (write, Some(frozen), Some(stage))
+            let (staging, prepared) = self.copy_folder(&movement, &tx_id)?;
+            stage = staging;
+            prepared?;
+            (write, Some(frozen))
         } else {
-            (self.writes.admit(&tx_id, &[from, to])?, None, None)
+            (self.writes.admit(&tx_id, &[from, to])?, None)
         };
         let FolderMove { from, to } = movement;
         let cleanup = self.serialize_publication(|| {
@@ -91,14 +95,18 @@ impl State {
         Ok(Folder { folder: to })
     }
 
-    fn copy_folder(&self, movement: &FolderMove, tx: &TxId) -> Result<StageGuard> {
+    fn copy_folder(
+        &self,
+        movement: &FolderMove,
+        tx: &TxId,
+    ) -> Result<(Option<StageGuard>, Result<()>)> {
         let containers = self.read_publication(|| {
             self.db.check_move_folder(&movement.from, &movement.to)?;
             self.db.subtree_containers(&movement.from)
         })?;
         let source = self.store.paths.folder(&movement.from);
         self.store.check_subtree(&source, &containers)?;
-        let (stage, prepared) = self.store.prepare_move(movement, tx, |target| {
+        Ok(self.store.prepare_move(movement, tx, |target| {
             for container in containers {
                 let original = self.store.paths.container(&container);
                 let relative = original
@@ -108,9 +116,7 @@ impl State {
                 Store::check_history(&copied, &self.db.frozen_history(container)?)?;
             }
             Ok(())
-        });
-        prepared?;
-        stage.ok_or(Error::Recovery)
+        }))
     }
 
     fn prepare_recycle_tree(

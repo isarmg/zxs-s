@@ -80,7 +80,7 @@ export async function checkout(app, id, { version = null, to = null, choice = "i
   const origin = { target, detailRequest: state.detailRequest, checkoutRequest: ++state.checkoutRequest, dialog: getDialogVersion() };
   try {
     const result = await update(app, "checkout", { id, version, to, choice });
-    if (!result) return;
+    if (!result || state.checkoutRequest !== origin.checkoutRequest) return;
     const message = version === null ? "已检出 " + result.local : "已恢复 v" + result.version + " 到工作区 · " + result.local;
     if (target === origin.target) show(message + (result.restored_from ? "，待提交" : "") + (result.backup ? "，备份位于 " + result.backup : ""));
   } catch (error) {

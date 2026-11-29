@@ -47,7 +47,7 @@ impl Workspace {
     ///
     /// # Errors
     /// Returns an error if tracking records or server metadata cannot be read.
-    pub fn refresh(&self, remote: &Remote) -> Result<SyncReport> {
+    pub fn refresh(&self, remote: &Remote, include_bundle_warnings: bool) -> Result<SyncReport> {
         let tracks = self.db.all_tracks()?;
         let containers =
             remote.lookup_containers(tracks.iter().map(|track| &track.container_id))?;
@@ -76,7 +76,9 @@ impl Workspace {
             }
         }
         self.sync_pending(pending, |entry| self.sync_entry(remote, entry, &mut report))?;
-        report.bundle_warnings = self.bundle_warnings()?;
+        if include_bundle_warnings {
+            report.bundle_warnings = self.bundle_warnings()?;
+        }
         Ok(report)
     }
 

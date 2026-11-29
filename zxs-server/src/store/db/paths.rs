@@ -130,9 +130,6 @@ pub(super) fn require_folder(conn: &Connection, path: &FolderPath) -> Result<()>
 pub(super) fn check_move(conn: &Connection, from: &FolderPath, to: &FolderPath) -> Result<()> {
     let from_key = from.key();
     let to_key = to.key();
-    if from.as_str() == "/" || to.as_str() == "/" {
-        return Err(invalid("the root folder cannot be moved"));
-    }
     let (start, end) = descendants(&from_key);
     if to_key.starts_with(&start) {
         return Err(Error::Conflict(
@@ -156,9 +153,6 @@ pub(super) fn check_move(conn: &Connection, from: &FolderPath, to: &FolderPath) 
 }
 
 pub(super) fn check_delete(conn: &Connection, folder: &FolderPath) -> Result<()> {
-    if folder.as_str() == "/" {
-        return Err(invalid("the root folder cannot be deleted"));
-    }
     require_folder(conn, folder)?;
     let key = folder.key();
     let (start, end) = descendants(&key);

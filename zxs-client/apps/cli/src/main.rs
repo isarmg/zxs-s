@@ -11,8 +11,8 @@ use clap::Parser;
 use commands::{Cli, Command, RecycleCommand};
 use serde::Serialize;
 use zxs_core::{
-    Catalog, FileState, Filter, Folder, FolderMove, LocalPath, METADATA_LIMIT, Patch, Profile,
-    RecycleFilter, Remote, Restore, Result, Workspace, configured_workspace, invalid,
+    Catalog, FileState, Filter, Folder, FolderMove, METADATA_LIMIT, Patch, Profile, RecycleFilter,
+    Remote, Restore, Result, Workspace, configured_workspace, invalid,
 };
 
 fn main() -> ExitCode {
@@ -95,7 +95,7 @@ fn execute_remote(root: &std::path::Path, remote: &Remote, command: Command) -> 
 
         Command::Refresh => {
             let workspace = Workspace::open(root)?;
-            let report = workspace.refresh(remote)?;
+            let report = workspace.refresh(remote, false)?;
             warn_sync_issues(&report);
             emit_status(&workspace)?;
             sync_outcome(&report)
@@ -171,8 +171,10 @@ fn sync_outcome(report: &zxs_core::SyncReport) -> Result<()> {
     }
 }
 
-fn warn_invalid_manifests<'a>(paths: impl IntoIterator<Item = &'a str>) {
-    for path in paths {
+fn emit_status(workspace: &Workspace) -> Result<()> {
+    let statuses = workspace.status()?;
+    for path in &statuses.bundle_warnings {
+        let path = path.as_str();
         let reason = if path.contains('/') {
             "目录与已有文件容器重叠"
         } else {
@@ -180,11 +182,6 @@ fn warn_invalid_manifests<'a>(paths: impl IntoIterator<Item = &'a str>) {
         };
         eprintln!("zxs-cli: 已忽略 {path}/.zxsignore，{reason}");
     }
-}
-
-fn emit_status(workspace: &Workspace) -> Result<()> {
-    let statuses = workspace.status()?;
-    warn_invalid_manifests(statuses.bundle_warnings.iter().map(LocalPath::as_str));
     for entry in &statuses.entries {
         if entry.remote_missing {
             eprintln!("zxs-cli: {} 的远端容器当前不可用", entry.path.as_str());
