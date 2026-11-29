@@ -11,6 +11,7 @@ from unittest import TestCase, skipUnless
 from zipfile import ZipFile
 
 from smoke import PREPARE, Test
+from workspace_selection import ui
 
 
 class DiskPreparation(TestCase):
@@ -68,6 +69,39 @@ class DiskPreparation(TestCase):
             self.assertEqual(archive.namelist(), [".zxsignore", "photo.jpg"])
             self.assertEqual(archive.read(".zxsignore"), manifest.encode("utf-8"))
             self.assertEqual(archive.read("photo.jpg"), b"photo")
+
+    def test_manifest_named_directory_can_be_searched_and_committed_from_its_parent(self):
+        t = self.zxs
+        disk = t.data / "imported"
+        parent = "imported/Docs"
+        folder = f"{parent}/.zxsignore"
+        source = t.data / folder
+        source.mkdir(parents=True)
+        (source / "original.txt").write_bytes(b"original")
+        t.local(PREPARE, ["prepare", disk])
+        t.offline("sync-disks")
+        t.start()
+        t.login_session()
+        t.cli(t.a, "login", t.endpoint)
+        synced = t.cli(t.a, "sync", "--folder", f"/{parent}")
+        self.assertEqual(synced["updated"], 1)
+
+        local = t.a / folder
+        self.assertEqual((local / "original.txt").read_bytes(), b"original")
+        draft = f"{folder}/draft.txt"
+        (t.a / draft).write_bytes(b"draft")
+        with ui(t.a, t.config) as action:
+            matches = action("search_workspace", query="draft.txt")["entries"]
+            self.assertEqual([entry["path"] for entry in matches], [draft])
+            report = action("commit_directory", directory=parent)
+        self.assertEqual(report["committed"], 1)
+        self.assertEqual(report["issues"], [])
+        self.assertEqual(report["bundle_warnings"], [])
+        self.assertEqual(synced["bundle_warnings"], [])
+        entries = t.http("GET", f"/containers?folder=/{folder}", 200)[0]["containers"]
+        entry = next(entry for entry in entries if entry["name"] == "draft.txt")
+        payload = t.http("GET", f"/containers/{entry['container_id']}/versions/1/payload", 200)[0]
+        self.assertEqual(payload, b"draft")
 
     def test_unreadable_source_reports_its_path_and_can_be_retried(self):
         t = self.zxs

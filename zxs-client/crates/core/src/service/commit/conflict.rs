@@ -1,11 +1,8 @@
-use crate::{
-    CommitTarget, invalid,
-    service::{Checkout, CheckoutRequest},
-};
+use crate::{CommitTarget, domain::revision_conflict, invalid};
 
 use super::{
-    Commit, CommitJob, CommitOutcome, CommitRequest, ConflictChoice, Container, Error, Result,
-    Target, Workspace,
+    Commit, CommitJob, CommitOutcome, CommitRequest, ConflictChoice, Container, Error, LocalPath,
+    Result, Target, Track, Workspace,
 };
 
 fn changed_same_name() -> Error {
@@ -19,14 +16,13 @@ impl Workspace {
         request: &CommitRequest,
         target: &Target<'_>,
         error: Option<Error>,
-        known: Option<&Container>,
+        known: bool,
     ) -> Result<CommitOutcome> {
         let pull = matches!(request.on_conflict, ConflictChoice::Pull);
-        let current = match (known, target) {
-            (Some(container), _) => Some(container.clone()),
-            (_, Target::Existing(container)) if pull => Some((*container).clone()),
-            (_, Target::Existing(container)) => Some(job.remote.summary(&container.container_id)?),
-            (_, Target::New(params)) => job.remote.find_name(&params.folder, &params.name)?,
+        let current = match target {
+            Target::Existing(container) if known || pull => Some((*container).clone()),
+            Target::Existing(container) => Some(job.remote.summary(&container.container_id)?),
+            Target::New(params) => job.remote.find_name(&params.folder, &params.name)?,
         };
         let Some(current) = current else {
             return Err(error.unwrap_or_else(changed_same_name));
@@ -38,16 +34,8 @@ impl Workspace {
             return Err(changed_same_name());
         }
         if pull {
-            let checkout = self.checkout(
-                job.remote,
-                CheckoutRequest {
-                    id: current.container_id,
-                    version: None,
-                    destination: matches!(target, Target::New(_)).then(|| request.path.clone()),
-                    choice: Checkout::Backup,
-                },
-            )?;
-            return Ok(CommitOutcome::Pulled(checkout));
+            let to = matches!(target, Target::New(_)).then(|| request.path.clone());
+            return self.pull(job.remote, current.container_id, to);
         }
         let conflict_target = match target {
             Target::Existing(_) => CommitTarget::Tracked(current.container_id.clone()),
@@ -108,4 +96,30 @@ impl Workspace {
         let message = error.map_or_else(|| "服务器上已有同名文件".into(), |err| err.to_string());
         Err(Error::CommitConflict(message, conflict_target))
     }
+}
+
+pub(super) fn moved_error(track: &Track, target: &LocalPath) -> Error {
+    let message = format!(
+        "本地文件仍在「{}」，服务器上的文件已移至「/{}」",
+        track.path.as_str(),
+        target.as_str()
+    );
+    Error::CommitConflict(message, CommitTarget::Tracked(track.container_id.clone()))
+}
+
+pub(super) fn revision_error(track: &Track, container: &Container) -> Option<Error> {
+    let message = if track.version != container.latest_version {
+        format!(
+            "expected version {}, latest is {}",
+            track.version, container.latest_version
+        )
+    } else if revision_conflict(track.version, track.baseline_hash(), container) {
+        "远端同号版本内容已变更".into()
+    } else {
+        return None;
+    };
+    Some(Error::Remote {
+        status: 409,
+        message,
+    })
 }

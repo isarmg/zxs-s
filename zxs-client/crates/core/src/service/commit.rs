@@ -4,8 +4,8 @@ use serde::Serialize;
 
 use crate::{
     domain::{
-        Blake3Hash, CommitTarget, ContentHashes, MemberHashes, NewVersion, Stamp, Status,
-        revision_conflict,
+        Blake3Hash, CommitTarget, ContainerId, ContentHashes, MemberHashes, NewVersion, Stamp,
+        Status,
     },
     store::layout::{TempDir, check_unique_name, stamp},
     transport::UploadFile,
@@ -116,24 +116,27 @@ impl Workspace {
         if save_as && request.name.is_none() && request.folder.is_none() {
             return Err(invalid("saving as new requires --name or --folder"));
         }
-        let mut conflict = None;
-        if !save_as
-            && let Some((track, container)) = &tracked
-            && let Some(target) = self.moved_mirror(track, container)?
-            && !track.path.eq_ignore_case(&target)
-        {
-            let message = format!(
-                "本地文件仍在「{}」，服务器上的文件已移至「/{}」",
-                track.path.as_str(),
-                target.as_str()
-            );
-            let error =
-                Error::CommitConflict(message, CommitTarget::Tracked(track.container_id.clone()));
-            if matches!(choice, ConflictChoice::Stop) {
-                return Err(error);
+        let conflict = if let Some((track, container)) = tracked.as_ref().filter(|_| !save_as) {
+            let moved = self
+                .moved_mirror(track, container)?
+                .filter(|target| !track.path.eq_ignore_case(target));
+            let error = moved
+                .as_ref()
+                .map(|target| conflict::moved_error(track, target))
+                .or_else(|| conflict::revision_error(track, container));
+            match (choice, error) {
+                (ConflictChoice::Stop, Some(error)) if moved.is_some() => return Err(error),
+                (ConflictChoice::Pull, Some(_)) => {
+                    return self.pull(remote, track.container_id.clone(), None);
+                }
+                (ConflictChoice::Pull, None) if request.expected_container.is_some() => {
+                    return Err(invalid("此文件已恢复同步，请刷新工作区后重试"));
+                }
+                (_, error) => error,
             }
-            conflict = Some(error);
-        }
+        } else {
+            None
+        };
         let prior = tracked.as_ref().map(|(track, _)| track);
         let contents = self.prepare(&path, &local, scanned.is_none().then_some(remote), prior)?;
         let mut job = CommitJob {
@@ -152,19 +155,10 @@ impl Workspace {
             ));
         }
         let target = match &tracked {
-            Some((track, container)) if !save_as => {
+            Some((_, container)) if !save_as => {
                 let target = Target::Existing(container);
-                if let Some(error) = conflict.or_else(|| revision_error(track, container)) {
-                    return self.handle_conflict(
-                        &mut job,
-                        request,
-                        &target,
-                        Some(error),
-                        Some(container),
-                    );
-                }
-                if request.expected_container.is_some() && matches!(choice, ConflictChoice::Pull) {
-                    return Err(invalid("此文件已恢复同步，请刷新工作区后重试"));
+                if let Some(error) = conflict {
+                    return self.handle_conflict(&mut job, request, &target, Some(error), true);
                 }
                 target
             }
@@ -181,17 +175,27 @@ impl Workspace {
                 Some(CommitTarget::SameName { .. })
             )
         {
-            return self.handle_conflict(&mut job, request, &target, None, None);
+            return self.handle_conflict(&mut job, request, &target, None, false);
         }
         match self.send(&mut job, &target) {
             Err(Error::Remote { status: 404, .. }) if matches!(target, Target::Existing(_)) => {
                 Err(self.mark_missing(&local)?)
             }
             Err(error @ Error::Remote { status: 409, .. }) => {
-                self.handle_conflict(&mut job, request, &target, Some(error), None)
+                self.handle_conflict(&mut job, request, &target, Some(error), false)
             }
             result => result,
         }
+    }
+
+    fn pull(&self, remote: &Remote, id: ContainerId, to: Option<PathBuf>) -> Result<CommitOutcome> {
+        let request = super::CheckoutRequest {
+            id,
+            version: None,
+            destination: to,
+            choice: super::Checkout::Backup,
+        };
+        self.checkout(remote, request).map(CommitOutcome::Pulled)
     }
 
     fn commit_track(
@@ -317,23 +321,6 @@ impl Workspace {
         };
         self.db.save_track(&track, None)
     }
-}
-
-fn revision_error(track: &Track, container: &Container) -> Option<Error> {
-    let message = if track.version != container.latest_version {
-        format!(
-            "expected version {}, latest is {}",
-            track.version, container.latest_version
-        )
-    } else if revision_conflict(track.version, track.baseline_hash(), container) {
-        "远端同号版本内容已变更".into()
-    } else {
-        return None;
-    };
-    Some(Error::Remote {
-        status: 409,
-        message,
-    })
 }
 
 fn new_container(

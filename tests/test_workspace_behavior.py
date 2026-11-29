@@ -1123,6 +1123,55 @@ class WorkspaceBehavior(ServerCase):
         retry = t.cli(t.b, "commit", local, "--on-conflict", "new", "--name", "copy.txt")["data"]
         self.assertEqual(retry, copy)
 
+    def test_pull_resolves_tracked_bundle_conflicts_without_the_local_manifest(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        for moved in (True, False):
+            with self.subTest(moved=moved):
+                name = "moved.zip" if moved else "stale.zip"
+                cid = self.create("/disk1/docs", name, bundle_bytes("", {"note.txt": b"original"}))[
+                    "container"]["container_id"]
+                local = self.checkout(cid)["local"]
+                old = t.b / local
+                (old / "note.txt").write_bytes(b"unsaved edits")
+                self.append(cid, 1, bundle_bytes("", {"note.txt": b"published"}))
+                if moved:
+                    t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk2/new"})
+                conflict = self.failure(t.b, "commit", local)
+                self.assertIn("已移至" if moved else "expected version 1, latest is 2", conflict)
+                (old / ".zxsignore").unlink()
+
+                if moved:
+                    pulled = t.cli(t.b, "commit", local, "--on-conflict", "pull")
+                    expected = "disk2/new/" + name
+                    self.assertFalse(old.exists())
+                else:
+                    with ui(t.b, t.config) as action:
+                        pulled = action("commit", path=local, expected_container=cid, choice="pull")
+                    expected = local
+                data = pulled["data"]
+                self.assertEqual((pulled["outcome"], data["local"], data["version"]), ("pulled", expected, 2))
+                self.assertEqual((Path(data["backup"]) / "note.txt").read_bytes(), b"unsaved edits")
+                latest = t.b / expected
+                self.assertEqual((latest / "note.txt").read_bytes(), b"published")
+                self.assertEqual((latest / ".zxsignore").read_bytes(), b"")
+                self.assertEqual(self.detail(cid)["container"]["latest_version"], 2)
+                if moved:
+                    continue
+
+                (latest / ".zxsignore").unlink()
+                (latest / "note.txt").write_bytes(b"edits after recovery")
+                with ui(t.b, t.config) as action, self.assertRaises(AssertionError) as stale:
+                    action("commit", path=local, expected_container=cid, choice="pull")
+                _, status, response = stale.exception.args[0]
+                self.assertEqual(status, 400)
+                self.assertIn("已恢复同步", json.loads(response)["message"])
+                self.assertEqual((latest / "note.txt").read_bytes(), b"edits after recovery")
+                self.assertEqual(self.detail(cid)["container"]["latest_version"], 2)
+                (latest / ".zxsignore").write_bytes(b"")
+                submitted = t.cli(t.b, "commit", local, "--on-conflict", "pull")
+                self.assertEqual((submitted["outcome"], submitted["data"]["version"]["version"]), ("committed", 3))
+
     def test_sync_updates_clean_file_and_retains_other_local_edit(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

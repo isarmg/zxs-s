@@ -20,9 +20,6 @@ pub(super) fn search_files(
     for child in read_directory(physical)?.into_iter().flatten() {
         let child = child?;
         let name = child.file_name();
-        if name.eq_ignore_ascii_case(IGNORE_FILE) {
-            continue;
-        }
         let Some(entry) = local_entry(directory, &name, child.file_type()?) else {
             continue;
         };
@@ -30,7 +27,9 @@ pub(super) fn search_files(
             if search_files(&child.path(), &entry.path, query, entries)? {
                 return Ok(true);
             }
-        } else if file_name_key(entry.path.name()).contains(query) {
+        } else if !name.eq_ignore_ascii_case(IGNORE_FILE)
+            && file_name_key(entry.path.name()).contains(query)
+        {
             if entries.len() == MAX_UNTRACKED {
                 return Ok(true);
             }
@@ -104,7 +103,7 @@ impl<'a> Scan<'a> {
                 }
                 continue;
             }
-            if name.eq_ignore_ascii_case(IGNORE_FILE) {
+            if file_type.is_file() && name.eq_ignore_ascii_case(IGNORE_FILE) {
                 continue;
             }
             let Some(DirectoryEntry { path, kind }) = local_entry(directory, &name, file_type)

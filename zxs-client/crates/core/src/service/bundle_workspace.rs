@@ -99,7 +99,8 @@ impl Workspace {
                 Err(error) => return Err(error),
             };
             match fs::symlink_metadata(path) {
-                Ok(_) => warnings.push(directory),
+                Ok(metadata) if !metadata.is_dir() => warnings.push(directory),
+                Ok(_) => {}
                 Err(error)
                     if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
                 Err(error) => return Err(error.into()),
