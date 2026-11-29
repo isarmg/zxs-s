@@ -30,13 +30,17 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let root = workspace_path(cli.workspace)?;
-    match cli.command {
+    let command = match cli.command {
         Command::Login { server } => {
             let (profile, remote) = Profile::login(&server, &password()?)?;
             close_session(&remote);
-            emit(serde_json::json!({ "server": profile.endpoint }))
+            return emit(serde_json::json!({ "server": profile.endpoint }));
         }
+        Command::Logout => return saved_profile()?.clear(),
+        command => command,
+    };
+    let root = workspace_path(cli.workspace)?;
+    match command {
         Command::Ui => ui::run(&root),
         Command::Status => emit_status(&Workspace::open(root)?),
         Command::Untrack { path } => Workspace::open(root)?.untrack(&path, None),
@@ -59,11 +63,12 @@ fn workspace_path(path: Option<std::path::PathBuf>) -> Result<std::path::PathBuf
     Ok(std::env::current_dir()?)
 }
 
+fn saved_profile() -> Result<Profile> {
+    Profile::load()?.ok_or_else(|| invalid("run zxs-cli login first"))
+}
+
 fn run_remote(root: &std::path::Path, command: Command) -> Result<()> {
-    let profile = Profile::load()?.ok_or_else(|| invalid("run zxs-cli login first"))?;
-    if matches!(command, Command::Logout) {
-        return profile.clear();
-    }
+    let profile = saved_profile()?;
     let progress = progress::Terminal::default();
     let remote = profile.remote()?.with_progress(progress.observer());
     let result = execute_remote(root, &remote, command);

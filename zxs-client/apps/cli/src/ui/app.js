@@ -52,12 +52,13 @@ function renderPath() {
   }
 }
 
-function select(view, folder, version) {
-  clearTimeout(filterTimer);
+function select(view, folder, version, { preserveSearch = false } = {}) {
   state.view = view;
   state.folder = folder ?? (view === "workspace" ? "." : "/");
   state.workspaceBundle = null;
-  $("filters").reset();
+  if (!preserveSearch) {
+    $("filters").reset();
+  }
   state.search = false;
   $("purge-all").hidden = true;
   $("rows").replaceChildren();
@@ -73,7 +74,10 @@ function select(view, folder, version) {
 async function load(append = false, version = getDialogVersion()) {
   const cursor = append ? state.cursor : null;
   if (append && !cursor) return;
-  if (!append) resetPagination();
+  if (!append) {
+    clearTimeout(filterTimer);
+    resetPagination();
+  }
   const id = ++state.listRequest;
   if (state.view !== "workspace" && !state.server) {
     $("table").removeAttribute("aria-busy");
@@ -261,7 +265,6 @@ function listKeys(event) {
     if (state.selectedFile) { event.preventDefault(); closeDetail(true); return; }
     if (state.view !== "recycle" && ($("search").value || $("filters").elements.tag.value)) {
       event.preventDefault();
-      clearTimeout(filterTimer);
       $("filters").reset();
       load();
     }
@@ -287,7 +290,6 @@ for (const node of document.querySelectorAll("[data-icon]")) node.prepend(icon(n
 for (const nav of document.querySelectorAll("button[data-view]")) nav.addEventListener("click", () => select(nav.dataset.view));
 $("filters").addEventListener("submit", event => {
   event.preventDefault();
-  clearTimeout(filterTimer);
   load();
 });
 $("filters").addEventListener("input", () => {

@@ -63,6 +63,21 @@ class WorkspaceBehavior(ServerCase):
             session = action("session")
             self.assertEqual((session["server"], session["workspace"]), (t.endpoint, str(t.b.resolve())))
 
+    def test_account_commands_do_not_depend_on_workspace_settings(self):
+        t = self.zxs
+        t.config.mkdir(exist_ok=True)
+        workspace = t.config / "workspace-location.json"
+        settings = '{"path":'
+        workspace.write_text(settings)
+        profile = t.config / "profile.json"
+
+        self.assertEqual(json.loads(t.local(CLIENT, ["login", t.endpoint])), {"server": t.endpoint})
+        self.assertTrue(profile.is_file())
+        t.local(CLIENT, ["status"], expected=1)
+        t.local(CLIENT, ["logout"])
+        self.assertFalse(profile.exists())
+        self.assertEqual(workspace.read_text(), settings)
+
     def test_only_absolute_xdg_config_homes_replace_the_linux_default(self):
         if not sys.platform.startswith("linux"):
             self.skipTest("requires the Linux XDG configuration")
@@ -185,6 +200,58 @@ class WorkspaceBehavior(ServerCase):
         ordinary.write_bytes(b"ordinary contents")
         standalone = t.cli(t.a, "commit", ordinary)["data"]["container"]
         self.assertEqual((standalone["folder"], standalone["name"]), ("/disk1/Manual", "notes.txt"))
+
+    def test_directory_commit_rechecks_bundles_initialized_during_upload(self):
+        t = self.zxs
+        project = t.b / "disk1/Project.zip"
+        nested = project / "Nested.zip"
+        nested.mkdir(parents=True)
+        empty = t.b / "disk1/Empty.zip"
+        empty.mkdir()
+        (nested / ".zxsignore").write_text("")
+        (nested / "child.txt").write_bytes(b"nested local content")
+        (project / "private.local").write_bytes(b"local only")
+        (project / "public.txt").write_bytes(b"published through the directory bundle")
+        (t.b / "disk1/00-first.txt").write_bytes(b"first item in batch")
+        (t.b / "disk1/z-other.txt").write_bytes(b"independent draft")
+        initialized = False
+
+        def initialize_after_first_upload(request, response, _body):
+            nonlocal initialized
+            if not initialized and request.path == "/containers" and request.command == "POST":
+                self.assertEqual(response.status, 201)
+                (project / ".zxsignore").write_text("*.local\nNested.zip/\n")
+                (empty / ".zxsignore").write_text("")
+                initialized = True
+            return True
+
+        with proxy_requests(t.port, initialize_after_first_upload) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            with ui(t.b, t.config) as action:
+                report = action("commit_directory", directory="disk1")
+            self.assertTrue(initialized)
+            containers = self.listing(folder="/disk1", recursive="true")["containers"]
+            self.assertCountEqual([(item["folder"], item["name"]) for item in containers],
+                                  [("/disk1", "00-first.txt"), ("/disk1", "z-other.txt")])
+            self.assertEqual(report["committed"], 2)
+            self.assertEqual(report["created_folders"], 0)
+            self.assertEqual(t.http("GET", "/folders?folder=/disk1", 200)[0]["folders"], [])
+            self.assertCountEqual([issue["path"] for issue in report["issues"]], [
+                "disk1/Empty.zip",
+                "disk1/Project.zip/Nested.zip", "disk1/Project.zip/private.local", "disk1/Project.zip/public.txt",
+            ])
+            self.assertTrue(all("路径与本地目录包冲突" in issue["reason"] for issue in report["issues"]))
+            self.assertEqual((project / "private.local").read_bytes(), b"local only")
+            self.assertEqual((nested / "child.txt").read_bytes(), b"nested local content")
+
+            submitted = t.cli(t.b, "commit", project)["data"]["container"]
+            self.assertEqual((submitted["folder"], submitted["name"]), ("/disk1", "Project.zip"))
+            payload, _ = t.http("GET", f"/containers/{submitted['container_id']}/versions/1/payload", 200)
+            with ZipFile(BytesIO(payload)) as archive:
+                self.assertEqual(archive.namelist(), [".zxsignore", "public.txt"])
+            empty_bundle = t.cli(t.b, "commit", empty)["data"]
+            self.assertEqual((empty_bundle["container"]["name"], empty_bundle["version"]["version"]),
+                             ("Empty.zip", 1))
 
     def test_submit_rejects_a_directory_bundle_after_its_suffix_is_removed(self):
         t = self.zxs

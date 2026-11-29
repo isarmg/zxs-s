@@ -313,7 +313,7 @@ export async function initBundle(app) {
   if (target !== origin.target || app.state.view !== "workspace") return;
   const current = app.state.folder;
   await (current === folder || current.startsWith(folder + "/")
-    ? app.select("workspace", path + current.slice(folder.length), origin.dialog)
+    ? app.select("workspace", path + current.slice(folder.length), origin.dialog, { preserveSearch: true })
     : app.load(false, origin.dialog));
   if (target === origin.target) show("已创建 .zxsignore。");
 }

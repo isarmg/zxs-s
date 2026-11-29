@@ -1840,6 +1840,56 @@ test("workspace filename search can open a local file while another is uploading
   }
 });
 
+test("batch completion runs a queued workspace search only once", { timeout: 30_000 }, async t => {
+  const { browser, entrance, folder, mirror, data } = await startFixture(t);
+  const draft = "待提交文件.txt";
+  const match = "LocalPlan.txt";
+  await rm(join(mirror, folder, ".zxsignore"));
+  await writeFile(join(mirror, folder, draft), "ordinary draft contents");
+  await mkdir(join(mirror, "别处"));
+  await writeFile(join(mirror, "别处", match), "local plan");
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  await page.clock.install();
+  const button = name => page.getByRole("button", { name, exact: true });
+  const search = page.getByRole("searchbox", { name: "搜索文件名" });
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await page.locator("#rows").getByRole("button", { name: "disk0", exact: true }).click();
+  await button("资料").click();
+  await button(draft).waitFor();
+  const { response, release } = await holdApiResponse(page, request => request.action === "commit_directory",
+    async result => ({ status: result.status(), body: await result.json() }));
+  try {
+    await button("提交当前目录").click();
+    const { status, body } = await response;
+    assert.equal(status, 200);
+    assert.equal(body.committed, 1);
+    assert.equal(await readFile(join(data, folder, draft, "v000001", draft), "utf8"), "ordinary draft contents");
+
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+    await search.fill("localplan");
+    const searched = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === "search_workspace");
+    release();
+    assert.equal((await searched).status(), 200);
+    await page.clock.runFor(180);
+    await page.clock.resume();
+
+    await page.getByText("已提交 1 项。", { exact: true }).waitFor();
+    await button(match).waitFor();
+    await page.waitForFunction(() => !document.getElementById("table").hasAttribute("aria-busy"));
+    assert.deepEqual(requests("search_workspace"), [{ action: "search_workspace", query: "localplan" }]);
+    assert.equal(await search.inputValue(), "localplan");
+    assert.equal(await page.locator("#crumbs [aria-current=location]").textContent(), "资料");
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("search closes history for a file outside the results, including delayed details", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
@@ -2610,6 +2660,61 @@ test("bundle initialization refreshes the parent when the user has already retur
   t => checkBundleNavigation(t, false));
 test("bundle initialization keeps a browsed child at the renamed path", { timeout: 30_000 },
   t => checkBundleNavigation(t, true));
+
+test("bundle initialization keeps a workspace search entered before its response", { timeout: 30_000 }, async t => {
+  const { browser, entrance, mirror } = await startFixture(t);
+  const name = "文档包";
+  const directory = `disk0/${name}`;
+  const bundle = directory + ".zip";
+  const member = "目录包正文.txt";
+  const match = "跨目录的计划.txt";
+  await mkdir(join(mirror, directory));
+  await mkdir(join(mirror, "别处"));
+  await writeFile(join(mirror, directory, member), "bundle document");
+  await writeFile(join(mirror, "别处", match), "local plan outside current folder");
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const crumb = name => page.locator("#crumbs").getByRole("button", { name, exact: true });
+  const search = page.getByRole("searchbox", { name: "搜索文件名" });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await row("disk0").click();
+  await row(name).click();
+  await row(member).waitFor();
+  const { response, release } = await holdApiResponse(page, request => request.action === "init_bundle",
+    async result => ({ status: result.status(), body: await result.json() }));
+  try {
+    await button("创建 .zxsignore").click();
+    assert.deepEqual(await response, { status: 200, body: { path: bundle } });
+    assert.ok((await stat(join(mirror, bundle, ".zxsignore"))).isFile());
+    await search.fill("跨目录的计划");
+    await row(match).waitFor();
+    release();
+
+    await page.getByText("已创建 .zxsignore。", { exact: true }).waitFor();
+    assert.equal(await crumb(name + ".zip").getAttribute("aria-current"), "location");
+    assert.equal(await search.inputValue(), "跨目录的计划");
+    assert.ok(await row(match).isVisible());
+    await search.press("Escape");
+    await row(member).waitFor();
+    assert.equal(await search.inputValue(), "");
+    assert.equal(await crumb(name + ".zip").getAttribute("aria-current"), "location");
+    assert.equal(await readFile(join(mirror, bundle, member), "utf8"), "bundle document");
+
+    await search.fill("跨目录的计划");
+    await row(match).waitFor();
+    await crumb("disk0").click();
+    await row(name + ".zip").waitFor();
+    assert.equal(await search.inputValue(), "");
+    assert.ok(await row(match).isHidden());
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
 
 test("a late bundle initialization cannot notify a different workspace", { timeout: 30_000 }, async t => {
   const { browser, entrance, mirror, root } = await startFixture(t);

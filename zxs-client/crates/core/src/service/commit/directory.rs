@@ -125,6 +125,7 @@ impl Workspace {
         if kind(&self.layout.path(path)?)? != Some(EntryKind::Directory) {
             return Ok(false);
         }
+        self.require_outside_bundle(Some(path))?;
         let (_, created) = remote.create_folder(&Folder {
             folder: path.remote_folder()?,
         })?;
