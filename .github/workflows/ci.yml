@@ -35,6 +35,18 @@ jobs:
       - name: Test the desktop browser interface
         run: python3 tests/run.py --suite browser
 
+  linux-arm64:
+    name: Server integration on Linux ARM64
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and build on native ARM64
+        run: python3 tests/run.py --suite rust
+      - name: Exercise storage and HTTP on native ARM64
+        run: python3 tests/run.py --suite integration --recycle-parent /dev/shm
+
   desktop:
     name: Desktop client on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

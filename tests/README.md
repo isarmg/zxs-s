@@ -24,6 +24,8 @@ cd ..
 python3 tests/run.py --suite browser
 ```
 
+GitHub Actions 在 Linux x86_64 和原生 ARM64 上运行 Rust 与跨文件系统集成测试；浏览器测试只在 Linux x86_64 上运行。
+
 ## 覆盖与断言
 
 | 行为 | 覆盖内容 | 用例 |
