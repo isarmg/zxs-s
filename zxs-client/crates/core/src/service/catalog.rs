@@ -45,18 +45,12 @@ impl<'a> Catalog<'a> {
     /// # Errors
     /// Returns an error if the server directory or local tracking records cannot be read.
     pub fn list(&self, filter: &Filter) -> Result<BrowsePage> {
-        let folders = if let Some(parent) = &filter.folder
-            && filter.cursor.is_none()
-        {
-            self.remote.folders(parent)?.folders
-        } else {
-            Vec::new()
+        let folders = match (&filter.folder, &filter.cursor) {
+            (Some(parent), None) => self.remote.folders(parent)?.folders,
+            _ => Vec::new(),
         };
         let page = if filter.folder.as_ref() == Some(&FolderPath::root()) {
-            ContainerPage {
-                containers: Vec::new(),
-                next_cursor: None,
-            }
+            ContainerPage::default()
         } else {
             self.remote.list(filter)?
         };

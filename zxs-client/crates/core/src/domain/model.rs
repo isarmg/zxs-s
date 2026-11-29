@@ -157,7 +157,7 @@ pub struct FolderPage {
     pub folders: Vec<Folder>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContainerPage {
     pub containers: Vec<Container>,

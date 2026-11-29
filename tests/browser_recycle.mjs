@@ -268,6 +268,62 @@ test("the recycle view restores history and confirms single and bulk purge", { t
   assert.equal(fixture.list("/disk0/已还原")[0].container_id, original.container_id);
 });
 
+for (const action of ["restore", "purge"]) {
+  test(`a stale recycle ${action} refreshes the list and keeps its dialog warning`, { timeout: 30_000 }, async t => {
+    const fixture = await startFixture(t);
+    const { browser, entrance, folder, source } = fixture;
+    const [file] = fixture.list(`/${folder}`);
+    const other = "仍在回收站.txt";
+    await writeFile(join(source, folder, other), "unrelated archive contents");
+    const { data: { container } } = fixture.cli(source, "commit", `${folder}/${other}`);
+    const { recycle } = fixture.cli(source, "recycle", "move", file.container_id);
+    fixture.cli(source, "recycle", "move", container.container_id);
+
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8_000);
+    const button = name => page.getByRole("button", { name, exact: true });
+    const row = name => page.locator("#rows tr").filter({ hasText: name });
+    const dialog = page.getByRole("dialog");
+    const restoring = action === "restore";
+    const label = restoring ? "还原" : "彻底删除";
+    const destination = "/disk0/从另一端还原";
+    const draft = "/disk0/工作区草稿目标";
+    await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+    await button("回收站").click();
+    await row(other).waitFor();
+    await row(file.name).getByRole("button", { name: label, exact: true }).click();
+
+    if (restoring) {
+      await dialog.getByRole("textbox", { name: "目标目录" }).fill(draft);
+      fixture.cli(source, "recycle", "purge", recycle.recycle_id);
+    } else {
+      fixture.cli(source, "restore", recycle.recycle_id, "--folder", destination);
+    }
+    assert.equal(await row(file.name).count(), 1);
+
+    const requests = [];
+    page.on("request", request => {
+      if (request.url().endsWith("/api")) requests.push(request.postDataJSON().action);
+    });
+    const missing = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === action);
+    await dialog.getByRole("button", { name: label, exact: true }).click();
+    assert.equal((await missing).status(), 404);
+    await dialog.getByRole("alert").getByText(/recycle entry not found/).waitFor();
+    await row(file.name).waitFor({ state: "detached" });
+    assert.equal(await row(other).count(), 1);
+    assert.deepEqual(requests, [action, "recycle_list"]);
+    assert.equal(await dialog.getByRole("heading").textContent(), restoring ? "还原文件" : "彻底删除");
+    if (restoring) {
+      assert.equal(await dialog.getByRole("textbox", { name: "目标目录" }).inputValue(), draft);
+    } else {
+      assert.equal(fixture.list(destination)[0].container_id, file.container_id);
+    }
+    assert.deepEqual(fixture.cli(source, "recycle", "ls").entries.map(entry => entry.container.container_id),
+      [container.container_id]);
+  });
+}
+
 test("recycle restoration preserves the suffix of recognized directory bundles", { timeout: 90_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, mirror, source } = fixture;

@@ -54,7 +54,13 @@ export function api(action, args = {}, expectedTarget = target) {
 
 async function update(app, action, args) {
   const origin = { target, dialog: getDialogVersion() };
-  const result = await api(action, args).catch(error => { if (origin.target === target) throw error; });
+  const result = await api(action, args).catch(async error => {
+    if (origin.target === target && app.state.view === "recycle" && error.status === 404 &&
+        args.id && ["restore", "purge"].includes(action)) {
+      await app.load(false, origin.dialog);
+    }
+    if (origin.target === target) throw error;
+  });
   if (origin.target === target && !result?.password_rejected) {
     await app.load(false, origin.dialog);
   }
