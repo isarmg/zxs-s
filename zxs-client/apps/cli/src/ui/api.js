@@ -55,13 +55,14 @@ export function api(action, args = {}, expectedTarget = target) {
 async function update(app, action, args) {
   const origin = { target, dialog: getDialogVersion() };
   const result = await api(action, args).catch(async error => {
-    if (origin.target === target && app.state.view === "recycle" && error.status === 404 &&
-        args.id && ["restore", "purge"].includes(action)) {
+    if (origin.target === target && error.status === 404 &&
+        ((app.state.view === "recycle" && args.id && ["restore", "purge"].includes(action)) ||
+         (app.state.view === "workspace" && ["checkout", "commit", "sync_delete"].includes(action)))) {
       await app.load(false, origin.dialog);
     }
     if (origin.target === target) throw error;
   });
-  if (origin.target === target && !result?.password_rejected) {
+  if (origin.target === target && !result?.password_rejected && (action !== "checkout" || app.state.view === "workspace")) {
     await app.load(false, origin.dialog);
   }
   return origin.target === target ? result : undefined;
@@ -77,10 +78,9 @@ export function recoverAfterReport(result, origin = target) {
 export async function checkout(app, id, { version = null, to = null, choice = "if_clean" } = {}) {
   const { state } = app;
   const origin = { target, detailRequest: state.detailRequest, checkoutRequest: ++state.checkoutRequest };
-  const dialogVersion = getDialogVersion();
   try {
-    const result = await api("checkout", { id, version, to, choice });
-    if (target === origin.target && state.view === "workspace") await app.load(false, dialogVersion);
+    const result = await update(app, "checkout", { id, version, to, choice });
+    if (!result) return;
     const message = version === null ? "已检出 " + result.local : "已恢复 v" + result.version + " 到工作区 · " + result.local;
     if (target === origin.target) show(message + (result.restored_from ? "，待提交" : "") + (result.backup ? "，备份位于 " + result.backup : ""));
   } catch (error) {

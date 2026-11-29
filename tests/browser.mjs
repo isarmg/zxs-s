@@ -2031,6 +2031,62 @@ test("workspace synchronization reports missing remote files from the parent vie
   assert.equal(requests("open").length, 1);
 });
 
+async function checkMissingWorkspaceFile(t, action) {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror, source } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const path = `${folder}/${file.name}`;
+  const local = join(mirror, path);
+  const draft = "unsubmitted content to preserve";
+  const submitting = action === "commit";
+  const deleting = action === "sync_delete";
+  await rm(join(mirror, folder, ".zxsignore"));
+  fixture.cli(mirror, "checkout", file.container_id);
+  if (submitting) await writeFile(local, draft);
+  else await rm(local);
+  fixture.cli(source, "recycle", "move", file.container_id);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = page.getByRole("row").filter({ has: button(file.name) });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await button("disk0").click();
+  await button("资料").click();
+  await row.getByText(submitting ? "有本地修改" : "本地缺失", { exact: true }).waitFor();
+  const browses = requests("browse_workspace").length;
+
+  const label = { checkout: "重新检出", commit: "提交", sync_delete: "同步删除" }[action];
+  const response = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+    reply.request().postDataJSON().action === action);
+  await row.getByRole("button", { name: label, exact: true }).click();
+  if (deleting) await dialog.getByRole("button", { name: "移入回收站", exact: true }).click();
+  assert.equal((await response).status(), 404);
+  await dialog.getByRole("alert").getByText(/远端文件当前不可用/).waitFor();
+  await dialog.getByRole("button", { name: deleting ? "取消" : "关闭", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  const tracked = fixture.cli(mirror, "status").entries.find(entry => entry.container_id === file.container_id);
+  assert.ok(tracked.remote_missing);
+  assert.ok(await row.getByText("远端当前不可用", { exact: true }).isVisible());
+  assert.ok(await row.getByRole("button", { name: "解除追踪", exact: true }).isVisible());
+  assert.ok(await row.getByRole("button", { name: "重新检出", exact: true }).isHidden());
+  assert.ok(await row.getByRole("button", { name: "同步删除", exact: true }).isHidden());
+  assert.ok(await row.getByRole("button", { name: "提交", exact: true }).isHidden());
+  assert.equal(requests("browse_workspace").length, browses + 1);
+  assert.equal(requests(action).length, 1);
+  if (submitting) assert.equal(await readFile(local, "utf8"), draft);
+  assert.equal(fixture.cli(source, "recycle", "ls").entries[0].container.container_id, file.container_id);
+}
+
+test("re-checkout of a remotely recycled file refreshes missing workspace actions", { timeout: 30_000 },
+  t => checkMissingWorkspaceFile(t, "checkout"));
+test("commit of a remotely recycled file refreshes missing workspace actions", { timeout: 30_000 },
+  t => checkMissingWorkspaceFile(t, "commit"));
+test("sync-delete of a remotely recycled file refreshes missing workspace actions", { timeout: 30_000 },
+  t => checkMissingWorkspaceFile(t, "sync_delete"));
+
 test("synchronizing an empty server directory reports success", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, mirror, source } = fixture;

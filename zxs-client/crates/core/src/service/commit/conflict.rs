@@ -43,7 +43,6 @@ impl Workspace {
                 same_name: current.container_id.clone(),
             },
         };
-        let already_present = job.file.matches_digest(&current.latest_blake3)?;
         if matches!(target, Target::New(_)) {
             if let Some(track) = self.db.track_for_container(&current.container_id)?
                 && track.path != *job.local
@@ -62,24 +61,26 @@ impl Workspace {
                 return Err(Error::CheckoutInterrupted);
             }
         }
-        if already_present {
+        if job.file.matches_digest(&current.latest_blake3)? {
             if matches!(job.contents.snapshot, crate::domain::Snapshot::Bundle(_)) {
                 crate::zip_bundle::require_bundle_suffix(current.name.as_str())?;
             }
             let (container, version) = job.remote.version(&current.container_id, None)?;
-            if current.folder != container.folder
-                || current.name.key() != container.name.key()
-                || current.latest_blake3 != version.blake3
+            if matches!(target, Target::Existing(_)) {
+                confirmation(&current, &container)?;
+            }
+            if current.latest_blake3 != version.blake3
+                || matches!(target, Target::New(_))
+                    && (current.folder != container.folder
+                        || current.name.key() != container.name.key())
             {
                 return Err(Error::CommitConflict(
                     "远端文件已更新或移动，请重新提交".into(),
                     conflict_target,
                 ));
             }
-            let commit = Commit { container, version };
             job.check_source()?;
-            self.record_commit(job, &commit)?;
-            return Ok(CommitOutcome::Committed(Box::new(commit)));
+            return self.record_commit(job, Commit { container, version });
         }
         if matches!(request.on_conflict, ConflictChoice::Append) {
             let sent = self.send(job, &Target::Existing(&current));

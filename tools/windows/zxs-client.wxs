@@ -12,7 +12,7 @@
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
 
     <Property Id="INSTALLFOLDER" Secure="yes">
-      <RegistrySearch Id="SavedInstallFolder" Root="HKCU" Key="Software\ZXS-S"
+      <RegistrySearch Id="SavedInstallFolder" Root="HKCU" Key="Software\zxs-s"
                       Name="InstallLocation" Type="raw" />
     </Property>
 
@@ -23,8 +23,8 @@
             <File Id="ZxsExecutable" Source="$(var.ZxsBinary)" Name="zxs-cli.exe" />
             <File Id="ProjectLicense" Source="$(var.LicenseText)" Name="LICENSE.txt" />
             <RemoveFolder Id="RemoveZxsInstall" On="uninstall" />
-            <RegistryValue Root="HKCU" Key="Software\ZXS-S" Name="Client" Type="integer" Value="1" KeyPath="yes" />
-            <RegistryValue Root="HKCU" Key="Software\ZXS-S" Name="InstallLocation"
+            <RegistryValue Root="HKCU" Key="Software\zxs-s" Name="Client" Type="integer" Value="1" KeyPath="yes" />
+            <RegistryValue Root="HKCU" Key="Software\zxs-s" Name="InstallLocation"
                            Type="string" Value="[INSTALLFOLDER]" />
           </Component>
         </Directory>
@@ -37,7 +37,7 @@
           <Shortcut Id="ZxsShortcut" Name="zxs-s" Target="[#ZxsExecutable]" Arguments="ui"
                     WorkingDirectory="INSTALLFOLDER" Icon="ZxsIcon.ico" IconIndex="0" />
           <RemoveFolder Id="RemoveZxsPrograms" On="uninstall" />
-          <RegistryValue Root="HKCU" Key="Software\ZXS-S" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+          <RegistryValue Root="HKCU" Key="Software\zxs-s" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
         </Component>
       </Directory>
     </StandardDirectory>

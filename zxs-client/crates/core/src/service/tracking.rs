@@ -25,11 +25,10 @@ impl Workspace {
         if expected.is_some() {
             self.track_at(&path, expected)?;
         }
-        if self.db.forget(&path)? {
-            Ok(())
-        } else {
-            Err(invalid("the local path is not tracked"))
+        if !self.db.forget(&path)? {
+            return Err(invalid("the local path is not tracked"));
         }
+        Ok(())
     }
 
     /// Moves a missing tracked entry to the server recycle bin.

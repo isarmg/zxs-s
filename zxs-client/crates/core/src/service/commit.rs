@@ -296,11 +296,10 @@ impl Workspace {
             ),
             Target::New(new) => job.remote.create(new, &mut job.file),
         }?;
-        self.record_commit(job, &commit)?;
-        Ok(CommitOutcome::Committed(Box::new(commit)))
+        self.record_commit(job, commit)
     }
 
-    fn record_commit(&self, job: &CommitJob<'_>, commit: &Commit) -> Result<()> {
+    fn record_commit(&self, job: &CommitJob<'_>, commit: Commit) -> Result<CommitOutcome> {
         let bundle = matches!(job.contents.snapshot, Snapshot::Bundle(_));
         let mirror = self.destination(&commit.container)?;
         let mirrored = job
@@ -323,7 +322,8 @@ impl Workspace {
                 ContentHashes::File(commit.version.blake3.clone())
             },
         };
-        self.db.save_track(&track, None)
+        self.db.save_track(&track, None)?;
+        Ok(CommitOutcome::Committed(Box::new(commit)))
     }
 }
 

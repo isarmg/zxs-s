@@ -975,6 +975,63 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual(t.http("GET", f"{versions}/3/payload", 200)[0], b"saved by another client")
         self.assertEqual(t.http("GET", f"{versions}/4/payload", 200)[0], b"append my changes")
 
+    def test_receipt_claim_asks_again_if_the_confirmed_path_changes_before_detail(self):
+        t = self.zxs
+        folder = "/disk1/Selected"
+        moves = [("draft.txt", "/disk2/Moved", "draft.txt"), ("plan.txt", folder, "PLAN.txt")]
+        for name, destination, renamed in moves:
+            with self.subTest(name=name):
+                cid = self.create(folder, name, b"v1")["container"]["container_id"]
+                detail = f"/containers/{cid}"
+                summary = f"/containers?ids={cid}"
+                requests = []
+                move_after_summary = False
+
+                def trace(request, response, _):
+                    nonlocal move_after_summary
+                    if request.path.startswith("/containers"):
+                        requests.append((request.command, request.path, response.status))
+                    if move_after_summary and request.path == summary:
+                        move_after_summary = False
+                        t.http("PATCH", detail, 200, {"folder": destination, "name": renamed})
+                    return True
+
+                with proxy_requests(t.port, trace) as endpoint:
+                    t.cli(t.b, "login", endpoint)
+                    local = self.checkout(cid)["local"]
+                    draft = b"same draft already published by another client"
+                    (t.b / local).write_bytes(draft)
+                    self.append(cid, 1, b"different v2")
+                    with ui(t.b, t.config) as action:
+                        with self.assertRaises(AssertionError) as first:
+                            action("commit", path=local, expected_container=cid, choice="stop")
+                        _, status, response = first.exception.args[0]
+                        self.assertEqual(status, 409)
+                        expected = json.loads(response)["expected_container"]
+                        self.assertEqual(expected, {"tracked": cid, "path": f"{folder}/{name}"})
+                        self.append(cid, 2, draft)
+
+                        requests.clear()
+                        move_after_summary = True
+                        with self.assertRaises(AssertionError) as moved:
+                            action("commit", path=local, expected_container=expected, choice="append")
+                        _, status, response = moved.exception.args[0]
+                        rejection = json.loads(response)
+                        updated = {"tracked": cid, "path": f"{destination}/{renamed}"}
+                        self.assertEqual((status, rejection["code"], rejection["expected_container"]),
+                                         (409, "commit_conflict", updated))
+                        self.assertIn(updated["path"], rejection["message"])
+                        reads = [("GET", summary, 200), ("GET", detail, 200)]
+                        self.assertEqual(requests, reads)
+
+                        requests.clear()
+                        receipt = action("commit", path=local, expected_container=updated, choice="append")
+                        self.assertEqual((receipt["outcome"], receipt["data"]["version"]["version"]),
+                                         ("committed", 3))
+                        self.assertEqual(requests, reads)
+                self.assertEqual((t.b / local).read_bytes(), draft)
+                self.assertEqual(self.detail(cid)["container"]["latest_version"], 3)
+
     def test_directory_bundle_content_claim_requires_remote_zip_suffix(self):
         t = self.zxs
         local = t.b / "disk1/project.ZIP"
