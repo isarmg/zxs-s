@@ -14,6 +14,10 @@
 
 可重复传入 `--suite`。Python 需要 3.11 或更新版本。集成与浏览器测试使用 `rust` 生成的调试二进制。外部构建可通过 `ZXS_SERVER_BIN`、`ZXS_CLIENT_BIN` 和 `ZXS_PREPARE_BIN` 指定绝对路径。跨文件系统用例检查回收根与临时工作区分属不同文件系统。
 
+ZIP64 大成员用例单独运行，不纳入默认 CI。先完成 Rust 构建，再在 Linux 上运行
+`TMPDIR=/path/to/scratch python3 tests/zip64_bundle.py`。临时盘需支持稀疏文件并至少空闲 6 GiB。
+用例提交、检出一个超过 4 GiB 的文件，并核对完整 SHA-256。
+
 Chromium 需要 Node.js 22 及 Playwright。使用项目锁定的测试依赖，也可用 `ZXS_CHROMIUM_EXECUTABLE` 指定已安装的 Chromium。
 
 ```sh

@@ -61,5 +61,9 @@ jobs:
       - run: rustc --version
       - name: Verify and build the desktop client and disk preparation tool
         run: python tests/run.py --suite rust
+      - name: Verify Windows client runtime imports
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/check_windows_runtime.ps1 -Binary zxs-client/target/debug/zxs-cli.exe
       - name: Verify native workspace and disk preparation
         run: python tests/run.py --suite desktop

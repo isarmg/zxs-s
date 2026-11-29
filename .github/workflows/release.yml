@@ -89,6 +89,7 @@ jobs:
         if: matrix.target == 'x86_64-pc-windows-msvc' && !startsWith(github.ref_name, 'prepare-v')
         shell: pwsh
         run: |
+          ./tools/check_windows_runtime.ps1 -Binary zxs-client/target/x86_64-pc-windows-msvc/release/zxs-cli.exe
           $wix = Join-Path $env:RUNNER_TEMP wix
           dotnet tool install --tool-path $wix wix --version 5.0.2
           if ($LASTEXITCODE -ne 0) { throw 'Could not install WiX.' }
