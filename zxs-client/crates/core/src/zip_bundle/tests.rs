@@ -7,7 +7,7 @@ use std::{
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
-    domain::{ContentHashes, EntryKind, Error, LocalPath, Member, Result, Snapshot, invalid},
+    domain::{ContentHashes, EntryKind, Error, LocalPath, Result, Snapshot, invalid},
     store::{
         digest,
         layout::{Layout, TempDir, parent, publish_staged_file, same_existing_path},
@@ -16,7 +16,8 @@ use crate::{
 
 use super::{
     Bundle, collect, finish_bundle, manifest_path, pack, plan_bundle, plan_retirement,
-    retain_members, rules::collect_backup,
+    retain_members,
+    rules::{Rules, ScannedMember, inventory},
 };
 
 #[test]
@@ -33,15 +34,18 @@ fn bundle_is_deterministic_and_honors_only_the_manifest() -> Result<()> {
     fs::write(root.join("keep.tmp"), "include")?;
     fs::write(root.join("visible.txt"), "include")?;
     let members = required_members(&root)?;
-    let names: Vec<_> = members.iter().map(|item| item.path.as_str()).collect();
+    let names: Vec<_> = members
+        .iter()
+        .map(|(member, _)| member.path.as_str())
+        .collect();
     assert_eq!(
         names,
         [".gitignore", ".zxsignore", "keep.tmp", "visible.txt"]
     );
     let first = stage.child("first.zip");
     let second = stage.child("second.zip");
-    pack(&root, &members, &first)?;
-    pack(&root, &members, &second)?;
+    pack(&members, &first)?;
+    pack(&members, &second)?;
     assert_eq!(fs::read(&first)?, fs::read(second)?);
     let mut archive = ZipArchive::new(File::open(first)?)?;
     let mut manifest = archive.by_index(0)?;
@@ -63,9 +67,9 @@ fn pack_requires_a_regular_manifest_with_the_canonical_name() -> Result<()> {
     let mut members = required_members(&root)?;
     let mut manifest = members.remove(0);
     let mut wrong_case = manifest.clone();
-    wrong_case.path = LocalPath::parse(".ZXSIGNORE")?;
-    manifest.kind = EntryKind::Directory;
-    manifest.stamp = None;
+    wrong_case.0.path = LocalPath::parse(".ZXSIGNORE")?;
+    manifest.0.kind = EntryKind::Directory;
+    manifest.0.stamp = None;
 
     for (archive, entry) in [
         ("missing.zip", None),
@@ -75,12 +79,52 @@ fn pack_requires_a_regular_manifest_with_the_canonical_name() -> Result<()> {
         let mut entries = members.clone();
         entries.extend(entry);
         assert!(matches!(
-            pack(&root, &entries, &stage.child(archive)),
+            pack(&entries, &stage.child(archive)),
             Err(Error::Invalid(message)) if message.contains("regular root file named .zxsignore")
         ));
     }
     assert_eq!(fs::read(root.join(".zxsignore"))?, b"private.local\n");
     assert_eq!(fs::read(root.join("public.txt"))?, b"article");
+    Ok(())
+}
+
+#[test]
+fn pack_uses_observed_spelling_and_still_checks_source_ancestors() -> Result<()> {
+    let stage = TempDir::create(&std::env::temp_dir())?;
+    let root = stage.child("source");
+    let folder = root.join("Cafe\u{301}");
+    fs::create_dir_all(&folder)?;
+    fs::write(root.join(".zxsignore"), b"")?;
+    let original = folder.join("re\u{301}sume\u{301}.txt");
+    fs::write(&original, b"selected")?;
+    let members = required_members(&root)?;
+    let alias = folder.join("résumé.txt");
+    if !alias.try_exists()? {
+        fs::write(&alias, b"parallel")?;
+        File::options()
+            .write(true)
+            .open(alias)?
+            .set_modified(fs::metadata(&original)?.modified()?)?;
+        assert!(required_members(&root).is_err());
+    }
+
+    let archive = stage.child("packed.zip");
+    pack(&members, &archive)?;
+    let mut archive = ZipArchive::new(File::open(archive)?)?;
+    let mut contents = Vec::new();
+    archive
+        .by_name("Café/résumé.txt")?
+        .read_to_end(&mut contents)?;
+    assert_eq!(contents, b"selected");
+
+    #[cfg(unix)]
+    {
+        let relocated = stage.child("outside");
+        fs::rename(&folder, &relocated)?;
+        std::os::unix::fs::symlink(relocated, &folder)?;
+        assert!(matches!(pack(&members, &stage.child("rejected.zip")),
+            Err(Error::SymbolicLink(path)) if path == folder));
+    }
     Ok(())
 }
 
@@ -93,9 +137,9 @@ fn backup_without_manifest_skips_workspace_metadata() -> Result<()> {
     fs::write(root.join(".zxs/internal"), "metadata")?;
     fs::write(root.join("new.txt"), "edit to preserve")?;
     assert!(manifest_path(&root)?.is_none());
-    let members = collect_backup(&root)?;
+    let members = inventory(&root, &Rules::from_file(&root)?)?;
     assert_eq!(members.len(), 1);
-    assert_eq!(members[0].path.as_str(), "new.txt");
+    assert_eq!(members[0].0.path.as_str(), "new.txt");
     Ok(())
 }
 
@@ -194,7 +238,7 @@ fn incremental_checkout_keeps_locally_ignored_files() -> Result<()> {
     fs::write(local.join("notes.local"), b"previous tracked content")?;
     fs::write(local.join("remove.txt"), b"removed upstream")?;
     fs::write(local.join("keep.txt"), b"old version")?;
-    let previous = Snapshot::Bundle(required_members(&local)?);
+    let previous = required_snapshot(&local)?;
     fs::write(local.join(".zxsignore"), b"*.local\n")?;
     fs::write(local.join("notes.local"), b"local edit to preserve")?;
 
@@ -202,7 +246,7 @@ fn incremental_checkout_keeps_locally_ignored_files() -> Result<()> {
     fs::write(remote.join("new.local"), b"newly included member")?;
     fs::write(remote.join("keep.txt"), b"new version")?;
     let archive = stage.child("incoming.zip");
-    pack(&remote, &required_members(&remote)?, &archive)?;
+    pack(&required_members(&remote)?, &archive)?;
     let mut bundle = Bundle::open(&archive)?.ok_or_else(|| invalid("expected a test bundle"))?;
 
     let expanded = stage.child("expanded");
@@ -240,9 +284,9 @@ fn case_only_member_renames_distinguish_aliases_from_separate_entries() -> Resul
         fs::write(source, b"old contents")?;
         fs::write(target, b"incoming contents")?;
     }
-    let previous = Snapshot::Bundle(required_members(&local)?);
+    let previous = required_snapshot(&local)?;
     let archive = stage.child("incoming.zip");
-    pack(&remote, &required_members(&remote)?, &archive)?;
+    pack(&required_members(&remote)?, &archive)?;
     let mut bundle = Bundle::open(&archive)?.ok_or_else(|| invalid("expected a test bundle"))?;
 
     for (index, (old, new)) in changes.iter().enumerate() {
@@ -273,8 +317,16 @@ fn case_only_member_renames_distinguish_aliases_from_separate_entries() -> Resul
     finish_bundle(&local, &plan, Some((&stage, Some(&stage.child("backup")))))?;
     let members = required_members(&local)?;
     for (old, new) in changes {
-        assert!(!members.iter().any(|member| member.path.as_str() == old));
-        assert!(members.iter().any(|member| member.path.as_str() == new));
+        assert!(
+            !members
+                .iter()
+                .any(|(member, _)| member.path.as_str() == old)
+        );
+        assert!(
+            members
+                .iter()
+                .any(|(member, _)| member.path.as_str() == new)
+        );
         assert_eq!(fs::read(local.join(new))?, b"incoming contents");
     }
     Ok(())
@@ -303,7 +355,7 @@ fn repeated_checkout_keeps_distinct_legacy_unicode_spellings() -> Result<()> {
         return Ok(());
     }
     fs::write(local.join(names[1]), names[1].as_bytes())?;
-    let previous = Snapshot::Bundle(required_members(&local)?);
+    let previous = required_snapshot(&local)?;
     for retry in [false, true] {
         let expanded = stage.child(if retry { "retry" } else { "expanded" });
         let plan = plan_bundle(&local, &expanded, &mut bundle, Some(&previous), retry)?;
@@ -316,7 +368,14 @@ fn repeated_checkout_keeps_distinct_legacy_unicode_spellings() -> Result<()> {
     Ok(())
 }
 
-fn required_members(root: &Path) -> Result<Vec<Member>> {
+fn required_members(root: &Path) -> Result<Vec<ScannedMember>> {
     let manifest = manifest_path(root)?.ok_or_else(|| invalid("test bundle missing manifest"))?;
     collect(root, &manifest)
+}
+
+fn required_snapshot(root: &Path) -> Result<Snapshot> {
+    let entries = required_members(root)?;
+    Ok(Snapshot::Bundle(
+        entries.into_iter().map(|(member, _)| member).collect(),
+    ))
 }

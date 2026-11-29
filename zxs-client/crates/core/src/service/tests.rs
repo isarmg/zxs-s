@@ -480,5 +480,6 @@ fn fixture_track(path: &str, snapshot: Snapshot) -> Result<Track> {
 fn required_members(path: &std::path::Path) -> Result<Vec<crate::domain::Member>> {
     let manifest = crate::zip_bundle::manifest_path(path)?
         .ok_or_else(|| invalid("test bundle missing manifest"))?;
-    crate::zip_bundle::collect(path, &manifest)
+    let entries = crate::zip_bundle::collect(path, &manifest)?;
+    Ok(entries.into_iter().map(|(member, _)| member).collect())
 }

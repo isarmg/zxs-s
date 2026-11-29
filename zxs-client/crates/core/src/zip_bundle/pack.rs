@@ -8,12 +8,10 @@ use std::{
 use rayon::prelude::*;
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
+use super::rules::{ScannedMember, check_source};
 use crate::{
-    domain::{BUFFER, Blake3Hash, Error, Member, MemberHashes, Result, Stamp, invalid},
-    store::{
-        digest,
-        layout::{IGNORE_FILE, checked_join},
-    },
+    domain::{BUFFER, Blake3Hash, Error, MemberHashes, Result, Stamp, invalid},
+    store::{digest, layout::IGNORE_FILE},
 };
 
 const SMALL: u64 = BUFFER as u64;
@@ -25,48 +23,46 @@ static PACKERS: LazyLock<std::result::Result<rayon::ThreadPool, rayon::ThreadPoo
         rayon::ThreadPoolBuilder::new().num_threads(threads).build()
     });
 
-pub fn pack(root: &Path, members: &[Member], destination: &Path) -> Result<MemberHashes> {
+pub fn pack(members: &[ScannedMember], destination: &Path) -> Result<MemberHashes> {
     let missing_manifest = || invalid("a bundle requires a regular root file named .zxsignore");
     let manifest = members
         .iter()
-        .find(|member| member.path.as_str() == IGNORE_FILE)
+        .find(|member| member.0.path.as_str() == IGNORE_FILE)
         .ok_or_else(missing_manifest)?;
     let output = OpenOptions::new()
         .create_new(true)
         .write(true)
         .open(destination)?;
     let mut writer = ZipWriter::new(output);
-    let hash =
-        write_member(&mut writer, root, manifest, 64 * 1024)?.ok_or_else(missing_manifest)?;
-    let mut hashes = MemberHashes::from([(manifest.path.clone(), hash)]);
+    let hash = write_member(&mut writer, manifest, 64 * 1024)?.ok_or_else(missing_manifest)?;
+    let mut hashes = MemberHashes::from([(manifest.0.path.clone(), hash)]);
     let mut batch = Vec::new();
     let mut bytes = 0;
     for member in members
         .iter()
-        .filter(|member| member.path.as_str() != IGNORE_FILE)
+        .filter(|member| member.0.path.as_str() != IGNORE_FILE)
     {
-        let size = member.stamp.as_ref().map_or(0, |stamp| stamp.size);
+        let size = member.0.stamp.as_ref().map_or(0, |stamp| stamp.size);
         if size > SMALL || bytes + size > WINDOW || batch.len() >= 512 {
-            write_batch(root, &batch, &mut writer, &mut hashes)?;
+            write_batch(&batch, &mut writer, &mut hashes)?;
             batch.clear();
             bytes = 0;
         }
         if size > SMALL {
-            let hash = write_member(&mut writer, root, member, BUFFER)?;
-            hashes.extend(hash.map(|hash| (member.path.clone(), hash)));
+            let hash = write_member(&mut writer, member, BUFFER)?;
+            hashes.extend(hash.map(|hash| (member.0.path.clone(), hash)));
         } else {
             batch.push(member);
             bytes += size;
         }
     }
-    write_batch(root, &batch, &mut writer, &mut hashes)?;
+    write_batch(&batch, &mut writer, &mut hashes)?;
     writer.finish()?.sync_all()?;
     Ok(hashes)
 }
 
 fn write_batch(
-    root: &Path,
-    members: &[&Member],
+    members: &[&ScannedMember],
     writer: &mut ZipWriter<File>,
     hashes: &mut MemberHashes,
 ) -> Result<()> {
@@ -80,28 +76,28 @@ fn write_batch(
         members
             .par_iter()
             .map(|member| {
-                let size = usize::try_from(member.stamp.as_ref().map_or(0, |stamp| stamp.size))
+                let size = usize::try_from(member.0.stamp.as_ref().map_or(0, |stamp| stamp.size))
                     .map_err(|_| invalid("bundle member exceeds addressable memory"))?;
                 let capacity = size + size / 32 + 16 * 1024;
                 let mut writer = ZipWriter::new(Cursor::new(Vec::with_capacity(capacity)));
-                let hash = write_member(&mut writer, root, member, 64 * 1024)?;
+                let hash = write_member(&mut writer, member, 64 * 1024)?;
                 Ok((writer.finish()?, hash))
             })
             .collect::<Result<Vec<_>>>()
     })?;
     for (member, (mini, hash)) in members.iter().zip(chunks) {
         writer.merge_archive(ZipArchive::new(mini)?)?;
-        hashes.extend(hash.map(|hash| (member.path.clone(), hash)));
+        hashes.extend(hash.map(|hash| (member.0.path.clone(), hash)));
     }
     Ok(())
 }
 
 fn write_member<W: Write + Seek>(
     writer: &mut ZipWriter<W>,
-    root: &Path,
-    member: &Member,
+    source: &ScannedMember,
     buffer: usize,
 ) -> Result<Option<Blake3Hash>> {
+    let (member, path) = source;
     let mut options = SimpleFileOptions::default().last_modified_time(DateTime::default());
     let Some(stamp) = &member.stamp else {
         writer.add_directory(
@@ -117,16 +113,16 @@ fn write_member<W: Write + Seek>(
         .compression_method(CompressionMethod::Deflated)
         .compression_level(Some(1))
         .unix_permissions(0o644);
-    let path = checked_join(root, &member.path)?;
-    let file = File::open(&path)?;
+    check_source(path, member.path.depth())?;
+    let file = File::open(path)?;
     let current = Stamp::from_metadata(&file.metadata()?)?;
     if stamp != &current {
-        return Err(changed(&path));
+        return Err(changed(path));
     }
     writer.start_file(member.path.as_str(), options)?;
     let (written, hash) = digest::copy(file, writer, buffer.min(digest::buffer_size(stamp.size)))?;
-    if written != stamp.size || crate::store::layout::stamp(&path)? != current {
-        return Err(changed(&path));
+    if written != stamp.size || crate::store::layout::stamp(path)? != current {
+        return Err(changed(path));
     }
     Ok(Some(hash))
 }

@@ -106,7 +106,7 @@ fn inspect_track(layout: &Layout, track: &Track, invalid_as_modified: bool) -> R
             if let Some(manifest) = zip_bundle::manifest_path(&target)?
                 && match zip_bundle::collect(&target, &manifest) {
                     Err(Error::Invalid(_)) if invalid_as_modified => false,
-                    members => members? == *previous,
+                    members => members?.iter().map(|(member, _)| member).eq(previous),
                 } =>
         {
             FileState::Clean

@@ -27,11 +27,11 @@ pub enum Checkout {
 }
 
 pub fn plan_retirement(root: &Path, verified: Option<&ContentHashes>) -> Result<BundlePlan> {
-    let members = super::rules::collect_backup(root)?;
+    let members = super::rules::inventory(root, &Rules::from_file(root)?)?;
     let expected = members.len();
     let mut files = BTreeMap::new();
     let mut directories = Vec::new();
-    for Member { path, kind, .. } in members {
+    for (Member { path, kind, .. }, _) in members {
         match kind {
             EntryKind::Directory => directories.push(path),
             EntryKind::File => {

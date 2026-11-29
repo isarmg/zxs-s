@@ -262,7 +262,8 @@ impl Workspace {
                 let members = zip_bundle::collect(path, &manifest)?;
                 let stage = self.layout.staged()?;
                 let archive = stage.child("bundle.zip");
-                let hashes = zip_bundle::pack(path, &members, &archive)?;
+                let hashes = zip_bundle::pack(&members, &archive)?;
+                let members = members.into_iter().map(|(member, _)| member).collect();
                 Ok(Contents {
                     path: archive,
                     snapshot: Snapshot::Bundle(members),

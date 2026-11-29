@@ -124,8 +124,6 @@ fn manifest(zip: &mut ZipArchive<impl Read + Seek>) -> Result<Option<Rules>> {
     let file = zip.by_index(0)?;
     if file.name() != IGNORE_FILE
         || file.header_start() != 0
-        || file.is_dir()
-        || file.is_symlink()
         || file
             .unix_mode()
             .is_some_and(|mode| !matches!(mode & 0o170_000, 0 | 0o100_000))
@@ -150,7 +148,13 @@ fn inventory(
     if zip.len() > ENTRY_LIMIT {
         return Err(invalid("目录包超过 200,000 项"));
     }
-    let limit = extraction_limit()?;
+    let limit = match std::env::var("ZXS_MAX_BUNDLE_BYTES") {
+        Ok(value) => value
+            .parse::<u64>()
+            .map_err(|_| invalid("ZXS_MAX_BUNDLE_BYTES must be a byte count"))?,
+        Err(std::env::VarError::NotPresent) => BYTE_LIMIT,
+        Err(error) => return Err(invalid(error.to_string())),
+    };
     let mut total = 0u64;
     let mut members = BTreeMap::new();
     let mut known = HashMap::new();
@@ -183,16 +187,6 @@ fn inventory(
     Ok((members, total))
 }
 
-fn extraction_limit() -> Result<u64> {
-    match std::env::var("ZXS_MAX_BUNDLE_BYTES") {
-        Ok(value) => value
-            .parse::<u64>()
-            .map_err(|_| invalid("ZXS_MAX_BUNDLE_BYTES must be a byte count")),
-        Err(std::env::VarError::NotPresent) => Ok(BYTE_LIMIT),
-        Err(error) => Err(invalid(error.to_string())),
-    }
-}
-
 fn archive_member(
     file: &zip::read::ZipFile<'_, impl Read>,
     index: usize,
@@ -200,7 +194,14 @@ fn archive_member(
     let raw =
         std::str::from_utf8(file.name_raw()).map_err(|_| invalid("ZIP paths must be UTF-8"))?;
     let directory = file.is_dir();
-    let path = member_path(raw, directory)?;
+    let path = LocalPath::parse(if directory {
+        raw.strip_suffix('/').unwrap_or(raw)
+    } else {
+        raw
+    })?;
+    if path.is_root() {
+        return Err(invalid(format!("unsafe ZIP entry: {raw}")));
+    }
     let kind = if directory {
         EntryKind::Directory
     } else {
@@ -221,16 +222,4 @@ fn archive_member(
         kind,
     };
     Ok((path, member))
-}
-
-fn member_path(raw: &str, directory: bool) -> Result<LocalPath> {
-    let path = LocalPath::parse(if directory {
-        raw.strip_suffix('/').unwrap_or(raw)
-    } else {
-        raw
-    })?;
-    if path.is_root() {
-        return Err(invalid(format!("unsafe ZIP entry: {raw}")));
-    }
-    Ok(path)
 }

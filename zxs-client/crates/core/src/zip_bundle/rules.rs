@@ -30,23 +30,20 @@ impl Rules {
         let text = std::str::from_utf8(bytes).map_err(|_| invalid(".zxsignore must be UTF-8"))?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut builder = GitignoreBuilder::new("");
+        let invalid_rule = |error| invalid(format!(".zxsignore: {error}"));
         for line in text.nfc().collect::<String>().lines() {
-            builder
-                .add_line(None, line)
-                .map_err(|error| invalid(format!(".zxsignore: {error}")))?;
+            builder.add_line(None, line).map_err(invalid_rule)?;
         }
-        builder
-            .build()
-            .map(|rules| Self(rules, blake3::hash(bytes)))
-            .map_err(|error| invalid(format!(".zxsignore: {error}")))
+        let rules = builder.build().map_err(invalid_rule)?;
+        Ok(Self(rules, blake3::hash(bytes)))
     }
 
     pub(super) fn check_replacement(&self, root: &Path, next: &Self) -> Result<()> {
         if self.0.num_ignores() != 0
             && self.1 != next.1
-            && let Some(member) = inventory(root, next)?
+            && let Some((member, _)) = inventory(root, next)?
                 .into_iter()
-                .find(|member| self.ignores(&member.path, member.kind == EntryKind::Directory))
+                .find(|(member, _)| self.ignores(&member.path, member.kind == EntryKind::Directory))
         {
             return Err(Error::LocalConflict(format!(
                 "新忽略规则将纳入本地文件：{}",
@@ -92,20 +89,28 @@ pub fn manifest_path(root: &Path) -> Result<Option<PathBuf>> {
     Ok((kind(&path)? == Some(EntryKind::File)).then_some(path))
 }
 
-pub fn collect(root: &Path, manifest: &Path) -> Result<Vec<Member>> {
+pub type ScannedMember = (Member, PathBuf);
+
+pub(super) fn check_source(source: &Path, depth: usize) -> Result<()> {
+    for path in source.ancestors().take(depth) {
+        kind(path)?;
+    }
+    Ok(())
+}
+
+pub fn collect(root: &Path, manifest: &Path) -> Result<Vec<ScannedMember>> {
     inventory(root, &Rules::from_bytes(&read_small(manifest)?)?)
 }
 
-pub fn collect_backup(root: &Path) -> Result<Vec<Member>> {
-    inventory(root, &Rules::from_file(root)?)
-}
-
-fn inventory(root: &Path, rules: &Rules) -> Result<Vec<Member>> {
+pub(super) fn inventory(root: &Path, rules: &Rules) -> Result<Vec<ScannedMember>> {
     let mut members = Vec::new();
     scan(root, &LocalPath::parse(".")?, rules, &mut members)?;
-    members.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+    members.sort_unstable_by(|left, right| left.0.path.cmp(&right.0.path));
     let mut keys = HashSet::new();
-    if members.iter().any(|item| !keys.insert(item.path.key())) {
+    if members
+        .iter()
+        .any(|(member, _)| !keys.insert(member.path.key()))
+    {
         return Err(invalid(
             "bundle contains paths that differ only by letter case",
         ));
@@ -113,8 +118,13 @@ fn inventory(root: &Path, rules: &Rules) -> Result<Vec<Member>> {
     Ok(members)
 }
 
-fn scan(root: &Path, current: &LocalPath, rules: &Rules, members: &mut Vec<Member>) -> Result<()> {
-    for entry in fs::read_dir(crate::store::layout::checked_join(root, current)?)? {
+fn scan(
+    directory: &Path,
+    current: &LocalPath,
+    rules: &Rules,
+    members: &mut Vec<ScannedMember>,
+) -> Result<()> {
+    for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let name = entry
             .file_name()
@@ -136,25 +146,28 @@ fn scan(root: &Path, current: &LocalPath, rules: &Rules, members: &mut Vec<Membe
         if rules.ignores(&relative, file_type.is_dir()) {
             continue;
         }
-        if file_type.is_dir() {
-            members.push(Member {
-                path: relative.clone(),
-                kind: EntryKind::Directory,
-                stamp: None,
-            });
-            scan(root, &relative, rules, members)?;
+        let source = entry.path();
+        let kind = if file_type.is_dir() {
+            check_source(&source, relative.depth())?;
+            scan(&source, &relative, rules, members)?;
+            EntryKind::Directory
         } else if file_type.is_file() {
-            members.push(Member {
-                path: relative,
-                kind: EntryKind::File,
-                stamp: Some(Stamp::from_metadata(&entry.metadata()?)?),
-            });
+            EntryKind::File
         } else {
             return Err(invalid(format!(
                 "unsupported bundle entry {}",
-                entry.path().display()
+                source.display()
             )));
-        }
+        };
+        let stamp = (kind == EntryKind::File)
+            .then(|| Stamp::from_metadata(&entry.metadata()?))
+            .transpose()?;
+        let member = Member {
+            path: relative,
+            kind,
+            stamp,
+        };
+        members.push((member, source));
     }
     Ok(())
 }
