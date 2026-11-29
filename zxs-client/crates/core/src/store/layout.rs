@@ -12,7 +12,9 @@ mod case_move;
 mod checkout;
 mod publication;
 mod spelling;
-pub use publication::{move_new, publish_staged_file, sync_directory, sync_parent};
+pub use publication::{
+    move_checked_file, move_new, publish_staged_file, sync_directory, sync_parent,
+};
 use spelling::join_spelling;
 pub use spelling::{check_unique_name, checked_join};
 

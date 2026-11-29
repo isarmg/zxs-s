@@ -92,6 +92,7 @@ async function load(append = false, version = getDialogVersion()) {
     if (id !== state.listRequest) return;
     state.search = Boolean(q || tag);
     state.workspaceBundle = state.view === "workspace" && page.mode === "bundle" ? page : null;
+    if (state.view === "workspace" && page.mode === "changes") updateBundleWarnings(page.bundle_warnings);
     state.cursor = state.view === "workspace" ? null : page.next_cursor;
     renderList(app, page, append);
     $("purge-all").hidden = state.view !== "recycle" || !$("rows").rows.length;
@@ -112,6 +113,18 @@ async function load(append = false, version = getDialogVersion()) {
   } finally {
     if (id === state.listRequest) $("table").removeAttribute("aria-busy");
   }
+}
+
+function updateBundleWarnings(warnings) {
+  const key = path => path.toLowerCase().normalize("NFC");
+  const folder = key(state.folder);
+  const prefix = folder === "." ? "" : folder + "/";
+  const current = new Set(warnings.map(key));
+  state.bundleWarnings = state.bundleWarnings.filter(warning => {
+    const path = key(warning);
+    const parent = path.slice(0, path.lastIndexOf("/") + 1);
+    return current.has(path) || (path !== folder && parent !== prefix);
+  });
 }
 
 async function recoverConnection(current) {

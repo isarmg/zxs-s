@@ -5,8 +5,8 @@ use crate::{
     store::{
         digest,
         layout::{
-            TempDir, checked_join, kind, move_new, publish_staged_file, stamp, sync_directory,
-            sync_parent,
+            TempDir, checked_join, kind, move_checked_file, publish_staged_file, stamp,
+            sync_directory, sync_parent,
         },
     },
 };
@@ -73,17 +73,16 @@ pub fn finish_bundle(
 
 pub fn retain_members(root: &Path, plan: &BundlePlan, backup: Option<&Path>) -> Result<()> {
     for (member, change) in &plan.files {
-        if change.old.is_none() || change.old == change.new {
+        let Some(expected) = change.old.as_ref().filter(|_| change.old != change.new) else {
             continue;
-        }
+        };
         let target = checked_join(root, member)?;
+        let backup = backup.ok_or_else(|| edited(&target))?;
         if kind(&target)? != Some(EntryKind::File)
-            || change.old.as_ref() != Some(&digest::file(&target)?)
+            || !move_checked_file(&target, &checked_join(backup, member)?, expected)?
         {
             return Err(edited(&target));
         }
-        let backup = backup.ok_or_else(|| edited(&target))?;
-        move_new(&target, &checked_join(backup, member)?)?;
     }
     for member in &plan.remove_directories {
         remove_empty(&checked_join(root, member)?)?;

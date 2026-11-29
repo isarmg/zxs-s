@@ -114,3 +114,74 @@ fn a_tracked_zip_file_does_not_own_a_directory_that_appears_during_checkout() ->
     assert_eq!(fs::read(&unrelated)?, b"local directory contents");
     Ok(())
 }
+
+#[test]
+fn retirement_preserves_an_editor_replacement_without_installing_the_download() -> Result<()> {
+    let temporary = TempDir::create(&std::env::temp_dir())?;
+    let root = temporary.child("workspace");
+    fs::create_dir(&root)?;
+    let workspace = Workspace::open(&root)?;
+    let local = "disk1/notes.txt".to_owned().try_into()?;
+    let path = workspace.layout.path(&local)?;
+    fs::create_dir_all(parent(&path)?)?;
+    fs::write(&path, b"original")?;
+    let remote = Remote::connect("http://127.0.0.1")?;
+    let id = ContainerId::parse("a".repeat(32))?;
+    let version = DownloadVersion {
+        number: VersionNum::new(2)?,
+        blake3: Blake3Hash::parse(blake3::hash(b"download").to_hex().to_string())?,
+        size: None,
+    };
+    let track = Track {
+        path: local,
+        endpoint: remote.endpoint().into(),
+        container_id: id.clone(),
+        version: VersionNum::new(1)?,
+        snapshot: Snapshot::File(stamp(&path)?),
+        hashes: ContentHashes::File(digest::file(&path)?),
+        remote_missing: false,
+        mirrored: true,
+        remote_blake3: None,
+        restored_from: None,
+    };
+    workspace.db.save_track(&track, None)?;
+    let job = Publication {
+        remote: &remote,
+        id,
+        install: Install {
+            path: path.clone(),
+            local: track.path.clone(),
+            previous: Some(track),
+            source: Some(path.clone()),
+            kind: EntryKind::File,
+            choice: Checkout::Sync,
+            accept_untracked: false,
+            interrupted: None,
+            mirrored: true,
+        },
+        version: &version,
+        restored_against: None,
+    };
+    let retirement = workspace.prepare_retirement(&job.install)?;
+    assert!(retirement.is_some());
+    let backup =
+        workspace.start_publication(&job, retirement.as_ref().map(|r| r.backup.as_path()))?;
+    let edited = path.with_extension("save");
+    fs::write(&edited, b"late editor save")?;
+    fs::rename(edited, &path)?;
+
+    assert!(matches!(
+        workspace.retire_for_install(&job, retirement, backup.as_deref()),
+        Err(Error::CheckoutConflict)
+    ));
+    assert_eq!(fs::read(&path)?, b"late editor save");
+    assert!(workspace.db.interrupted_checkout(&job.id)?.is_none());
+    assert_eq!(
+        workspace
+            .db
+            .track(&job.install.local)?
+            .map(|track| track.version),
+        Some(VersionNum::new(1)?)
+    );
+    Ok(())
+}

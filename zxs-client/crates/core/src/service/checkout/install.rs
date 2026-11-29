@@ -5,11 +5,14 @@ use std::{
 };
 
 use crate::{
-    domain::{Blake3Hash, BundlePlan, ContentHashes, Snapshot, invalid},
+    domain::{Blake3Hash, BundlePlan, ContentHashes, FileState, Snapshot, invalid},
     service::inspect,
     store::{
         digest,
-        layout::{TempDir, check_unique_name, kind, move_new, parent, publish_staged_file, stamp},
+        layout::{
+            TempDir, check_unique_name, kind, move_checked_file, move_new, parent,
+            publish_staged_file, stamp,
+        },
     },
     transport::DownloadVersion,
     zip_bundle::{self, Bundle, Checkout},
@@ -32,6 +35,7 @@ struct Retirement {
     source: PathBuf,
     backup: PathBuf,
     bundle: Option<BundlePlan>,
+    expected_file: Option<Blake3Hash>,
 }
 
 impl Workspace {
@@ -64,7 +68,11 @@ impl Workspace {
     ) -> Result<CheckoutResult> {
         let path = &job.install.path;
         let hash = &job.version.blake3;
-        let current = if kind(path)? == Some(EntryKind::File) {
+        let verify_after_move = job.install.choice != Checkout::Backup
+            && job.install.prior_here().is_some_and(
+                |track| matches!(&track.hashes, ContentHashes::File(old) if old != hash),
+            );
+        let current = if !verify_after_move && kind(path)? == Some(EntryKind::File) {
             Some(digest::file(path)?)
         } else {
             None
@@ -78,9 +86,7 @@ impl Workspace {
                 &job,
                 retirement.as_ref().map(|entry| entry.backup.as_path()),
             )?;
-            if let Some(retirement) = retirement {
-                retirement.apply()?;
-            }
+            self.retire_for_install(&job, retirement, backup.as_deref())?;
             fs::create_dir_all(parent(path)?)?;
             let result = publish_staged_file(&stage.child("payload"), path, &stage.id()?, hash);
             report_publication(result, backup.as_deref())?;
@@ -147,9 +153,7 @@ impl Workspace {
                 .as_deref()
                 .or(retirement.as_ref().map(|entry| entry.backup.as_path())),
         )?;
-        if let Some(retirement) = retirement {
-            retirement.apply()?;
-        }
+        self.retire_for_install(&job, retirement, backup.as_deref())?;
         let result =
             zip_bundle::finish_bundle(path, &plan, Some((stage, bundle_backup.as_deref())));
         let contents = report_publication(result, backup.as_deref())?;
@@ -192,10 +196,25 @@ impl Workspace {
         let previous = install.previous.as_ref().filter(|_| {
             install.choice != Checkout::Backup && (source != install.path || entry != install.kind)
         });
-        if let Some(track) = previous
-            && !inspect::clean_contents(&self.layout, track)?
-        {
-            return Err(Error::CheckoutConflict);
+        let expected_file = install.previous.as_ref().and_then(|track| {
+            match (install.choice, entry, &track.hashes) {
+                (
+                    Checkout::IfClean | Checkout::Sync,
+                    EntryKind::File,
+                    ContentHashes::File(hash),
+                ) => Some(hash.clone()),
+                _ => None,
+            }
+        });
+        if let Some(track) = previous {
+            let clean = if expected_file.is_some() {
+                matches!(inspect::local_state(&self.layout, track)?, FileState::Clean)
+            } else {
+                inspect::clean_contents(&self.layout, track)?
+            };
+            if !clean {
+                return Err(Error::CheckoutConflict);
+            }
         }
         let (bundle, storage) = if entry == EntryKind::Directory {
             let plan = zip_bundle::plan_retirement(source, previous.map(|track| &track.hashes))?;
@@ -207,7 +226,25 @@ impl Workspace {
             source: source.into(),
             backup: self.backup_slot(install, storage)?,
             bundle,
+            expected_file,
         }))
+    }
+
+    fn retire_for_install(
+        &self,
+        job: &Publication<'_>,
+        retirement: Option<Retirement>,
+        backup: Option<&Path>,
+    ) -> Result<()> {
+        if let Some(retirement) = retirement
+            && !report_publication(retirement.apply(), backup)?
+        {
+            if let Some(previous) = &job.install.previous {
+                self.db.save_track(previous, None)?;
+            }
+            return Err(Error::CheckoutConflict);
+        }
+        Ok(())
     }
 
     fn backup_slot(&self, install: &Install, directory: &Path) -> Result<PathBuf> {
@@ -324,13 +361,16 @@ fn report_publication<T>(result: Result<T>, backup: Option<&Path>) -> Result<T> 
 }
 
 impl Retirement {
-    fn apply(self) -> Result<()> {
+    fn apply(self) -> Result<bool> {
         if let Some(plan) = self.bundle {
             zip_bundle::retain_members(&self.source, &plan, Some(&self.backup))?;
-            zip_bundle::remove_empty(&self.source)
+            zip_bundle::remove_empty(&self.source)?;
+        } else if let Some(expected) = self.expected_file {
+            return move_checked_file(&self.source, &self.backup, &expected);
         } else {
-            move_new(&self.source, &self.backup)
+            move_new(&self.source, &self.backup)?;
         }
+        Ok(true)
     }
 }
 

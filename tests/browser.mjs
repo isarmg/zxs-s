@@ -2381,6 +2381,40 @@ test("synchronizing a batch reports both updated files and retained local change
   assert.equal(await readFile(join(mirror, secondPath), "utf8"), "after sync");
 });
 
+test("refresh removes obsolete ignore warnings but retains warnings for other folders", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror, source } = fixture;
+  const other = "disk0/其他资料";
+  await mkdir(join(source, other));
+  const path = other + "/文件.txt";
+  await writeFile(join(source, path), "a second tracked file");
+  fixture.cli(source, "commit", path);
+  await rm(join(mirror, folder, ".zxsignore"));
+  for (const directory of [folder, other]) {
+    const [file] = fixture.list("/" + directory);
+    fixture.cli(mirror, "checkout", file.container_id);
+    await writeFile(join(mirror, directory, ".zxsignore"), "marker overlaps a tracked file");
+  }
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  await page.goto(entrance.href);
+  await button("工作区").click();
+  await row("disk0").click();
+  await row("资料").click();
+  const warning = page.locator("#bundle-warning");
+  const first = warning.getByText("已忽略 disk0/资料 中的 .zxsignore。", { exact: false });
+  const second = warning.getByText("已忽略 disk0/其他资料 中的 .zxsignore。", { exact: false });
+  await first.waitFor();
+  await button("同步已追踪").click();
+  await second.waitFor();
+  await rm(join(mirror, folder, ".zxsignore"));
+  await button("刷新").click();
+  await first.waitFor({ state: "hidden" });
+  assert.ok(await second.isVisible());
+});
+
 async function checkLateSync(t, failure = null, changeWorkspace = true) {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, root } = fixture;

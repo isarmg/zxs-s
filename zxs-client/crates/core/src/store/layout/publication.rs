@@ -6,11 +6,11 @@ use std::{
 };
 
 use crate::{
-    domain::{BUFFER, Blake3Hash, Error, Result, TxId},
+    domain::{BUFFER, Blake3Hash, EntryKind, Error, Result, TxId},
     store::digest,
 };
 
-use super::{Layout, parent};
+use super::{Layout, kind, parent};
 
 pub fn publish_staged_file(
     source: &Path,
@@ -50,6 +50,17 @@ pub fn move_new(source: &Path, destination: &Path) -> Result<()> {
         sync_parent(destination)?;
     }
     sync_parent(source)
+}
+
+pub fn move_checked_file(source: &Path, backup: &Path, expected: &Blake3Hash) -> Result<bool> {
+    move_new(source, backup)?;
+    // An editor may replace the pathname after the earlier check. Verify the object actually moved.
+    let verified =
+        (|| Ok(kind(backup)? == Some(EntryKind::File) && digest::file(backup)? == *expected))();
+    if !matches!(verified, Ok(true)) {
+        move_new(backup, source)?;
+    }
+    verified
 }
 
 #[cfg(unix)]

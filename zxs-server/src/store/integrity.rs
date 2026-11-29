@@ -56,7 +56,8 @@ impl Store {
 
     pub fn check_history(path: &Path, expected: &Detail) -> Result<()> {
         let meta = container_meta(path)?;
-        if meta.id != expected.container.id || read_versions(path, &meta)? != expected.versions {
+        let expected_meta = expected.container.metadata(meta.first_retained_version);
+        if meta != expected_meta || read_versions(path, &meta)? != expected.versions {
             return Err(Error::IncompleteHistory(path.into()));
         }
         verify_payloads(path, &expected.versions)

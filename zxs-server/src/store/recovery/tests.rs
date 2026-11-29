@@ -149,6 +149,51 @@ fn replay_prune_after_a_partial_removal() -> Result<()> {
 }
 
 #[test]
+fn recycle_preparation_rejects_metadata_from_a_different_tag_edit() -> Result<()> {
+    let root = TestDir::create()?;
+    let store = root.store()?;
+    let mut commit = sample()?;
+    commit.container.tags.push("intervening tag".into());
+    stage_publish(&store, &commit, false)?;
+    for pending in &store.pending_changes()? {
+        store.apply(pending, None)?;
+        store.end(pending)?;
+    }
+    store.clean_stages()?;
+
+    let source = store.paths.container(&commit.container);
+    // Both snapshots have the same timestamp and payload history.
+    let mut history = store.snapshot(&source)?;
+    history.container.tags = vec!["original tag".into()];
+    let entry = Recycled {
+        recycle: RecycleInfo {
+            recycle_id: RecycleId::parse("c".repeat(32))?,
+            recycled_at: 2,
+        },
+        recycle_disk: DiskName::parse("rec1")?,
+        container: (&history.container).into(),
+    };
+    let tx = TxId::parse("d".repeat(32))?;
+    let stage = store.stage_recycle(&entry.recycle_disk, &tx)?;
+    let temporary = stage.path.clone();
+    let prepared = store.prepare_archive(&tx, &entry, &history);
+    assert!(matches!(
+        prepared,
+        Err(crate::domain::Error::IncompleteHistory(_))
+    ));
+    drop(stage);
+    assert!(!temporary.exists());
+    assert!(!store.paths.recycled_entry(&entry).exists());
+    assert_eq!(store.pending_changes()?.len(), 0);
+    assert_eq!(
+        fs::read(Layout::payload(&source, &commit.version))?,
+        b"photo"
+    );
+    assert_eq!(store.snapshot(&source)?.container.tags, ["intervening tag"]);
+    Ok(())
+}
+
+#[test]
 fn recycle_and_restore_are_idempotent() -> Result<()> {
     let root = TestDir::create()?;
     let store = root.store()?;

@@ -297,16 +297,18 @@ fn bundle_retirement_rejects_an_edit_after_the_hash_was_verified() -> Result<()>
     fs::write(&file, b"original")?;
     let verified =
         ContentHashes::Bundle([(LocalPath::parse("notes.txt")?, digest::file(&file)?)].into());
-    fs::write(&file, b"new edit")?;
-
     let plan = plan_retirement(&root, Some(&verified))?;
+    let edited = stage.child("editor-save.tmp");
+    fs::write(&edited, b"new edit")?;
+    fs::rename(edited, &file)?;
+
     let backup = stage.child("backup");
     assert!(matches!(
         retain_members(&root, &plan, Some(&backup)),
         Err(Error::LocalConflict(_))
     ));
     assert_eq!(fs::read(&file)?, b"new edit");
-    assert!(!backup.exists());
+    assert!(!backup.join("notes.txt").exists());
     Ok(())
 }
 
