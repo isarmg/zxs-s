@@ -1051,13 +1051,21 @@ class ServerBehavior(ServerCase):
 
     def test_purge_all_replay_keeps_untouched_archives_on_offline_disk(self):
         t = self.zxs
+        # Put both archives on one disk without depending on shared free-space sampling.
+        t.stop()
+        other = t.recycle / "rec1"
+        hidden = t.root / "other-recycle-disk"
+        other.rename(hidden)
+        t.start()
+        t.login_session()
         entries = []
         for name in ("detached.txt", "kept.txt"):
             cid = self.create("/disk1", name, name.encode())["container"]["container_id"]
             entries.append(t.http("DELETE", f"/containers/{cid}", 200)[0])
         detached, retained = entries
-        self.assertEqual(detached["recycle_disk"], retained["recycle_disk"])
+        self.assertEqual((detached["recycle_disk"], retained["recycle_disk"]), ("rec2", "rec2"))
         t.stop()
+        hidden.rename(other)
 
         tx = "c" * 32
         disk = t.recycle / detached["recycle_disk"]

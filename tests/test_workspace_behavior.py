@@ -538,6 +538,45 @@ class WorkspaceBehavior(ServerCase):
                     self.assertEqual(t.cli(t.b, "sync", "--folder", folder)["updated"], 1)
                 self.assertEqual((local / "config").read_text(), "plain configuration")
 
+    def test_bundle_pull_backs_up_a_local_directory_that_replaced_a_file(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        rules = "*.local\n"
+        initial = bundle_bytes(rules, {"report.txt": "original report", "notes.txt": "original notes"})
+        cid = self.create("/disk1", "project.zip", initial)["container"]["container_id"]
+        root = t.b / self.checkout(cid)["local"]
+        report = root / "report.txt"
+        report.unlink()
+        (report / "drafts").mkdir(parents=True)
+        (report / "drafts/follow-up.txt").write_text("unpublished follow-up", encoding="utf-8")
+        (report / "empty").mkdir()
+        (report / "private.local").write_text("ignored local-only data", encoding="utf-8")
+        (root / "notes.txt").write_text("unpublished notes", encoding="utf-8")
+        latest = bundle_bytes(rules, {"report.txt": "new report", "notes.txt": "new notes"})
+        self.append(cid, 1, latest)
+
+        conflict = self.failure(t.b, "commit", root, "--on-conflict", "pull")
+        self.assertIn("本地存在未纳入目录包的内容", conflict)
+        self.assertEqual((report / "drafts/follow-up.txt").read_text(), "unpublished follow-up")
+        self.assertTrue((report / "empty").is_dir())
+        self.assertEqual((root / "notes.txt").read_text(), "unpublished notes")
+        backup_root = t.b / ".zxs/backups"
+        self.assertFalse(backup_root.exists() and any(backup_root.iterdir()))
+        private = t.root / "private.local"
+        (report / "private.local").rename(private)
+
+        pulled = t.cli(t.b, "commit", root, "--on-conflict", "pull")
+        self.assertEqual((pulled["outcome"], pulled["data"]["version"]), ("pulled", 2))
+        backup = Path(pulled["data"]["backup"])
+        self.assertEqual((backup / "report.txt/drafts/follow-up.txt").read_text(), "unpublished follow-up")
+        self.assertTrue((backup / "report.txt/empty").is_dir())
+        self.assertEqual((backup / "notes.txt").read_text(), "unpublished notes")
+        self.assertEqual(private.read_text(), "ignored local-only data")
+        self.assertEqual(report.read_text(), "new report")
+        self.assertEqual((root / "notes.txt").read_text(), "new notes")
+        row, = t.cli(t.b, "status")["entries"]
+        self.assertEqual((row["container_id"], row["state"], row["version"]), (cid, "clean", 2))
+
     def test_bundle_case_rename_does_not_leave_an_ignored_directory_under_an_alias(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
@@ -1521,6 +1560,82 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual((pulled["outcome"], pulled["data"]["version"]), ("pulled", 3))
         self.assertTrue((Path(pulled["data"]["backup"]) / empty.name).is_dir())
         self.assertFalse(empty.exists())
+
+    def test_same_name_bundle_pull_backs_up_nonoverlapping_local_members(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        rules = "*.local\n"
+        published = {"report.txt": "published report", "remote-only.txt": "published extra"}
+        cid = self.create("/disk1", "project.zip", bundle_bytes(rules, published))["container"]["container_id"]
+        local = t.b / "disk1/project.zip"
+        local.mkdir()
+        (local / ".zxsignore").write_text(rules, encoding="utf-8")
+        (local / "report.txt").write_text("independent edit", encoding="utf-8")
+        (local / "drafts").mkdir()
+        (local / "drafts/new.txt").write_text("unpublished draft", encoding="utf-8")
+        (local / "empty-draft").mkdir()
+        (local / "scratch.local").write_text("ignored private data", encoding="utf-8")
+
+        t.cli(t.b, "checkout", cid, expected=3)
+        self.assertIn("the path is occupied by a container", self.failure(t.b, "commit", local))
+        pulled = t.cli(t.b, "commit", local, "--on-conflict", "pull")
+        self.assertEqual((pulled["outcome"], pulled["data"]["local"], pulled["data"]["version"]),
+                         ("pulled", "disk1/project.zip", 1))
+        backup = Path(pulled["data"]["backup"])
+        self.assertEqual((backup / "report.txt").read_text(), "independent edit")
+        self.assertEqual((backup / "drafts/new.txt").read_text(), "unpublished draft")
+        self.assertTrue((backup / "empty-draft").is_dir())
+        self.assertFalse((backup / "scratch.local").exists())
+        self.assertFalse((local / "drafts").exists())
+        self.assertFalse((local / "empty-draft").exists())
+        self.assertEqual((local / "scratch.local").read_text(), "ignored private data")
+        for name, contents in published.items():
+            self.assertEqual((local / name).read_text(), contents)
+        row, = t.cli(t.b, "status")["entries"]
+        self.assertEqual((row["container_id"], row["state"], row["version"]), (cid, "clean", 1))
+
+    @skipUnless(os.name == "posix", "requires POSIX directory permissions")
+    def test_same_name_bundle_retains_its_rules_until_other_drafts_are_backed_up(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        rules = b"*.local\n"
+        local_rules = rules + b"# local notes\n"
+        cid = self.create("/disk1", "project.zip", bundle_bytes(rules, {"report.txt": "published"}))[
+            "container"]["container_id"]
+        local = t.b / "disk1/project.zip"
+        draft = local / "drafts/pending.txt"
+        draft.parent.mkdir(parents=True)
+        draft.write_bytes(b"unpublished draft")
+        manifest = local / ".zxsignore"
+        manifest.write_bytes(local_rules)
+        (local / "scratch.local").write_bytes(b"keep local")
+        (local / "report.txt").write_bytes(b"local edit")
+
+        draft.parent.chmod(0o555)
+        try:
+            if os.access(draft.parent, os.W_OK):
+                self.skipTest("can write to a read-only directory")
+            t.cli(t.b, "commit", local, "--on-conflict", "pull", expected=3)
+        finally:
+            draft.parent.chmod(0o755)
+        self.assertEqual(manifest.read_bytes(), local_rules)
+        self.assertEqual(draft.read_bytes(), b"unpublished draft")
+        interrupted, = t.cli(t.b, "status")["entries"]
+        self.assertEqual((interrupted["container_id"], interrupted["state"]), (cid, "interrupted"))
+
+        resumed = t.cli(t.b, "checkout", cid, "--backup")
+        backup = Path(resumed["backup"])
+        self.assertEqual(backup, Path(interrupted["backup"]))
+        self.assertEqual(list(backup.parent.iterdir()), [backup])
+        self.assertEqual((backup / ".zxsignore").read_bytes(), local_rules)
+        self.assertEqual((backup / "drafts/pending.txt").read_bytes(), b"unpublished draft")
+        self.assertEqual((backup / "report.txt").read_bytes(), b"local edit")
+        self.assertEqual(manifest.read_bytes(), rules)
+        self.assertEqual((local / "scratch.local").read_bytes(), b"keep local")
+        self.assertEqual((local / "report.txt").read_bytes(), b"published")
+        self.assertFalse(draft.exists())
+        row, = t.cli(t.b, "status")["entries"]
+        self.assertEqual((row["container_id"], row["state"]), (cid, "clean"))
 
     def test_sync_updates_clean_file_and_retains_other_local_edit(self):
         t = self.zxs

@@ -1,12 +1,15 @@
 use std::{fs, io::ErrorKind, path::Path};
 
 use crate::{
-    domain::{BundlePlan, ContentHashes, EntryKind, Error, Member, MemberHashes, Result, Snapshot},
+    domain::{
+        BundlePlan, CheckoutFile, ContentHashes, EntryKind, Error, LocalPath, Member, MemberHashes,
+        Result, Snapshot,
+    },
     store::{
         digest,
         layout::{
-            TempDir, checked_join, kind, move_checked_file, publish_staged_file, stamp,
-            sync_directory, sync_parent,
+            IGNORE_FILE, TempDir, checked_join, kind, move_checked_file, publish_staged_file,
+            stamp, sync_directory, sync_parent,
         },
     },
 };
@@ -72,9 +75,9 @@ pub fn finish_bundle(
 }
 
 pub fn retain_members(root: &Path, plan: &BundlePlan, backup: Option<&Path>) -> Result<()> {
-    for (member, change) in &plan.files {
+    let retire = |member: &LocalPath, change: &CheckoutFile| {
         let Some(expected) = change.old.as_ref().filter(|_| change.old != change.new) else {
-            continue;
+            return Ok(());
         };
         let target = checked_join(root, member)?;
         let backup = backup.ok_or_else(|| edited(&target))?;
@@ -82,6 +85,15 @@ pub fn retain_members(root: &Path, plan: &BundlePlan, backup: Option<&Path>) -> 
             || !move_checked_file(&target, &checked_join(backup, member)?, expected)?
         {
             return Err(edited(&target));
+        }
+        Ok(())
+    };
+    let mut manifest = None;
+    for (member, change) in &plan.files {
+        if member.as_str() == IGNORE_FILE {
+            manifest = Some((member, change));
+        } else {
+            retire(member, change)?;
         }
     }
     for member in &plan.remove_directories {
@@ -93,6 +105,10 @@ pub fn retain_members(root: &Path, plan: &BundlePlan, backup: Option<&Path>) -> 
             sync_parent(&saved)?;
         }
         remove_empty(&target)?;
+    }
+    // An interrupted retirement still needs the local ignore rules to resume.
+    if let Some((member, change)) = manifest {
+        retire(member, change)?;
     }
     Ok(())
 }

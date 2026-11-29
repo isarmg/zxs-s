@@ -156,7 +156,9 @@ export function deleteFolder(app, folder) {
     field("recursive", "将子目录中的全部文件移入回收站", { type: "checkbox" }),
   ], {
     label: "删除", danger: true,
-    submit: form => update(app, "delete_folder", { folder, recursive: form.has("recursive") }),
+    submit: async form => {
+      if (await update(app, "delete_folder", { folder, recursive: form.has("recursive") })) show("已删除文件夹。");
+    },
   });
 }
 

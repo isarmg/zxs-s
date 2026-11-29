@@ -67,6 +67,49 @@ class ScopedSync(ServerCase):
         self.assertEqual((t.b / local).read_bytes(), b"keep")
         self.assertEqual((t.b / "disk1/selected/new.txt").read_bytes(), b"new")
 
+    def test_directory_sync_does_not_replay_a_deferred_old_path_after_rename(self):
+        t = self.zxs
+        folder = "/disk1/selected"
+        target = self.create(folder, "B-start.txt", b"correct payload")["container"]["container_id"]
+        holder = self.create(folder, "A-first.txt", b"holder payload")["container"]["container_id"]
+        rows = []
+        t.cli(t.b, "login", t.endpoint)
+        for cid in (target, holder):
+            t.cli(t.b, "checkout", cid)
+        t.http("PATCH", f"/containers/{holder}", 200, {"name": "Z-holder.txt"})
+        t.http("PATCH", f"/containers/{target}", 200, {"name": "A-first.txt"})
+
+        def forward(request, response, _data):
+            if not request.path.startswith("/containers?folder="):
+                return True
+            # Use the real server cursor while keeping the fixture to two files.
+            page, _ = t.http("GET", request.path + "&limit=1", 200)
+            container, = page["containers"]
+            rows.append((container["container_id"], container["name"]))
+            if len(rows) == 1:
+                t.http("PATCH", f"/containers/{target}", 200, {"name": "Y-latest.txt"})
+            content = json.dumps(page).encode()
+            request.send_response(response.status)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(content)))
+            request.end_headers()
+            request.wfile.write(content)
+            return False
+
+        with proxy_requests(t.port, forward) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            report = t.cli(t.b, "sync", "--folder", folder)
+
+        self.assertEqual(rows, [(target, "A-first.txt"), (target, "Y-latest.txt"), (holder, "Z-holder.txt")])
+        self.assertEqual((report["updated"], report["issues"]), (2, []))
+        workspace = t.b / folder[1:]
+        self.assertEqual((workspace / "Y-latest.txt").read_bytes(), b"correct payload")
+        self.assertEqual((workspace / "Z-holder.txt").read_bytes(), b"holder payload")
+        self.assertFalse((workspace / "A-first.txt").exists())
+        t.cli(t.b, "login", t.endpoint)
+        retry = t.cli(t.b, "sync", "--folder", folder)
+        self.assertEqual((retry["updated"], retry["current"], retry["issues"]), (0, 2, []))
+
     def test_manifest_scan_error_does_not_discard_completed_sync_updates(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

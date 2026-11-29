@@ -125,7 +125,7 @@ impl Workspace {
         };
         // A blocked folder keeps its path until its first dependent is processed.
         // None caches a failure already reported.
-        self.sync_pending(deferred, |entry| {
+        self.sync_pending(deferred.into_values(), |entry| {
             if let Some(slot) = blocked.get_mut(&entry.folder) {
                 if !slot
                     .take()
@@ -177,13 +177,13 @@ impl Workspace {
         blocked: &BTreeMap<&FolderPath, Option<LocalPath>>,
         report: &mut SyncReport,
         mut seen: impl FnMut(&ContainerId),
-    ) -> Result<Vec<Container>> {
+    ) -> Result<BTreeMap<ContainerId, Container>> {
         let mut filter = Filter {
             recursive: true,
             folder: Some(folder.clone()),
             ..Filter::default()
         };
-        let mut deferred = Vec::new();
+        let mut deferred = BTreeMap::new();
         loop {
             let page = match remote.list(&filter) {
                 Err(error) if filter.cursor.is_some() => {
@@ -195,13 +195,15 @@ impl Workspace {
             };
             for entry in page.containers {
                 seen(&entry.container_id);
-                if blocked.contains_key(&entry.folder)
+                // A rename during pagination may list the same ID again at its new path.
+                if deferred.contains_key(&entry.container_id)
+                    || blocked.contains_key(&entry.folder)
                     || self
                         .db
                         .occupant(&self.destination(&entry)?, &entry.container_id)?
                         .is_some()
                 {
-                    deferred.push(entry);
+                    deferred.insert(entry.container_id.clone(), entry);
                 } else {
                     self.sync_entry(remote, &entry, report);
                 }
@@ -215,7 +217,7 @@ impl Workspace {
 
     fn sync_pending(
         &self,
-        entries: Vec<Container>,
+        entries: impl IntoIterator<Item = Container>,
         mut apply: impl FnMut(&Container),
     ) -> Result<()> {
         let mut pending = BTreeMap::new();

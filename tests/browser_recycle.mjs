@@ -84,6 +84,48 @@ test("refreshing to another server closes the old folder confirmation", { timeou
   }
 });
 
+test("retrying folder deletion shows its receipt when refreshing the list fails", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const confirm = dialog.getByRole("button", { name: "删除", exact: true });
+  const operation = (action, status) => page.waitForResponse(reply => reply.url().endsWith("/api") &&
+    reply.request().postDataJSON().action === action && reply.status() === status);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("删除文件夹").click();
+
+  const refused = operation("delete_folder", 409);
+  await confirm.click();
+  await refused;
+  await dialog.getByRole("alert").getByText(/folder is not empty/).waitFor();
+  assert.deepEqual(fixture.cli(mirror, "recycle", "ls").entries, []);
+  await dialog.getByRole("checkbox").check();
+
+  let rejectList = true;
+  await page.route("**/api", route => {
+    if (!rejectList || route.request().postDataJSON().action !== "list") return route.continue();
+    rejectList = false;
+    return route.fulfill({ status: 502, json: { message: "fixture follow-up listing unavailable" } });
+  });
+  const accepted = operation("delete_folder", 200);
+  const listing = operation("list", 502);
+  await confirm.click();
+  assert.equal((await accepted).request().postDataJSON().recursive, true);
+  await listing;
+  await dialog.waitFor({ state: "hidden" });
+  assert.ok(await button("资料").isVisible());
+  assert.deepEqual(fixture.cli(mirror, "recycle", "ls").entries.map(({ container }) => container.container_id),
+    [file.container_id]);
+  await page.locator("#notice").getByText("已删除文件夹。", { exact: true }).waitFor();
+  await button("刷新").click();
+  await button("资料").waitFor({ state: "detached" });
+});
+
 test("a stale workspace deletion asks again before recycling the newer version", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, data } = fixture;

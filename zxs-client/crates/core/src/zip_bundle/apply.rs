@@ -72,10 +72,22 @@ pub fn plan_bundle(
     let rules = Rules::from_file(path)?;
     let incoming = bundle.rules();
     rules.check_replacement(path, incoming)?;
-    let backup_directories = retry && matches!(previous, Some(Snapshot::Bundle(_)));
+    let local_bundle = retry && previous.is_none() && super::manifest_path(path)?.is_some();
+    let backup_directories =
+        retry && (local_bundle || matches!(previous, Some(Snapshot::Bundle(_))));
     let mut removal = if kind(path)? == Some(EntryKind::Directory) {
+        let observed;
+        let prior = if local_bundle {
+            observed = super::rules::inventory(path, &rules)?
+                .into_iter()
+                .map(|(member, _)| member)
+                .collect::<Vec<_>>();
+            &observed
+        } else {
+            prior
+        };
         let mut removal = plan(path, prior, &expanded.members, (&rules, incoming), retry)?;
-        if backup_directories {
+        if backup_directories && !local_bundle {
             let first_added = removal.directories.len();
             let tracked: HashSet<_> = prior.iter().map(|member| &member.path).collect();
             let mut replacements = HashMap::<_, Vec<_>>::new();
@@ -109,6 +121,14 @@ pub fn plan_bundle(
             }
             check_new_directory_aliases(path, &removal, first_added, &expanded.members)?;
         }
+        for directory in &removal.replacement_directories {
+            require_removable_tree(
+                path,
+                directory,
+                &removal.directories,
+                removal.files.iter().chain(&removal.directories),
+            )?;
+        }
         removal
     } else {
         Removal::default()
@@ -136,6 +156,7 @@ pub fn plan_bundle(
 struct Removal {
     files: Vec<LocalPath>,
     directories: Vec<LocalPath>,
+    replacement_directories: Vec<LocalPath>,
 }
 
 fn check_new_directory_aliases(
@@ -224,12 +245,7 @@ fn plan(
                 Some((_, EntryKind::Directory))
             )
         {
-            require_removable_tree(
-                root,
-                removed,
-                &removal.directories,
-                removable.values().map(|(entry, _)| *entry),
-            )?;
+            removal.replacement_directories.push(removed.clone());
         }
         match (kind(&target)?, previous) {
             (None, _) => {}
