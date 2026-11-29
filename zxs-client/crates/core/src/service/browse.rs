@@ -148,6 +148,26 @@ impl Workspace {
         })
     }
 
+    /// Reads a workspace page without blocking an active transfer.
+    /// # Errors
+    /// Returns an error if the directory or tracking index cannot be opened.
+    pub fn browse_at(root: &Path, folder: &Path) -> Result<WorkspacePage> {
+        let layout = super::Layout::new(root)?;
+        if kind(&layout.system)? == Some(EntryKind::Directory)
+            && !layout.system.join("case-move").try_exists()?
+            && let Some(db) = super::Db::read_only(&super::Layout::index_at(&layout.root))?
+        {
+            let reader = Self {
+                layout,
+                db,
+                _lock: None,
+            };
+            let _snapshot = reader.db.begin_read()?;
+            return reader.browse(folder);
+        }
+        Self::open(root)?.browse(folder)
+    }
+
     /// Lists the current directory in a local bundle, or workspace changes in an ordinary directory.
     /// # Errors
     /// Returns an error if the path is invalid or the directory, index, or changes cannot be read.

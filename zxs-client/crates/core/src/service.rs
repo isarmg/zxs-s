@@ -39,7 +39,7 @@ pub use sync::SyncReport;
 pub struct Workspace {
     layout: Layout,
     db: Db,
-    _lock: File,
+    _lock: Option<File>,
 }
 
 impl Workspace {
@@ -52,7 +52,7 @@ impl Workspace {
         Ok(Self {
             layout,
             db,
-            _lock: lock,
+            _lock: Some(lock),
         })
     }
 

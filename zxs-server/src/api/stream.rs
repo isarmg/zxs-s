@@ -21,8 +21,8 @@ pub async fn feed(mut body: Body, sender: Sender<Vec<u8>>, size: u64) -> Result<
     let capacity = usize::try_from(size).unwrap_or(BUFFER).clamp(1, BUFFER);
     while let Some(frame) = tokio::select! {
         biased;
-        frame = poll_fn(|context| Pin::new(&mut body).poll_frame(context)) => frame,
         () = sender.closed() => return Ok(()),
+        frame = poll_fn(|context| Pin::new(&mut body).poll_frame(context)) => frame,
     } {
         let frame = frame.map_err(|error| invalid(format!("upload body: {error}")))?;
         let Ok(bytes) = frame.into_data() else {
@@ -103,20 +103,23 @@ mod tests {
 
     use super::{BUFFER, Body, Chunk, Context, Pin, Poll, Result, Stream, feed, mpsc, poll_fn};
 
-    struct PausedUpload;
+    struct UploadBody(Option<std::io::Error>);
 
-    impl Stream for PausedUpload {
+    impl Stream for UploadBody {
         type Item = Chunk;
 
-        fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-            Poll::Pending
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            match self.0.take() {
+                Some(error) => Poll::Ready(Some(Err(error))),
+                None => Poll::Pending,
+            }
         }
     }
 
     #[tokio::test]
     async fn upload_stops_waiting_for_body_after_storage_receiver_closes() {
         let (sender, receiver) = mpsc::channel(1);
-        let pump = feed(Body::from_stream(PausedUpload), sender, 1);
+        let pump = feed(Body::from_stream(UploadBody(None)), sender, 1);
         tokio::pin!(pump);
         poll_fn(|context| {
             assert!(pump.as_mut().poll(context).is_pending());
@@ -128,6 +131,19 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(1), pump).await,
             Ok(Ok(()))
         ));
+    }
+
+    #[tokio::test]
+    async fn storage_failure_is_not_masked_by_a_later_body_error() -> Result<()> {
+        let (sender, receiver) = mpsc::channel(1);
+        let disconnected =
+            || Body::from_stream(UploadBody(Some(std::io::Error::other("connection closed"))));
+        assert!(matches!(
+            feed(disconnected(), sender.clone(), 1).await,
+            Err(Error::Invalid(_))
+        ));
+        drop(receiver);
+        feed(disconnected(), sender, 1).await
     }
 
     #[tokio::test]

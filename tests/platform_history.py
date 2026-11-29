@@ -1,5 +1,6 @@
 """Check native desktop checkout and historical restore with a portable HTTP fixture."""
 
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
@@ -51,9 +52,16 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        payload = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         if self.path == "/sessions":
             self.reply(201, {"token": TOKEN})
+        elif self.path == "/containers" and self.server.capture_upload:
+            self.server.upload = payload
+            digest = "ee7677531d68017ef5a1073e6568048cc4887863471d600fad097ad5257ebbba"
+            name = "portability.zip"
+            container = CONTAINER | {"container_id": "7" * 32, "name": name, "folder": "/disk0", "latest_version": 1, "latest_blake3": digest}
+            version = dict(version=1, size=len(payload), blake3=digest, created_at=1, name_at_commit=name)
+            self.reply(201, {"container": container, "version": version})
         else:
             self.server.writes.append(self.path)
             self.reply(405)
@@ -87,6 +95,7 @@ def main():
     binary = Path(os.environ["ZXS_CLIENT_BIN"]).resolve()
     with TemporaryDirectory(prefix="zxs-platform-history-") as path, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.writes = []
+        server.capture_upload = False
         server.container, server.versions, server.payloads = CONTAINER, VERSIONS, PAYLOADS
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
@@ -135,6 +144,7 @@ def main():
                 assert not (workspace / ".zxs/case-move").exists()
             check_initial_bundle(cli, workspace, server)
             assert not server.writes, server.writes
+            check_portable_pack(cli, workspace, server)
         finally:
             server.shutdown()
             worker.join()
@@ -193,6 +203,25 @@ def check_initial_bundle(cli, workspace, server):
     assert note.read_bytes() == b"new nested version"
     assert (target / "新增" / "deep.txt").read_bytes() == b"new subdirectory"
     assert ignored.read_bytes() == b"keep this local"
+
+
+def check_portable_pack(cli, workspace, server):
+    bundle = workspace / "disk0" / "portability.zip"
+    nested = bundle / "src"
+    nested.mkdir(parents=True)
+    (bundle / ".zxsignore").write_bytes(b"*.local\n")
+    (nested / "main.txt").write_bytes(b"same contents on every OS\n")
+    (nested / "scratch.local").write_bytes(b"not in the archive")
+    server.capture_upload = True
+    try:
+        cli("commit", bundle)
+    finally:
+        server.capture_upload = False
+    assert sha256(server.upload).hexdigest() == "674f3adef21ea22f1db23286369711d3a028799c52dba2ae7c9840f0ed75cf70"
+    with ZipFile(BytesIO(server.upload)) as archive:
+        assert archive.namelist() == [".zxsignore", "src/", "src/main.txt"]
+        assert all(item.create_system == 3 for item in archive.infolist())
+        assert archive.read("src/main.txt") == b"same contents on every OS\n"
 
 
 if __name__ == "__main__":

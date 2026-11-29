@@ -96,28 +96,29 @@ pub fn api(state: &Ui, request: &mut Request, observer: Option<TransferObserver>
         .read()
         .map_err(|error| invalid(error.to_string()))?;
     let root = workspace_root.as_path();
-    let profile = match action {
-        Action::Session => Profile::load()?,
-        Action::Login { .. } => None,
-        _ => state.targeted_profile(root, target)?,
-    };
-    let result = match action {
-        Action::Session => Ok(info(state, root, profile.as_ref())),
+    let profile = match &action {
+        Action::Session => return Ok(json_response(&info(state, root, Profile::load()?.as_ref()))),
         Action::Login { server, password } => {
             let mut auth = state.lock_auth()?;
             let _ = state.targeted_profile(root, target)?;
-            let connected = Profile::login(&server, &password)?;
+            let connected = Profile::login(server, password)?;
             let session = info(state, root, Some(&connected.0));
             if let Some((_, previous)) = auth.replace(connected) {
                 let _ = previous.logout();
             }
-            Ok(session)
+            return Ok(json_response(&session));
         }
-        Action::Logout => logout(state, root, profile.as_ref()),
-        Action::BrowseWorkspace { directory } => {
-            let workspace = Workspace::open(root)?;
-            serialize(workspace.browse(&directory)?)
-        }
+        _ => state.targeted_profile(root, target)?,
+    };
+    if matches!(action, Action::Logout) {
+        return Ok(json_response(&logout(state, root, profile.as_ref())?));
+    }
+    // An admitted action keeps its original root even if another tab switches workspaces.
+    let root = workspace_root.clone();
+    drop(workspace_root);
+    let root = root.as_path();
+    let result = match action {
+        Action::BrowseWorkspace { directory } => serialize(Workspace::browse_at(root, &directory)?),
         Action::SearchWorkspace { query } => serialize(Workspace::search_files(root, &query)?),
         Action::Untrack { path, id } => {
             Workspace::open(root)?.untrack(&path, Some(&id))?;
@@ -206,18 +207,11 @@ fn info(state: &Ui, root: &Path, profile: Option<&Profile>) -> Value {
 }
 
 fn display_path(path: &Path) -> String {
-    let value = path.to_string_lossy();
-    if cfg!(windows) {
-        if let Some(unc) = value.strip_prefix(r"\\?\UNC\") {
-            return format!(r"\\{unc}");
-        }
-        if let Some(drive) = value.strip_prefix(r"\\?\")
-            && drive.as_bytes().get(1) == Some(&b':')
-        {
-            return drive.into();
-        }
-    }
-    value.into_owned()
+    #[cfg(windows)]
+    let ordinary = super::shell_path(path);
+    #[cfg(windows)]
+    let path = ordinary.as_deref().unwrap_or(path);
+    path.to_string_lossy().into_owned()
 }
 
 fn serialize(value: impl serde::Serialize) -> Result<Value> {

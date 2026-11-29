@@ -11,7 +11,7 @@ use super::{
     Track, Workspace, browse::has_manifest, checkout::Selection, local_state, zip_bundle,
 };
 use crate::{
-    domain::{Filter, Snapshot},
+    domain::{ContainerId, Filter, Snapshot},
     store::layout::same_existing_path,
     transport::DownloadVersion,
 };
@@ -104,7 +104,17 @@ impl Workspace {
                 directories.insert(local);
             }
         }
-        let deferred = self.sync_inventory(remote, folder, &blocked, &mut report)?;
+        let scope = LocalPath::parse(selected.map_or(".", |folder| &folder.as_str()[1..]))?;
+        let mut absent = self.db.mirrored_in(&scope, remote.endpoint())?;
+        let deferred = self.sync_inventory(remote, folder, &blocked, &mut report, |id| {
+            absent.remove(id);
+        })?;
+        if !report.inventory_incomplete
+            && let Err(error) = self.reconcile_absent_mirrors(remote, absent, &mut report)
+        {
+            report.inventory_incomplete = true;
+            report.record_sync(folder.as_str().into(), Err(error));
+        }
         let mut retry_folder = |local: LocalPath, report: &mut SyncReport| {
             if let Err(error) = self.sync_folder(&local, None) {
                 report.record_sync(local.into(), Err(error));
@@ -136,12 +146,34 @@ impl Workspace {
         Ok(report)
     }
 
+    fn reconcile_absent_mirrors(
+        &self,
+        remote: &Remote,
+        absent: BTreeMap<ContainerId, (LocalPath, bool)>,
+        report: &mut SyncReport,
+    ) -> Result<()> {
+        // Items absent from this subtree may still be live under a different parent.
+        let existing = remote.lookup_containers(absent.keys())?;
+        for (id, (path, was_missing)) in absent {
+            let missing = !existing.contains_key(&id);
+            if missing != was_missing {
+                self.db.remote_missing(&path, missing)?;
+            }
+            if missing {
+                report.remote_missing.push(path);
+            }
+        }
+        report.remote_missing.sort_unstable();
+        Ok(())
+    }
+
     fn sync_inventory(
         &self,
         remote: &Remote,
         folder: &FolderPath,
         blocked: &BTreeMap<&FolderPath, Option<LocalPath>>,
         report: &mut SyncReport,
+        mut seen: impl FnMut(&ContainerId),
     ) -> Result<Vec<Container>> {
         let mut filter = Filter {
             recursive: true,
@@ -159,6 +191,7 @@ impl Workspace {
                 result => result?,
             };
             for entry in page.containers {
+                seen(&entry.container_id);
                 if blocked.contains_key(&entry.folder)
                     || self
                         .db

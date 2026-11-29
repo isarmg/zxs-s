@@ -184,7 +184,27 @@ fn open_target(target: &Path) -> Result<()> {
         "windows" => "explorer.exe",
         _ => "xdg-open",
     };
+    #[cfg(windows)]
+    let ordinary = shell_path(target);
+    #[cfg(windows)]
+    let target = ordinary.as_deref().unwrap_or(target);
     start_opener(Command::new(opener).arg(target))
+}
+
+#[cfg(any(windows, test))]
+fn shell_path(target: &Path) -> Option<PathBuf> {
+    let raw = target.to_str()?.strip_prefix(r"\\?\")?;
+    let ordinary = if let Some(unc) = raw.strip_prefix(r"UNC\") {
+        format!(r"\\{unc}")
+    } else if matches!(raw.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..]) {
+        raw.into()
+    } else {
+        return None;
+    };
+    // Extended paths can name files which a plain Win32 path would resolve differently.
+    (ordinary.encode_utf16().count() < 260
+        && !ordinary.split('\\').any(|part| part.ends_with(['.', ' '])))
+    .then(|| PathBuf::from(ordinary))
 }
 
 fn start_opener(command: &mut Command) -> Result<()> {
@@ -252,5 +272,31 @@ fn http_error(status: u16, message: &str) -> Error {
     Error::Remote {
         status,
         message: message.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_paths_preserve_drive_unc_and_special_names() {
+        for (input, expected) in [
+            (r"\\?\C:\工作区\A.txt", r"C:\工作区\A.txt"),
+            (r"\\?\UNC\nas\共享\A.txt", r"\\nas\共享\A.txt"),
+        ] {
+            assert_eq!(
+                shell_path(Path::new(input)).as_deref(),
+                Some(Path::new(expected))
+            );
+        }
+        for input in [
+            r"\\?\Volume{abc}\A.txt",
+            r"\\?\C:\trailing.\a",
+            r"C:\already-normal",
+        ] {
+            assert!(shell_path(Path::new(input)).is_none());
+        }
+        assert!(shell_path(Path::new(&format!(r"\\?\C:\{}", "a".repeat(257)))).is_none());
     }
 }

@@ -36,8 +36,13 @@ test("workspace submission and restoration show progress and verify file content
   };
   await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
   await button("工作区").click();
+  await row("disk0").waitFor();
+  assert.ok(await button("创建 .zxsignore").isHidden());
   await row("disk0").click();
+  await row("资料").waitFor();
+  assert.ok(await button("创建 .zxsignore").isHidden());
   await row("资料").click();
+  await button("创建 .zxsignore").waitFor();
   const workspaceTools = page.locator(".toolbar #workspace-tools").getByRole("button");
   assert.deepEqual(await workspaceTools.allTextContents(), ["选择工作区", "创建 .zxsignore", "提交当前目录"]);
   assert.ok(await workspaceTools.evaluateAll(controls => controls.every(control => getComputedStyle(control).borderTopWidth === "0px")));
@@ -332,6 +337,63 @@ function observeApi(page) {
   });
   return action => requests.filter(request => request.action === action);
 }
+
+test("a failed first access request can be retried with reload", { timeout: 30_000 }, async t => {
+  const { browser, entrance } = await startFixture(t);
+  const page = await browser.newPage();
+  await page.route("**/access", route => route.abort(), { times: 1 });
+  await page.goto(entrance.href);
+  await page.getByRole("dialog").waitFor();
+  assert.equal(new URL(page.url()).hash, entrance.hash);
+  await page.reload();
+  await page.locator("#rows").getByRole("button", { name: "disk0" }).waitFor();
+  assert.equal(new URL(page.url()).hash, "");
+  const reused = await page.request.post(new URL("/access", entrance).href,
+    { headers: { origin: entrance.origin }, data: { token: entrance.hash.slice(1) } });
+  assert.equal(reused.status(), 401);
+});
+
+test("browsing and switching workspaces finish during a checkout pinned to its original root", { timeout: 30_000 }, async t => {
+  const downloading = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { browser, root, entrance, folder, mirror } = await startFixture(t, { async observeServer(request) {
+    if (request.method === "GET" && request.url.endsWith("/payload")) {
+      downloading.resolve();
+      await release.promise;
+    }
+  } });
+  const name = "原件.txt";
+  const other = join(root, "空工作区");
+  await mkdir(other);
+  await rm(join(mirror, folder, ".zxsignore"));
+  const context = await browser.newContext();
+  context.setDefaultTimeout(5_000);
+  const first = await context.newPage(), second = await context.newPage();
+  const button = (page, name) => page.getByRole("button", { name, exact: true });
+  try {
+    await first.goto(entrance.href);
+    await button(first, "disk0").click();
+    await button(first, "资料").click();
+    await button(first, name).click();
+    const completed = first.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === "checkout");
+    await fileDetails(first, name).getByRole("button", { name: "恢复到工作区" }).click();
+    await downloading.promise;
+    await second.goto(entrance.origin);
+    await button(second, "工作区").click();
+    await second.locator("#rows").getByRole("button", { name: "disk0" }).waitFor();
+    await button(second, "选择工作区").click();
+    await second.getByRole("textbox", { name: "工作区目录" }).fill(other);
+    await button(second, "保存").click();
+    await button(second, "空工作区").waitFor();
+    release.resolve();
+    assert.equal((await completed).status(), 200);
+    assert.equal(await readFile(join(mirror, folder, name), "utf8"), "published content");
+    await assert.rejects(stat(join(other, folder, name)), { code: "ENOENT" });
+  } finally {
+    release.resolve();
+  }
+});
 
 test("a workspace switch stops submission from a stale tab", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);

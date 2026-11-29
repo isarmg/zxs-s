@@ -1,4 +1,7 @@
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -21,6 +24,10 @@ impl Db {
         }
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         Ok(Some(Self(connection)))
+    }
+
+    pub fn begin_read(&self) -> Result<rusqlite::Transaction<'_>> {
+        Ok(self.0.unchecked_transaction()?)
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -96,6 +103,26 @@ impl Db {
 
     pub fn tracks_in(&self, directory: &LocalPath) -> Result<Vec<Track>> {
         self.in_directory(directory, "data")
+    }
+
+    pub fn mirrored_in(
+        &self,
+        folder: &LocalPath,
+        endpoint: &str,
+    ) -> Result<BTreeMap<ContainerId, (LocalPath, bool)>> {
+        let sql = "SELECT json_array(json_extract(data,'$.container_id'),
+                   json_array(json_extract(data,'$.path'),data->'remote_missing')) FROM tracks
+                   WHERE json_extract(data,'$.mirrored') AND json_extract(data,'$.endpoint')=?1";
+        let records = if folder.is_root() {
+            self.all(sql, [endpoint])?
+        } else {
+            let key = folder.key();
+            self.all(
+                &format!("{sql} AND (key=?2 OR (key>=?3 AND key<?4))"),
+                params![endpoint, key, format!("{key}/"), format!("{key}0")],
+            )?
+        };
+        Ok(records.into_iter().collect())
     }
 
     pub fn track_paths_in(&self, directory: &LocalPath) -> Result<Vec<LocalPath>> {

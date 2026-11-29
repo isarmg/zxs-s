@@ -1,9 +1,14 @@
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use crate::{
-    domain::{ContainerId, Filter, Folder, FolderMove, Patch, RecycleId, Restore, Snapshot},
+    domain::{
+        ContainerId, Filter, Folder, FolderMove, LocalPath, Patch, RecycleId, Restore, Snapshot,
+    },
     store::{db::Db, layout::Layout},
-    zip_bundle::{bundle_name, zip_stem},
+    zip_bundle::{bundle_name, remove_empty, zip_stem},
 };
 
 use super::{Container, Remote, Result, SyncReport, SyncResult, Track, Workspace};
@@ -99,11 +104,32 @@ impl Workspace {
                     return Ok(());
                 }
             })();
+            let old_folder = LocalPath::parse(&change.from.as_str()[1..])?;
+            let mut emptied = BTreeSet::new();
             workspace.sync_pending(pending, |entry| {
                 if let Some(track) = tracks.remove(&entry.container_id) {
-                    workspace.follow_track(remote, entry, track, &mut report);
+                    let old = track.path.clone();
+                    if workspace.follow_track(remote, entry, track, &mut report) {
+                        emptied.extend(
+                            std::iter::successors(old.parent(), LocalPath::parent).take_while(
+                                |directory| {
+                                    directory == &old_folder || directory.below(&old_folder)
+                                },
+                            ),
+                        );
+                    }
                 }
             })?;
+            // Remove only directories emptied by this move, children before their parents.
+            for path in emptied.into_iter().rev() {
+                if let Err(error) = workspace
+                    .layout
+                    .path(&path)
+                    .and_then(|dir| remove_empty(&dir))
+                {
+                    report.record_sync(path.into(), Err(error));
+                }
+            }
             listing
         });
         if let Err(error) = followed {
@@ -118,7 +144,7 @@ impl Workspace {
         container: &Container,
         mut track: Track,
         report: &mut SyncReport,
-    ) {
+    ) -> bool {
         let result = (|| {
             self.check_sync(remote, container, Some(&mut track))?;
             let Some(target) = self.moved_mirror(&track, container)? else {
@@ -127,7 +153,9 @@ impl Workspace {
             self.relocate(&mut track, &target)?;
             Ok(SyncResult::Updated)
         })();
+        let relocated = matches!(result, Ok(SyncResult::Updated));
         report.record_sync(track.path.into(), result);
+        relocated
     }
 }
 

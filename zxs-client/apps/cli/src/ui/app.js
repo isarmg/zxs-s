@@ -161,7 +161,7 @@ function renderFileActions() {
   const submit = $("submit-local");
   submit.hidden = !state.server || state.folder === "." || searchingWorkspace;
   submit.querySelector("span").textContent = state.workspaceBundle ? "提交目录包" : "提交当前目录";
-  $("init-bundle").hidden = !state.server || Boolean(state.workspaceBundle) || searchingWorkspace;
+  $("init-bundle").hidden = !state.server || !state.folder.includes("/") || Boolean(state.workspaceBundle) || searchingWorkspace;
   const tags = $("edit-tags");
   tags.hidden = !state.server || !files;
   tags.disabled = !state.selectedFile;
@@ -324,8 +324,12 @@ renderPath();
 try {
   const secret = location.hash.slice(1);
   if (secret) {
+    try {
+      await post("/access", { token: secret });
+    } catch (error) {
+      if (error.status !== 401) throw error;
+    }
     history.replaceState(null, "", "/");
-    await post("/access", { token: secret });
   }
   setConnection(await api("session"));
   if (!state.server) connect(app);

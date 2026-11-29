@@ -111,6 +111,12 @@ def check_selection(root):
         action("browse_workspace", directory=".")
         index = initial / ".zxs/workspace.sqlite"
         before = index.read_bytes()
+        if os.name == "posix":
+            import fcntl
+            with (initial / ".zxs/.lock").open("rb") as writer:
+                fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                page = action("browse_workspace", directory=draft.parent.as_posix())
+                assert [entry["path"] for entry in page["entries"]] == [draft.as_posix()]
         assert action("select_workspace", path=str(selected))["workspace"] == str(selected)
         page = action("browse_workspace", directory=".")
         assert [entry["path"] for entry in page["entries"]] == ["separate.txt"]

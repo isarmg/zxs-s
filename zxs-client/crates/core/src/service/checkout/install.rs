@@ -139,7 +139,7 @@ impl Workspace {
             return Err(occupied_path(path));
         }
         let bundle_backup = replacing_members
-            .then(|| self.layout.checkout_backup(path))
+            .then(|| self.backup_slot(&job.install, path))
             .transpose()?;
         let backup = self.start_publication(
             &job,
@@ -205,9 +205,17 @@ impl Workspace {
         };
         Ok(Some(Retirement {
             source: source.into(),
-            backup: self.layout.checkout_backup(storage)?,
+            backup: self.backup_slot(install, storage)?,
             bundle,
         }))
+    }
+
+    fn backup_slot(&self, install: &Install, directory: &Path) -> Result<PathBuf> {
+        let recorded = install
+            .interrupted
+            .as_ref()
+            .and_then(|entry| entry.backup.as_deref());
+        self.layout.checkout_backup(directory, recorded)
     }
 
     fn start_publication(

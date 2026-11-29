@@ -1,0 +1,126 @@
+"""Scope, local ownership and interrupted checkout rules for workspace synchronization."""
+
+from io import BytesIO
+import json
+from pathlib import Path
+import sqlite3
+from zipfile import ZipFile
+
+from behavior_support import ServerCase
+from smoke import proxy_requests
+
+
+def bundle(a, b):
+    result = BytesIO()
+    with ZipFile(result, "w") as archive:
+        for name, contents in ((".zxsignore", ""), ("a.txt", a), ("b.txt", b)):
+            archive.writestr(name, contents)
+    return result.getvalue()
+
+
+class ScopedSync(ServerCase):
+    def test_directory_sync_confirms_recycle_without_touching_moved_or_unrelated_files(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        scope = "/disk1/docs"
+        ids = {}
+        for folder, name in ((scope, "recycled.txt"), (scope, "moved.txt"), ("/disk1", "outside.txt")):
+            ids[name] = self.create(folder, name, name.encode())["container"]["container_id"]
+            t.cli(t.b, "checkout", ids[name])
+        orphan = t.b / "disk1/docs/recycled.txt"
+        orphan.write_bytes(b"locally edited content")
+        t.http("DELETE", f"/containers/{ids['recycled.txt']}", 200)
+        t.http("DELETE", f"/containers/{ids['outside.txt']}", 200)
+        t.http("PATCH", f"/containers/{ids['moved.txt']}", 200, {"folder": "/disk2"})
+
+        report = t.cli(t.b, "sync", "--folder", scope)
+        self.assertEqual((report["issues"], report["remote_missing"]), ([], ["disk1/docs/recycled.txt"]))
+        entries = {row["container_id"]: row for row in t.cli(t.b, "status")["entries"] if row.get("container_id")}
+        self.assertEqual((entries[ids["recycled.txt"]]["remote_missing"], orphan.read_bytes()),
+                         (True, b"locally edited content"))
+        for name in ("moved.txt", "outside.txt"):
+            self.assertFalse(entries[ids[name]]["remote_missing"])
+            self.assertEqual((t.b / entries[ids[name]]["path"]).read_bytes(), name.encode())
+
+    def test_unavailable_id_lookup_preserves_last_known_state_and_reports_partial_sync(self):
+        t = self.zxs
+        scope = "/disk1/selected"
+        cid = self.create(scope, "old.txt", b"keep")["container"]["container_id"]
+        refuse_lookup = False
+
+        def forward(request, _response, _body):
+            return not (refuse_lookup and "ids=" in request.path)
+
+        with proxy_requests(t.port, forward) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            local = t.cli(t.b, "checkout", cid)["local"]
+            t.http("DELETE", f"/containers/{cid}", 200)
+            self.create(scope, "new.txt", b"new")
+            refuse_lookup = True
+            report = t.cli(t.b, "sync", "--folder", scope, expected=1)
+        self.assertEqual((report["inventory_incomplete"], report["remote_missing"], report["updated"]), (True, [], 1))
+        self.assertEqual([issue["path"] for issue in report["issues"]], [scope])
+        entries = t.cli(t.b, "status")["entries"]
+        self.assertFalse(next(row for row in entries if row.get("container_id") == cid)["remote_missing"])
+        self.assertEqual((t.b / local).read_bytes(), b"keep")
+        self.assertEqual((t.b / "disk1/selected/new.txt").read_bytes(), b"new")
+
+    def test_folder_move_removes_only_emptied_mirror_parents(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        source = "/disk1/initial"
+        target = "/disk2/final"
+        for subdir in ("empty-after-move", "keep-local"):
+            cid = self.create(f"{source}/{subdir}", "item.txt", b"tracked")["container"]["container_id"]
+            t.cli(t.b, "checkout", cid)
+        old = t.b / source[1:]
+        private = old / "keep-local/private.txt"
+        private.write_bytes(b"untracked")
+        (old / "empty-local-only").mkdir()
+
+        t.cli(t.b, "mv-folder", source, target)
+        self.assertFalse((old / "empty-after-move").exists())
+        self.assertTrue((old / "empty-local-only").is_dir())
+        self.assertEqual(private.read_bytes(), b"untracked")
+        for subdir in ("empty-after-move", "keep-local"):
+            self.assertEqual((t.b / target[1:] / subdir / "item.txt").read_bytes(), b"tracked")
+
+        clean = "/disk1/clean"
+        cid = self.create(clean + "/nested", "file.txt", b"clean")["container"]["container_id"]
+        t.cli(t.b, "checkout", cid)
+        t.cli(t.b, "mv-folder", clean, "/disk2/clean")
+        self.assertFalse((t.b / clean[1:]).exists())
+        self.assertTrue((t.b / "disk1").is_dir())
+
+    def test_bundle_retry_keeps_one_backup_across_partial_retirement(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        cid = self.create("/disk1", "bundle.zip", bundle("old a", "old b"))["container"]["container_id"]
+        local = t.cli(t.b, "checkout", cid)["local"]
+        root = t.b / local
+        next_version = self.append(cid, 1, bundle("new a", "new b"))["version"]
+        backup = Path(".zxs/backups/01")
+        (t.b / backup).mkdir(parents=True)
+        (root / "a.txt").rename(t.b / backup / "a.txt")
+        interrupted = dict(path=local, container_id=cid, version=2, endpoint=t.endpoint, kind="directory",
+                           mirrored=True, payload_hash=next_version["blake3"], backup=backup.as_posix())
+        with sqlite3.connect(t.b / ".zxs/workspace.sqlite") as db:
+            db.execute("INSERT INTO interrupted_checkout VALUES (?,?,?)", (cid, local, json.dumps(interrupted)))
+
+        # The user may have edited a previously retained member before trying again.
+        # Never replace the original backup to make the new attempt succeed.
+        (root / "a.txt").write_text("new local edit")
+        t.cli(t.b, "checkout", cid, "--backup", expected=3)
+        self.assertEqual((root / "a.txt").read_text(), "new local edit")
+        self.assertEqual((t.b / backup / "a.txt").read_text(), "old a")
+        with sqlite3.connect(t.b / ".zxs/workspace.sqlite") as db:
+            stored, = db.execute("SELECT data FROM interrupted_checkout WHERE id=?", (cid,)).fetchone()
+        self.assertEqual(json.loads(stored)["backup"], backup.as_posix())
+        (root / "a.txt").rename(t.b / "saved-local-edit.txt")
+
+        restored = t.cli(t.b, "checkout", cid, "--backup")
+        self.assertEqual(Path(restored["backup"]), t.b / backup)
+        self.assertEqual({p.name: p.read_text() for p in (t.b / backup).iterdir()},
+                         {"a.txt": "old a", "b.txt": "old b"})
+        self.assertEqual(((root / "a.txt").read_text(), (root / "b.txt").read_text()), ("new a", "new b"))
+        self.assertEqual(list((t.b / backup.parent).iterdir()), [t.b / backup])

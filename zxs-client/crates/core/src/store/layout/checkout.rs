@@ -27,9 +27,17 @@ impl Layout {
         Err(invalid("cannot find checkout volume"))
     }
 
-    pub fn checkout_backup(&self, directory: &Path) -> Result<PathBuf> {
+    pub fn checkout_backup(&self, directory: &Path, recorded: Option<&Path>) -> Result<PathBuf> {
         let backups = self.checkout_storage(directory)?.join("backups");
         create_private(&backups)?;
+        if let Some(relative) = recorded {
+            let slot = self.root.join(relative);
+            if relative.is_absolute() || slot.parent() != Some(&backups) {
+                return Err(invalid("上次检出备份不在当前工作区备份目录内"));
+            }
+            kind(&slot)?;
+            return Ok(slot);
+        }
         Ok(backups.join(random_hex::<16>()?))
     }
 }
