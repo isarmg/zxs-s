@@ -17,17 +17,31 @@ impl Workspace {
         if id.is_some() && track.as_ref().map(|track| &track.container_id) != id {
             return Err(invalid("本地追踪对象已更换，请刷新工作区后重试"));
         }
-        if let Some(track) = &track
-            && track.path != *path
-            && !same_existing_path(&self.layout.path(&track.path)?, &self.layout.path(path)?)
-        {
-            return Err(Error::LocalConflict(format!(
-                "本地路径「{}」与追踪路径「{}」不一致，请检查后重试",
-                path.as_str(),
-                track.path.as_str(),
-            )));
+        if let Some(track) = &track {
+            self.check_tracking_path(path, &track.path, false)?;
         }
         Ok(track)
+    }
+
+    fn check_tracking_path(
+        &self,
+        path: &LocalPath,
+        recorded: &LocalPath,
+        allow_missing_alias: bool,
+    ) -> Result<()> {
+        if recorded != path {
+            let requested = self.layout.path(path)?;
+            if (!allow_missing_alias || requested.try_exists()?)
+                && !same_existing_path(&self.layout.path(recorded)?, &requested)
+            {
+                return Err(Error::LocalConflict(format!(
+                    "本地路径「{}」与追踪路径「{}」不一致，请检查后重试",
+                    path.as_str(),
+                    recorded.as_str(),
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Releases local tracking and keeps the local files.
@@ -37,6 +51,10 @@ impl Workspace {
         let path = self.layout.local(path)?;
         if expected.is_some() {
             self.track_at(&path, expected)?;
+        } else {
+            for recorded in self.db.recorded_paths(&path)? {
+                self.check_tracking_path(&path, &recorded, true)?;
+            }
         }
         if !self.db.forget(&path)? {
             return Err(invalid("the local path is not tracked"));

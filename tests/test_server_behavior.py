@@ -707,6 +707,28 @@ class ServerBehavior(ServerCase):
                 self.assertEqual(self.detail(cid)["container"]["folder"], target + "/Nested")
                 self.assertEqual(t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0], b"source content")
 
+    def test_same_disk_folder_move_rejects_missing_source_before_journaling(self):
+        t = self.zxs
+        source, target = "/disk1/Source", "/disk1/Target"
+        move = {"from": source, "to": target}
+        t.http("POST", "/folders", 201, {"folder": source})
+        live = self.create("/disk2", "unrelated.txt", b"still readable")["container"]
+        path = t.data / source.lstrip("/")
+        displaced = path.rename(t.root / "displaced-folder")
+        try:
+            failed, _ = t.http("PATCH", "/folders", 500, move)
+            self.assertEqual(failed["code"], "internal")
+            self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
+            self.assertEqual(self.detail(live["container_id"])["container"], live)
+            t.http("POST", "/folders", 201, {"folder": "/disk2/Still-writable"})
+            self.assertFalse((t.data / target.lstrip("/")).exists())
+        finally:
+            displaced.rename(path)
+
+        t.http("PATCH", "/folders", 200, move)
+        self.assertTrue((t.data / target.lstrip("/")).is_dir())
+        self.assertFalse(path.exists())
+
     def test_empty_folder_delete_rejects_unindexed_children_before_journaling(self):
         t = self.zxs
         folder = "/disk1/Restored"

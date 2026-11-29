@@ -2,7 +2,8 @@ use std::fs;
 
 use super::{
     Blake3Hash, Checkout, ContainerId, ContentHashes, DownloadVersion, EntryKind, Error, Install,
-    Publication, Remote, Result, Snapshot, TempDir, Track, Workspace, digest, parent, stamp,
+    Publication, Remote, Result, Snapshot, TempDir, Track, Workspace, digest, invalid, parent,
+    stamp,
 };
 use crate::VersionNum;
 
@@ -183,5 +184,60 @@ fn retirement_preserves_an_editor_replacement_without_installing_the_download() 
             .map(|track| track.version),
         Some(VersionNum::new(1)?)
     );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn checkout_keeps_staging_and_backups_outside_the_replaced_directory() -> Result<()> {
+    let temporary = TempDir::create(&std::env::temp_dir())?;
+    let workspace_root = temporary.child("workspace");
+    fs::create_dir(&workspace_root)?;
+    let mut workspace = Workspace::open(&workspace_root)?;
+    // A different system mount exercises local checkout storage without mount privileges.
+    workspace.layout.system = "/proc".into();
+    let remote = Remote::connect("http://127.0.0.1")?;
+    let version = DownloadVersion {
+        number: VersionNum::new(1)?,
+        blake3: Blake3Hash::parse(blake3::hash(b"replacement").to_hex().to_string())?,
+        size: None,
+    };
+    for (name, id, inspect_zip) in [("notes.txt", "a", false), ("ordinary.zip", "b", true)] {
+        let local = format!("disk1/{name}").try_into()?;
+        let path = workspace.layout.path(&local)?;
+        fs::create_dir_all(&path)?;
+        fs::write(path.join("draft.txt"), b"old bytes")?;
+        let stage = workspace.checkout_stage(&path, inspect_zip)?;
+        fs::write(stage.child("payload"), b"replacement")?;
+        let result = workspace.publish_file(
+            Publication {
+                remote: &remote,
+                id: ContainerId::parse(id.repeat(32))?,
+                install: Install {
+                    path: path.clone(),
+                    local,
+                    previous: None,
+                    source: None,
+                    kind: EntryKind::File,
+                    choice: Checkout::Backup,
+                    accept_untracked: true,
+                    interrupted: None,
+                    mirrored: false,
+                },
+                version: &version,
+                restored_against: None,
+            },
+            &stage,
+        )?;
+        let backup = result
+            .backup
+            .ok_or_else(|| invalid("the retired directory has no backup"))?;
+        assert_eq!(
+            backup.parent(),
+            Some(workspace_root.join("disk1/.zxs/backups").as_path())
+        );
+        assert_eq!(fs::read(backup.join("draft.txt"))?, b"old bytes");
+        assert_eq!(fs::read(path)?, b"replacement");
+    }
     Ok(())
 }

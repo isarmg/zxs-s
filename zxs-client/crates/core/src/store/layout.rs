@@ -12,6 +12,7 @@ mod case_move;
 mod checkout;
 mod publication;
 mod spelling;
+pub use checkout::mount_boundary;
 pub use publication::{
     move_checked_file, move_new, publish_staged_file, sync_directory, sync_parent,
 };

@@ -10,7 +10,7 @@ use crate::{
     store::{
         digest,
         layout::{
-            TempDir, check_unique_name, kind, move_checked_file, move_new, parent,
+            TempDir, check_unique_name, kind, mount_boundary, move_checked_file, move_new, parent,
             publish_staged_file, stamp,
         },
     },
@@ -217,15 +217,18 @@ impl Workspace {
                 return Err(Error::CheckoutConflict);
             }
         }
-        let (bundle, storage) = if entry == EntryKind::Directory {
-            let plan = zip_bundle::plan_retirement(source, previous.map(|track| &track.hashes))?;
-            (Some(plan), source)
-        } else {
-            (None, parent(source)?)
-        };
+        if entry == EntryKind::Directory && mount_boundary(source)? {
+            return Err(Error::LocalConflict(format!(
+                "无法移走或替换本地挂载点：{}",
+                source.display()
+            )));
+        }
+        let bundle = (entry == EntryKind::Directory)
+            .then(|| zip_bundle::plan_retirement(source, previous.map(|track| &track.hashes)))
+            .transpose()?;
         Ok(Some(Retirement {
             source: source.into(),
-            backup: self.backup_slot(install, storage)?,
+            backup: self.backup_slot(install, parent(source)?)?,
             bundle,
             expected_file,
         }))

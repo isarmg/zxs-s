@@ -339,7 +339,19 @@ fn interrupted_bundle_checkout_can_list_partial_local_contents() -> Result<()> {
         workspace.scan_directory(&path, ScanPurpose::Commit),
         Err(super::Error::Invalid(message)) if message == "请在工作区打开该目录包并提交"
     ));
-    workspace.untrack(Path::new("disk0/RECOVER"), None)?;
+    let alias = Path::new("disk0/RECOVER");
+    let alternate = root.join(alias);
+    if !alternate.try_exists()? {
+        fs::write(&alternate, b"separate local file")?;
+        assert!(matches!(
+            workspace.untrack(alias, None),
+            Err(super::Error::LocalConflict(_))
+        ));
+        assert_eq!(workspace.db.all_checkouts()?.len(), 1);
+        assert_eq!(fs::read(&alternate)?, b"separate local file");
+        fs::remove_file(alternate)?;
+    }
+    workspace.untrack(alias, None)?;
     assert!(workspace.db.all_checkouts()?.is_empty());
     assert_eq!(
         fs::read(target.join("partial.txt"))?,

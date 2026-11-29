@@ -274,6 +274,14 @@ impl Db {
         Ok(())
     }
 
+    pub fn recorded_paths(&self, path: &LocalPath) -> Result<Vec<LocalPath>> {
+        self.all(
+            "SELECT json_quote(json_extract(data,'$.path')) FROM tracks WHERE key=?1
+             UNION SELECT json_quote(json_extract(data,'$.path')) FROM interrupted_checkout WHERE key=?1",
+            [path.key()],
+        )
+    }
+
     pub fn forget(&self, path: &LocalPath) -> Result<bool> {
         let tx = self.0.unchecked_transaction()?;
         let key = path.key();

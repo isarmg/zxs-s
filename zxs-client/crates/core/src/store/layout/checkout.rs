@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use crate::domain::{EntryKind, Error, Result, invalid};
 
-use super::{Layout, WORKSPACE_DIR, create_private, kind, random_hex};
+use super::{Layout, WORKSPACE_DIR, create_private, kind, parent, random_hex};
 
 impl Layout {
     pub fn checkout_storage(&self, directory: &Path) -> Result<PathBuf> {
@@ -40,6 +40,10 @@ impl Layout {
         }
         Ok(backups.join(random_hex::<16>()?))
     }
+}
+
+pub fn mount_boundary(directory: &Path) -> Result<bool> {
+    Ok(!same_volume(directory, parent(directory)?)?)
 }
 
 #[cfg(target_os = "linux")]

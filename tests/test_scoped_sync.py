@@ -126,6 +126,29 @@ class ScopedSync(ServerCase):
         self.assertFalse((t.b / clean[1:]).exists())
         self.assertTrue((t.b / "disk1").is_dir())
 
+    def test_cli_untrack_checks_the_existing_path_identity(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        cid = self.create("/disk1/docs", "report.txt", b"tracked")["container"]["container_id"]
+        recorded = t.cli(t.b, "checkout", cid)["local"]
+        alternate = "disk1/Docs/report.txt"
+        separate = t.b / alternate
+        if separate.exists():
+            self.skipTest("requires a case-sensitive workspace filesystem")
+        separate.parent.mkdir()
+        separate.write_bytes(b"separate local file")
+
+        t.cli(t.b, "untrack", alternate, expected=3)
+        rows = t.cli(t.b, "status")["entries"]
+        self.assertEqual([(row["path"], row["container_id"]) for row in rows], [(recorded, cid)])
+
+        t.cli(t.b, "untrack", recorded)
+        rows = t.cli(t.b, "status")["entries"]
+        self.assertEqual({row["state"] for row in rows}, {"untracked"})
+        self.assertCountEqual([row["path"] for row in rows], [recorded, alternate])
+        self.assertEqual(((t.b / recorded).read_bytes(), separate.read_bytes()),
+                         (b"tracked", b"separate local file"))
+
     def test_recycled_interrupted_checkout_shows_unavailable_until_restored(self):
         t = self.zxs
         old_folder, new_folder = "/disk1/docs", "/disk2/restore"

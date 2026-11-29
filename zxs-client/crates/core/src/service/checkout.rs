@@ -1,7 +1,10 @@
 mod install;
 mod preflight;
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use serde::Serialize;
 
@@ -11,7 +14,7 @@ use super::{
 };
 use crate::{
     domain::{ContentHashes, FileState, InterruptedCheckout, Revision},
-    store::layout::{TempDir, kind, parent},
+    store::layout::{TempDir, kind, mount_boundary, parent},
     transport::DownloadVersion,
     zip_bundle::{self, Bundle, Checkout},
 };
@@ -138,12 +141,23 @@ impl Workspace {
     }
 
     fn checkout_stage(&self, path: &Path, use_existing_directory: bool) -> Result<TempDir> {
-        let directory = if use_existing_directory && kind(path)? == Some(EntryKind::Directory) {
-            path
-        } else {
-            parent(path)?
-        };
-        TempDir::create(&self.layout.checkout_storage(directory)?)
+        let stage = |directory| TempDir::create(&self.layout.checkout_storage(directory)?);
+        let allow_inside = use_existing_directory && kind(path)? == Some(EntryKind::Directory);
+        if allow_inside && mount_boundary(path)? {
+            return stage(path);
+        }
+        match stage(parent(path)?) {
+            Err(Error::Io(error))
+                if allow_inside
+                    && matches!(
+                        error.kind(),
+                        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+                    ) =>
+            {
+                stage(path)
+            }
+            result => result,
+        }
     }
 
     pub(super) fn destination(&self, container: &Container) -> Result<LocalPath> {

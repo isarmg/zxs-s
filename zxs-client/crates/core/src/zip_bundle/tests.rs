@@ -449,6 +449,51 @@ fn case_only_member_renames_distinguish_aliases_from_separate_entries() -> Resul
 }
 
 #[test]
+fn backup_preserves_one_source_for_an_untracked_case_alias() -> Result<()> {
+    let stage = TempDir::create(&std::env::temp_dir())?;
+    let root = stage.child("local");
+    fs::create_dir(&root)?;
+    fs::write(root.join(".zxsignore"), b"")?;
+    let previous = required_snapshot(&root)?;
+    fs::write(root.join("Report.txt"), b"local draft")?;
+
+    let archive = stage.child("incoming.zip");
+    let mut zip = ZipWriter::new(File::create(&archive)?);
+    let options = SimpleFileOptions::default();
+    zip.start_file(".zxsignore", options)?;
+    zip.start_file("report.txt", options)?;
+    zip.write_all(b"published contents")?;
+    zip.finish()?;
+    let mut bundle = Bundle::open(&archive)?.ok_or_else(|| invalid("expected a test bundle"))?;
+
+    let plan = plan_bundle(
+        &root,
+        &stage.child("expanded"),
+        &mut bundle,
+        Some(&previous),
+        true,
+    )?;
+    assert!(plan.files[&LocalPath::parse("Report.txt")?].old.is_some());
+    assert!(plan.files[&LocalPath::parse("report.txt")?].old.is_none());
+    let backup = stage.child("backup");
+    finish_bundle(&root, &plan, Some((&stage, Some(&backup))))?;
+    assert_eq!(fs::read(backup.join("Report.txt"))?, b"local draft");
+    assert_eq!(fs::read(root.join("report.txt"))?, b"published contents");
+    let names = required_members(&root)?;
+    assert!(
+        names
+            .iter()
+            .any(|(entry, _)| entry.path.as_str() == "report.txt")
+    );
+    assert!(
+        !names
+            .iter()
+            .any(|(entry, _)| entry.path.as_str() == "Report.txt")
+    );
+    Ok(())
+}
+
+#[test]
 fn repeated_checkout_keeps_distinct_legacy_unicode_spellings() -> Result<()> {
     let stage = TempDir::create(&std::env::temp_dir())?;
     let local = stage.child("local");

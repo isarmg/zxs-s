@@ -277,7 +277,7 @@ fn entry_exists(path: &Path) -> Result<bool> {
     }
 }
 
-fn require_directory(path: &Path, allow_container: bool) -> Result<()> {
+pub(crate) fn require_directory(path: &Path, allow_container: bool) -> Result<()> {
     if fs::symlink_metadata(path)?.is_dir()
         && (allow_container || !Layout::metadata(path).try_exists()?)
     {

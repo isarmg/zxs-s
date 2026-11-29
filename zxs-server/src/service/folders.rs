@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     domain::{DiskName, Error, Folder, FolderMove, FolderPage, Recycled, TxId, tree_recycle},
-    store::Store,
+    store::{Store, require_directory},
 };
 
 use super::{
@@ -75,6 +75,7 @@ impl State {
                 self.db.check_new_folder(&to)?;
             } else {
                 self.db.check_move_folder(&from, &to)?;
+                require_directory(&self.store.paths.folder(&from), false)?;
             }
             self.store.require_vacant_path(&to)?;
             let change = Change::MoveFolder {

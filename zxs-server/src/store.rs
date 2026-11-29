@@ -8,4 +8,4 @@ mod recovery;
 pub use disks::{DiskKind, RegisteredDisk};
 pub use fs_ops::{Config, StageGuard, Store};
 pub use integrity::hash_file;
-pub use layout::Layout;
+pub(crate) use {layout::Layout, recovery::require_directory};

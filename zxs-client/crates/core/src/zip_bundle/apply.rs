@@ -77,17 +77,33 @@ pub fn plan_bundle(
         let mut removal = plan(path, prior, &expanded.members, (&rules, incoming), retry)?;
         if backup_directories {
             let tracked: HashSet<_> = prior.iter().map(|member| &member.path).collect();
-            for (member, _) in super::rules::inventory(path, &rules)? {
-                let path = member.path;
-                if tracked.contains(&path)
-                    || expanded.members.contains_key(&path)
-                    || incoming.ignores(&path, member.kind == EntryKind::Directory)
+            let mut replacements = HashMap::<_, Vec<_>>::new();
+            for (index, member) in removal.files.iter().enumerate() {
+                if !tracked.contains(member) {
+                    replacements.entry(member.key()).or_default().push(index);
+                }
+            }
+            'local: for (member, source) in super::rules::inventory(path, &rules)? {
+                let name = member.path;
+                if tracked.contains(&name)
+                    || expanded.members.contains_key(&name)
+                    || incoming.ignores(&name, member.kind == EntryKind::Directory)
                 {
                     continue;
                 }
                 match member.kind {
-                    EntryKind::File => removal.files.push(path),
-                    EntryKind::Directory => removal.directories.push(path),
+                    EntryKind::File => {
+                        // Keep the on-disk spelling, not a second name for the same file.
+                        for &index in replacements.get(&name.key()).into_iter().flatten() {
+                            let found = &mut removal.files[index];
+                            if same_existing_path(&checked_join(path, found)?, &source) {
+                                *found = name;
+                                continue 'local;
+                            }
+                        }
+                        removal.files.push(name);
+                    }
+                    EntryKind::Directory => removal.directories.push(name),
                 }
             }
         }
