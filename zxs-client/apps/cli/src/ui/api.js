@@ -77,7 +77,7 @@ export function recoverAfterReport(result, origin = target) {
 
 export async function checkout(app, id, { version = null, to = null, choice = "if_clean" } = {}) {
   const { state } = app;
-  const origin = { target, detailRequest: state.detailRequest, checkoutRequest: ++state.checkoutRequest };
+  const origin = { target, detailRequest: state.detailRequest, checkoutRequest: ++state.checkoutRequest, dialog: getDialogVersion() };
   try {
     const result = await update(app, "checkout", { id, version, to, choice });
     if (!result) return;
@@ -85,9 +85,15 @@ export async function checkout(app, id, { version = null, to = null, choice = "i
     if (target === origin.target) show(message + (result.restored_from ? "，待提交" : "") + (result.backup ? "，备份位于 " + result.backup : ""));
   } catch (error) {
     if (target !== origin.target) return;
+    const current = state.checkoutRequest === origin.checkoutRequest && state.detailRequest === origin.detailRequest;
+    if (current && error.status === 404 &&
+        state.view === "files" && canReportDialog(origin.dialog)) {
+      // Keep any refresh error from replacing the checkout error.
+      void app.detail(id, false, false, null).catch(() => {});
+    }
     if (choice !== "if_clean" ||
         !["checkout_conflict", "checkout_interrupted"].includes(error.code)) throw error;
-    if (state.checkoutRequest !== origin.checkoutRequest || state.detailRequest !== origin.detailRequest || $("form-dialog").open) return;
+    if (!current || $("form-dialog").open) return;
     dialog("本地文件有修改", [create("p", `备份当前修改后恢复${version === null ? "所选版本" : " v" + version}。`)], {
       label: "备份后恢复",
       submit: () => checkout(app, id, { version, to, choice: "backup" }),

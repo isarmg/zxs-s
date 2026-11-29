@@ -113,14 +113,10 @@ impl Store {
         let copied = self.paths.staged_tree(disk, op);
         copy_tree(&source, &copied)?;
         let metadata = require_container(&copied, &entry.container.id)?;
-        let versions = verified_versions(&copied, &metadata)?;
-        if versions
-            .last()
-            .is_none_or(|version| version.number != entry.container.latest_version)
-        {
+        if metadata.latest_version != entry.container.latest_version {
             return Err(Error::IncompleteHistory(source));
         }
-        Ok((stage, versions))
+        Ok((stage, verified_versions(&copied, &metadata)?))
     }
 
     pub(super) fn install_restore(

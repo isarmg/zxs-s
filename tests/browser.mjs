@@ -3147,6 +3147,58 @@ async function holdApiResponse(page, matches, read = result => result.status()) 
 
 const holdCheckoutResponse = page => holdApiResponse(page, ({ action, choice }) => action === "checkout" && choice === "if_clean");
 
+async function checkUnavailableHistoryRestore(t, recycled) {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror, source } = fixture;
+  await fixture.updateOriginal("published second version");
+  const [file] = fixture.list("/" + folder);
+  const local = join(mirror, folder, file.name);
+  await rm(join(mirror, folder, ".zxsignore"));
+  fixture.cli(mirror, "checkout", file.container_id);
+  await writeFile(local, "unpublished working draft");
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const history = fileDetails(page, file.name);
+  const version = number => history.locator(".version").filter({ has: page.getByText(`v${number}`, { exact: true }) });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await button(file.name).click();
+  const restore = version(1).getByRole("button", { name: "恢复到工作区", exact: true });
+  await restore.waitFor();
+
+  if (recycled) {
+    fixture.cli(source, "recycle", "move", file.container_id);
+  } else {
+    await fixture.stopServer();
+    assert.match(fixture.pruneHistory(file.container_id, 1), /Pruned 1 versions/);
+    await fixture.restart();
+  }
+
+  await restore.click();
+  await dialog.getByRole("alert").getByText(recycled ? /远端文件当前不可用/ : /version 1 not found/).waitFor();
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await restore.waitFor({ state: "hidden" });
+  assert.deepEqual(requests("checkout").map(request => request.version), [1]);
+  assert.equal(await readFile(local, "utf8"), "unpublished working draft");
+  if (recycled) {
+    await button(file.name).waitFor({ state: "hidden" });
+    assert.equal(fixture.cli(source, "recycle", "ls").entries[0].container.container_id, file.container_id);
+  } else {
+    assert.ok(await version(2).isVisible());
+    assert.equal(fixture.list("/" + folder)[0].latest_version, 2);
+  }
+}
+
+test("a history restore removes a stale file when another client recycled it", { timeout: 30_000 },
+  t => checkUnavailableHistoryRestore(t, true));
+test("a history restore drops a pruned version but keeps the current history", { timeout: 30_000 },
+  t => checkUnavailableHistoryRestore(t, false));
+
 test("a late restoration conflict preserves another file's tag dialog", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, source } = fixture;

@@ -99,7 +99,7 @@ async function load(append = false, version = getDialogVersion()) {
     if (id !== state.listRequest || error.status === 401) {
       return;
     }
-    report(error.message, version);
+    if (version !== null) report(error.message, version);
     const invalidFolder = error.status === 404 || (error.code === "remote_conflict" && !append && !q && !tag);
     if (invalidFolder && state.view === "files" && state.folder !== "/") return select("files", undefined, version);
   } finally {
@@ -195,11 +195,10 @@ function loadView(view, folder, cursor, q, tag) {
   } });
 }
 
-async function detail(id, focus = false, fromList = false) {
+async function detail(id, focus = false, fromList = false, version = getDialogVersion()) {
   if (fromList || (state.selectedFile && state.selectedFile.container_id !== id)) closeDetail();
   const request = ++state.detailRequest;
   const currentRow = () => request === state.detailRequest && state.view === "files" ? fileRow(id) : undefined;
-  const version = getDialogVersion();
   const data = await api("detail", { id }).catch(error => {
     if (!fromList && error.status !== 404 && currentRow()) throw error;
   });

@@ -147,6 +147,8 @@ export async function startFixture(t, { secondDisk = false, slowDownloads = fals
     list: path => JSON.parse(command(clientBin, ["ls", path])).containers,
     status: () => JSON.parse(command(clientBin, ["status"])),
     stopServer: () => stop(server),
+    pruneHistory: (id, keepLast) => command(serverBin,
+      ["--data-dir", data, "prune", "--keep-last", String(keepLast), "--container", id]),
     async updateOriginal(contents) {
       const path = folder + "/原件.txt";
       await writeFile(join(source, path), contents);

@@ -143,7 +143,7 @@ function workspaceRows(app, items) {
       if (entry.backup) badge.title = "备份位于 " + entry.backup;
     }
     const missing = entry.state === "missing";
-    const job = missing && entry.container_id
+    const job = missing
       ? () => checkout(app, entry.container_id)
       : group ? () => submitDirectory(app, entry.path) : () => submitLocal(app, entry.path, entry.container_id);
     const control = workspaceActions(app, entry, job, missing, group);
@@ -176,11 +176,9 @@ function workspaceActions(app, entry, job, missing, group) {
   }
   if (entry.remote_missing) return action("解除追踪", () => untrack(app, entry));
   if (!entry.can_submit) return "";
-  if (group) return action("提交目录", job);
-  const primary = action(missing ? "重新检出" : "提交", job);
-  if (!missing || !entry.container_id) return primary;
+  if (!missing) return action(group ? "提交目录" : "提交", job);
   const controls = create("div", null, "workspace-actions");
-  controls.append(primary, action("同步删除", () => syncDelete(app, entry), { variant: "ghost danger" }));
+  controls.append(action("重新检出", job), action("同步删除", () => syncDelete(app, entry), { variant: "ghost danger" }));
   return controls;
 }
 
@@ -243,13 +241,11 @@ export function renderList(app, page, append) {
   }
 }
 
-export function renderDetail(app, { container, versions }) {
-  $("details").setAttribute("aria-label", container.name);
-  const section = create("section", null, "history-section");
+export function renderDetail(app, { container: { name, container_id: id, latest_version }, versions }) {
+  $("details").setAttribute("aria-label", name);
   const list = create("ol", null, "history-list");
-  const id = container.container_id;
   for (const version of versions.toReversed()) {
-    const current = version.version === container.latest_version;
+    const current = version.version === latest_version;
     const item = create("li", null, "version meta numeric");
     item.dataset.current = current;
     const info = create("div", null, "version-meta");
@@ -261,8 +257,7 @@ export function renderDetail(app, { container, versions }) {
     item.append(summary, create("p", time(version.created_at), "version-meta"));
     list.append(item);
   }
-  section.append(list);
-  $("detail-content").replaceChildren(section);
+  $("detail-content").replaceChildren(list);
   $("details").hidden = false;
   $("details").scrollTop = 0;
 }
