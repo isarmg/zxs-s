@@ -256,6 +256,61 @@ class ScopedSync(ServerCase):
         retry = t.cli(t.b, "sync", "--folder", folder)
         self.assertEqual((retry["updated"], retry["current"], retry["issues"]), (0, 2, []))
 
+    def test_directory_sync_counts_each_skipped_custom_path_once_after_renames(self):
+        t = self.zxs
+        folder = "/disk1/selected"
+        t.cli(t.b, "login", t.endpoint)
+        cases = {"draft": "A-start.txt", "missing": "B-start.txt", "ready": "M-ready.txt"}
+        ids, paths = {}, {}
+        for state, name in cases.items():
+            ids[state] = self.create(folder, name, f"{state} v1".encode())["container"]["container_id"]
+            paths[state] = f"saved/{state}.txt"
+            for workspace in (t.b, t.c):
+                t.cli(workspace, "checkout", ids[state], "--to", paths[state])
+                if state == "draft":
+                    (workspace / paths[state]).write_bytes(b"local draft")
+                elif state == "missing":
+                    (workspace / paths[state]).unlink()
+            self.append(ids[state], 1, f"{state} v2".encode())
+
+        seen = []
+        renames = {cases["draft"]: "Y-finish.txt", cases["missing"]: "Z-finish.txt"}
+
+        def forward(request, response, _data):
+            if not request.path.startswith("/containers?folder="):
+                return True
+            # Reuse the server cursor with three files instead of a full page.
+            page, _ = t.http("GET", request.path + "&limit=1", 200)
+            item, = page["containers"]
+            name = item["name"]
+            seen.append(name)
+            if name in renames:
+                t.http("PATCH", f"/containers/{item['container_id']}", 200, {"name": renames[name]})
+            content = json.dumps(page).encode()
+            request.send_response(response.status)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(content)))
+            request.end_headers()
+            request.wfile.write(content)
+            return False
+
+        with proxy_requests(t.port, forward) as endpoint:
+            t.cli(t.c, "login", endpoint)
+            scoped = t.cli(t.c, "sync", "--folder", folder)
+        self.assertEqual(seen, [*cases.values(), *renames.values()])
+        t.cli(t.b, "login", t.endpoint)
+        tracked = t.cli(t.b, "sync")
+
+        for workspace, report in ((t.b, tracked), (t.c, scoped)):
+            with self.subTest(workspace=workspace.name):
+                self.assertEqual((workspace / paths["draft"]).read_bytes(), b"local draft")
+                self.assertFalse((workspace / paths["missing"]).exists())
+                self.assertEqual((workspace / paths["ready"]).read_bytes(), b"ready v2")
+                for name in (*cases.values(), *renames.values()):
+                    self.assertFalse((workspace / folder[1:] / name).exists())
+                self.assertEqual((report["updated"], report["current"], report["local_changes"],
+                                  report["issues"]), (1, 0, 2, []))
+
     def test_directory_sync_orders_dependencies_in_a_newly_listed_parent(self):
         t = self.zxs
         for dirty in (False, True):

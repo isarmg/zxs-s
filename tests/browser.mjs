@@ -2131,6 +2131,129 @@ test("new empty-folder submission keeps its receipt when the viewed folder moves
   }
 });
 
+for (const [snapshotBeforeSubmit, title] of [
+  [false, "a submitted folder can open its files even when the optional refresh fails"],
+  [true, "directory submission refreshes after the earlier browse snapshot finishes"],
+]) test(title, { timeout: 35_000 }, async t => {
+  const fixture = await startFixture(t, { recordOpens: !snapshotBeforeSubmit });
+  const { browser, entrance, folder, mirror, source, data, root } = fixture;
+  const child = "新增文件夹";
+  const filename = "计划表 草稿.txt";
+  const relative = folder + "/" + child;
+  const local = join(mirror, relative, filename);
+  const contents = "new file contents";
+  await rm(join(mirror, folder, ".zxsignore"));
+  await mkdir(join(mirror, relative));
+  await writeFile(local, contents);
+  if (snapshotBeforeSubmit) fixture.cli(source, "mkdir", "/" + relative);
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const selected = page.locator("#crumbs [aria-current=location]");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await row("disk0").click();
+  await row("资料").click();
+  await row(child).click();
+  if (!snapshotBeforeSubmit) {
+    const opened = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === "open");
+    await row(filename).click();
+    assert.equal((await opened).status(), 200);
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (await readFile(join(root, "opened"), "utf8").catch(() => null) === local) break;
+      await delay(20);
+    }
+    assert.equal(await readFile(join(root, "opened"), "utf8"), local);
+  }
+
+  const submitted = Promise.withResolvers();
+  const deliverSubmit = Promise.withResolvers();
+  const startSubmit = Promise.withResolvers();
+  const previous = Promise.withResolvers();
+  const deliverPrevious = Promise.withResolvers();
+  const initial = Promise.withResolvers();
+  const deliverInitial = Promise.withResolvers();
+  const followUp = Promise.withResolvers();
+  let holdPrevious = false;
+  let childReads = 0;
+  await page.route("**/api", async route => {
+    const request = route.request().postDataJSON();
+    if (request.action === "commit_directory") {
+      if (snapshotBeforeSubmit) await startSubmit.promise;
+      const response = await route.fetch();
+      submitted.resolve([response.status(), await response.json()]);
+      await deliverSubmit.promise;
+      return route.fulfill({ response });
+    }
+    if (request.action !== "list") return route.continue();
+    if (request.filter.folder === "/" + folder && holdPrevious) {
+      holdPrevious = false;
+      const response = await route.fetch();
+      previous.resolve(response.status());
+      await deliverPrevious.promise;
+      return route.fulfill({ response });
+    }
+    if (request.filter.folder !== "/" + relative) return route.continue();
+    if (++childReads === 1) {
+      const response = await route.fetch();
+      initial.resolve([response.status(), await response.json()]);
+      await deliverInitial.promise;
+      return route.fulfill({ response });
+    }
+    if (!snapshotBeforeSubmit) {
+      await route.fulfill({ status: 502, json: { message: "fixture transient read error" } });
+      followUp.resolve(502);
+    } else {
+      const response = await route.fetch();
+      await route.fulfill({ response });
+      followUp.resolve(response.status());
+    }
+  });
+  try {
+    await button("提交当前目录").click();
+    if (!snapshotBeforeSubmit) await submitted.promise;
+    await button("文件").click();
+    await row("disk0").click();
+    await row("资料").click();
+    await row(child).waitFor();
+    holdPrevious = true;
+    await button("刷新").click();
+    assert.equal(await previous.promise, 200);
+
+    await row(child).click();
+    const [browseStatus, snapshot] = await initial.promise;
+    assert.equal(browseStatus, 200);
+    assert.equal(snapshot.containers.some(container => container.name === filename), !snapshotBeforeSubmit);
+    startSubmit.resolve();
+    const [status, report] = await submitted.promise;
+    assert.deepEqual([status, report.committed, report.issues], [200, 1, []]);
+    assert.equal(await readFile(join(data, relative, filename, "v000001", filename), "utf8"), contents);
+
+    deliverSubmit.resolve();
+    await page.locator("#notice").getByText("已提交 1 项。", { exact: true }).waitFor();
+    deliverPrevious.resolve();
+    deliverInitial.resolve();
+    assert.equal(await followUp.promise, snapshotBeforeSubmit ? 200 : 502);
+    await page.locator("#table:not([aria-busy])").waitFor();
+    assert.equal(await selected.textContent(), child);
+    assert.ok(await row("原件.txt").isHidden());
+    await row(filename).click();
+    await fileDetails(page, filename).getByRole("heading", { name: "历史版本", exact: true }).waitFor();
+    assert.ok(await page.getByRole("dialog").isHidden());
+    assert.equal(requests("commit_directory").length, 1);
+  } finally {
+    startSubmit.resolve();
+    deliverSubmit.resolve();
+    deliverPrevious.resolve();
+    deliverInitial.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("a delayed folder move does not reset the recycle pages opened meanwhile", { timeout: 30_000 }, async t => {
   let paginate = false;
   const fixture = await startFixture(t, { observeServer(request) {
@@ -2546,6 +2669,118 @@ test("refresh on a newly connected server does not inherit the retired refresh",
   t => checkListControlsAfterSwitch(t, false));
 test("pagination on a newly connected server does not inherit the retired request", { timeout: 30_000 },
   t => checkListControlsAfterSwitch(t, true));
+
+async function navigationBrowseFixture(t) {
+  const before = "/disk0/资料", after = "/disk0/下一目录";
+  const fixture = await startFixture(t, { observeServer(request) {
+    const url = new URL(request.url, "http://localhost");
+    if (request.method === "GET" && url.pathname === "/containers" &&
+        [before, after].includes(url.searchParams.get("folder"))) {
+      url.searchParams.set("limit", "1");
+      request.url = url.pathname + url.search;
+    }
+  } });
+  const { browser, entrance, source } = fixture;
+  const old = ["a-old.txt", "b-old.txt"], current = ["a-new.txt", "b-new.txt"];
+  await mkdir(join(source, after.slice(1)));
+  for (const [directory, names] of [[before, old], [after, current]]) {
+    for (const name of names) {
+      const path = directory.slice(1) + "/" + name;
+      await writeFile(join(source, path), name);
+      await fixture.cliAsync(source, "commit", path);
+    }
+  }
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const folderList = (directory, append) => ({ action, filter }) =>
+    action === "list" && filter.folder === directory && Boolean(filter.cursor) === append;
+  const waitForApi = matches => page.waitForResponse(reply =>
+    reply.url().endsWith("/api") && matches(reply.request().postDataJSON()));
+  const navigate = async () => {
+    await page.locator("#crumbs").getByRole("button", { name: "disk0", exact: true }).click();
+    await row("下一目录").click();
+    await row(current[0]).waitFor();
+  };
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").click();
+  await row("资料").click();
+  await row(old[0]).waitFor();
+  return { fixture, page, button, row, before, after, old, current, folderList, waitForApi, navigate };
+}
+
+for (const append of [false, true]) {
+  const label = append ? "load the next page" : "refresh";
+  test("a new folder can " + label + " before the previous folder finishes", { timeout: 30_000 }, async t => {
+    const { page, button, row, before, after, old, current, folderList, waitForApi, navigate } = await navigationBrowseFixture(t);
+    const control = button(append ? "加载下一页" : "刷新");
+    const previous = folderList(before, append);
+    const retired = await holdApiResponse(page, previous);
+    let replacement;
+    try {
+      await control.click();
+      assert.equal(await retired.response, 200);
+      await navigate();
+      assert.ok(await control.isEnabled());
+      await row(current[0]).click();
+      await fileDetails(page, current[0]).waitFor();
+
+      replacement = await holdApiResponse(page, folderList(after, append));
+      await control.click();
+      assert.equal(await replacement.response, 200);
+      const oldReply = waitForApi(previous);
+      retired.release();
+      await (await oldReply).json();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await control.getAttribute("aria-busy"), "true");
+      assert.equal(await row(old[Number(append)]).count(), 0);
+      assert.ok(await fileDetails(page, current[0]).isVisible());
+      assert.ok(await page.getByRole("dialog").isHidden());
+
+      replacement.release();
+      if (append) await row(current[1]).waitFor();
+      await page.waitForFunction(id => !document.getElementById(id).disabled, append ? "next" : "refresh");
+      assert.equal(await row(current[0]).getAttribute("aria-current"), "true");
+    } finally {
+      retired.release();
+      replacement?.release();
+      await page.unrouteAll({ behavior: "wait" });
+    }
+  });
+}
+
+test("a late refresh session check keeps the new folder's later page and selection", { timeout: 30_000 }, async t => {
+  const { fixture, page, button, row, after, current, folderList, waitForApi, navigate } = await navigationBrowseFixture(t);
+  const requests = observeApi(page);
+  const session = ({ action }) => action === "session";
+  const retired = await holdApiResponse(page, session, result => result.json());
+  try {
+    await button("刷新").click();
+    assert.equal((await retired.response).server, fixture.endpoint);
+    await navigate();
+    await button("加载下一页").click();
+    await row(current[1]).click();
+    await fileDetails(page, current[1]).waitFor();
+    const path = page.locator("#crumbs [aria-current=location]");
+    await path.focus();
+    assert.ok(await path.evaluate(node => node === document.activeElement));
+
+    const oldReply = waitForApi(session);
+    retired.release();
+    await (await oldReply).json();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.waitForFunction(() => !document.getElementById("refresh").disabled);
+    assert.equal(requests("list").filter(folderList(after, false)).length, 1);
+    assert.equal(await row(current[1]).getAttribute("aria-current"), "true");
+    assert.ok(await path.evaluate(node => node === document.activeElement));
+    assert.ok(await fileDetails(page, current[1]).isVisible());
+  } finally {
+    retired.release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
 
 async function filteredBrowseFixture(t) {
   const fixture = await startFixture(t, { observeServer(request) {

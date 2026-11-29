@@ -23,12 +23,20 @@ mod move_paths;
 pub struct SyncReport {
     updated: usize,
     current: usize,
-    local_changes: usize,
+    #[serde(serialize_with = "local_change_count")]
+    local_changes: BTreeSet<String>,
     inventory_incomplete: bool,
     pub password_rejected: bool,
     pub issues: Vec<SyncIssue>,
     bundle_warnings: Vec<LocalPath>,
     remote_missing: Vec<LocalPath>,
+}
+
+fn local_change_count<S: serde::Serializer>(
+    paths: &BTreeSet<String>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    paths.len().serialize(serializer)
 }
 
 #[derive(Serialize)]
@@ -426,7 +434,9 @@ impl SyncReport {
         match result {
             Ok(SyncResult::Updated) => self.updated += 1,
             Ok(SyncResult::Current) => self.current += 1,
-            Ok(SyncResult::LocalChange) => self.local_changes += 1,
+            Ok(SyncResult::LocalChange) => {
+                self.local_changes.insert(path);
+            }
             Err(error) => {
                 self.password_rejected |= error.status() == 401;
                 self.issues.push(SyncIssue {

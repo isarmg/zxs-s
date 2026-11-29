@@ -69,7 +69,7 @@ async function update(app, action, args, shouldRefresh = () => true) {
     (["recycle", "restore", "move_folder"].includes(action) || (action === "patch" && changesFilePath(args.patch)));
   if (origin === target && !result?.password_rejected &&
       (action !== "checkout" || app.state.view === "workspace") && shouldRefresh(result)) {
-    await app.load(false, null);
+    await (action === "commit_directory" ? app.loadAfterDirectorySubmission() : app.load(false, null));
   }
   return origin === target || (acknowledged && target?.recoveredFrom === origin) ? result : undefined;
 }

@@ -7,10 +7,11 @@ const state = {
   workspaceName: null, workspaceBundle: undefined, bundleWarnings: [], search: false,
   listRequest: 0, detailRequest: 0, checkoutRequest: 0, sessionRequest: 0,
 };
-const app = { state, select, setConnection, load, detail, closeDetail };
+const app = { state, select, setConnection, load, loadAfterDirectorySubmission, detail, closeDetail };
 const shell = document.querySelector(".shell");
 let filterTimer;
-let filterVersion = 0;
+let directorySubmissionRefresh;
+let browseVersion = 0;
 
 function setConnection(info, recovering = false) {
   const changed = setTarget(info.target, recovering && !info.server && info.workspace === state.workspace);
@@ -58,6 +59,7 @@ function renderPath() {
 }
 
 function select(view, folder, version, { preserveSearch = false } = {}) {
+  retireBrowse();
   state.view = view;
   state.folder = folder ?? (view === "workspace" ? "." : "/");
   // Wait for the selected directory to be identified before offering either submission mode.
@@ -75,6 +77,11 @@ function select(view, folder, version, { preserveSearch = false } = {}) {
   renderView(view);
   renderPath();
   return load(false, version);
+}
+
+function loadAfterDirectorySubmission() {
+  if (!$("table").hasAttribute("aria-busy")) return load(false, null);
+  directorySubmissionRefresh = state.listRequest;
 }
 
 async function load(append = false, version = getDialogVersion(), { background = false, onMissingFolder } = {}) {
@@ -121,7 +128,12 @@ async function load(append = false, version = getDialogVersion(), { background =
       return select("files", undefined, version);
     }
   } finally {
-    if (id === state.listRequest) $("table").removeAttribute("aria-busy");
+    const submitted = directorySubmissionRefresh === id;
+    if (submitted) directorySubmissionRefresh = undefined;
+    if (id === state.listRequest) {
+      $("table").removeAttribute("aria-busy");
+      if (submitted) void load(false, null);
+    }
   }
 }
 
@@ -158,13 +170,13 @@ async function recoverConnection(current) {
 
 async function refresh(checkSession = true, version = getDialogVersion(), options) {
   const target = getTarget();
-  const filter = filterVersion;
+  const browse = browseVersion;
   const request = checkSession ? ++state.sessionRequest : null;
   const session = checkSession ? await api("session") : null;
   if (target !== getTarget() || (request !== null && request !== state.sessionRequest)) return;
+  if (browse !== browseVersion && session?.target === target?.key) return;
   const { view, workspace, folder, selectedFile, detailRequest } = state;
   if (session && setConnection(session)) return select(view, view === "workspace" && session.workspace === workspace ? folder : undefined);
-  if (filter !== filterVersion) return;
   if (await load(false, version, options) && selectedFile && detailRequest === state.detailRequest &&
       !$("details").querySelector("button[aria-busy=true]")) {
     await detail(selectedFile.container_id, false, false, version);
@@ -173,12 +185,12 @@ async function refresh(checkSession = true, version = getDialogVersion(), option
 
 function browseBusy(node, job) {
   const target = getTarget();
-  const filter = filterVersion;
-  return busy(node, job, false, () => getTarget() === target && filter === filterVersion);
+  const browse = browseVersion;
+  return busy(node, job, false, () => getTarget() === target && browse === browseVersion);
 }
 
-function retireFilterBrowse() {
-  ++filterVersion;
+function retireBrowse() {
+  ++browseVersion;
   resetBusy($("refresh"), $("next"));
 }
 
@@ -312,7 +324,7 @@ function listKeys(event) {
     if (state.view !== "recycle" && ($("search").value || $("filters").elements.tag.value)) {
       event.preventDefault();
       $("filters").reset();
-      retireFilterBrowse();
+      retireBrowse();
       load();
     }
     return;
@@ -337,11 +349,11 @@ for (const node of document.querySelectorAll("[data-icon]")) node.prepend(icon(n
 for (const nav of document.querySelectorAll("button[data-view]")) nav.addEventListener("click", () => select(nav.dataset.view));
 $("filters").addEventListener("submit", event => {
   event.preventDefault();
-  retireFilterBrowse();
+  retireBrowse();
   load();
 });
 $("filters").addEventListener("input", () => {
-  retireFilterBrowse();
+  retireBrowse();
   ++state.listRequest;
   resetPagination();
   if (state.view === "workspace") renderFileActions();
