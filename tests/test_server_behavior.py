@@ -17,6 +17,23 @@ from smoke import EMPTY_HASH, PASSWORD, SERVER, context_connection, upload_heade
 
 
 class ServerBehavior(ServerCase):
+    def test_fixture_waits_for_its_own_server_after_restart(self):
+        t = self.zxs
+        port = t.port
+        t.stop()
+        with socket.socket() as other:
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            other.bind(("127.0.0.1", port))
+            other.listen()
+            with self.assertRaisesRegex(AssertionError, "Address already in use"):
+                t.start()
+        t.stop()
+        t.start()
+        self.assertEqual(t.port, port)
+        t.http("GET", "/containers", 401)
+        t.login_session()
+        self.assertEqual(self.listing()["containers"], [])
+
     def test_requests_without_a_session_leave_versions_intact(self):
         initial = self.create("/disk1/docs", "note.txt", b"original")
         cid = initial["container"]["container_id"]

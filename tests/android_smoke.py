@@ -70,20 +70,22 @@ def main(apk):
         t = Test(Path(root), Path(root) / "recycle")
         t.offline("init")
         paused_payloads = {}
-        with slow_payloads(t.port, block_delay=.1, page_limit=2, paused_payloads=paused_payloads) as endpoint:
-            relay_port = urlsplit(endpoint).port
-            port = f"tcp:{relay_port}"
-            adb("reverse", port, port)
-            try:
-                exercise(t, relay_port, paused_payloads)
-            finally:
-                t.stop()
-                adb("reverse", "--remove", port)
+        try:
+            t.start()
+            with slow_payloads(t.port, block_delay=.1, page_limit=2, paused_payloads=paused_payloads) as endpoint:
+                relay_port = urlsplit(endpoint).port
+                port = f"tcp:{relay_port}"
+                adb("reverse", port, port)
+                try:
+                    exercise(t, relay_port, paused_payloads)
+                finally:
+                    adb("reverse", "--remove", port)
+        finally:
+            t.stop()
     print("Android login, upload menu, pagination, rotation, cancellation, cached ZIP and reconnection passed")
 
 
 def exercise(t, port, paused_payloads):
-    t.start()
     t.login_session()
     created = t.http("POST", "/containers", 201, zipped("offline.txt"),
                      headers=upload_headers(dict(folder="/disk1", name="workspace.zip", tags=[])))

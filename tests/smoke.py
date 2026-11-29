@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import sqlite3
 import stat
@@ -27,6 +28,7 @@ PREPARE = Path(os.environ.get("ZXS_PREPARE_BIN", ROOT / "tools/zxs-prepare/targe
 FFI = Path(os.environ.get("ZXS_FFI_LIB", ROOT / "zxs-client/target/debug/libzxs_ffi.so"))
 PASSWORD = "smoke-only-password"
 EMPTY_HASH = "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+LISTENING = re.compile(rb"zxs-s listening listen=127\.0\.0\.1:(\d+)\r?\n")
 
 
 class Test:
@@ -41,13 +43,14 @@ class Test:
         for parent, disks in ((self.data, ("disk1", "disk2")), (self.recycle, ("rec1", "rec2"))):
             for disk in disks:
                 (parent / disk).mkdir(parents=True)
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            self.port = listener.getsockname()[1]
-        self.endpoint = f"http://127.0.0.1:{self.port}"
+        self.port = 0
         self.env = dict(os.environ, ZXS_CONFIG_DIR=str(self.config), ZXS_PASSWORD=PASSWORD)
         self.process = None
         self.token = None
+
+    @property
+    def endpoint(self):
+        return f"http://127.0.0.1:{self.port}"
 
     def local(self, binary, args, expected=0):
         process = subprocess.run([binary, *map(str, args)], env=self.env,
@@ -86,20 +89,23 @@ class Test:
         return json.loads(out) if out.strip() else None
 
     def start(self):
-        self.log = (self.root / "server.log").open("ab")
-        self.process = subprocess.Popen(
-            [SERVER, "serve", "--data-dir", self.data, "--listen", f"127.0.0.1:{self.port}"],
-            stdout=self.log, stderr=self.log, env=self.env,
-        )
-        for i in range(200):
-            if self.process.poll() is not None:
-                raise AssertionError((self.root / "server.log").read_text())
-            try:
-                with socket.create_connection(("127.0.0.1", self.port), timeout=.1):
+        log = self.root / "server.log"
+        with log.open("ab") as output, log.open("rb") as reader:
+            reader.seek(0, os.SEEK_END)
+            self.process = subprocess.Popen(
+                [SERVER, "serve", "--data-dir", self.data, "--listen", f"127.0.0.1:{self.port}"],
+                stdout=output, stderr=output, env=dict(self.env, NO_COLOR="1"),
+            )
+            startup = b""
+            for _ in range(200):
+                if self.process.poll() is not None:
+                    break
+                startup += reader.read()
+                if listening := LISTENING.search(startup):
+                    self.port = int(listening[1])
                     return
-            except OSError:
                 time.sleep(.025)
-        raise AssertionError("server did not start")
+        raise AssertionError("server did not start\n" + log.read_text(encoding="utf-8"))
 
     def stop(self, crash=False):
         if self.process:
@@ -109,7 +115,6 @@ class Test:
                 self.process.terminate()
             self.process.wait(timeout=10)
             self.process = None
-            self.log.close()
 
     def http(self, method, path, status, body=None, headers=None, authenticated=True):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=8)
@@ -1364,13 +1369,14 @@ def workspace_server_address_change(root):
         assert read_tracks(original.b) == before
         assert (original.b / regular).read_text() == "draft kept across address changes"
 
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            new_port = listener.getsockname()[1]
         original.stop()
-        original.port = new_port
-        original.endpoint = f"http://127.0.0.1:{new_port}"
-        original.start()
+        with socket.socket() as previous:
+            previous.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            previous.bind(("127.0.0.1", original.port))
+            previous.listen()
+            original.port = 0
+            original.start()
+            assert original.port != previous.getsockname()[1]
         original.cli(original.b, "login", original.endpoint)
         sync = original.cli(original.b, "sync")
         assert sync["issues"] == [] and sync["current"] == 1 and sync["local_changes"] == 1

@@ -3,7 +3,6 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -18,14 +17,6 @@ const clientBin = resolve(repository, process.env.ZXS_CLIENT_BIN ?? "zxs-client/
 const prepareBin = resolve(repository, process.env.ZXS_PREPARE_BIN ?? "tools/zxs-prepare/target/debug/zxs-prepare");
 const execute = promisify(execFile);
 
-async function freeAddress() {
-  const listener = createServer().listen(0, "127.0.0.1");
-  await once(listener, "listening");
-  const { port } = listener.address();
-  await new Promise((resolveClose, reject) => listener.close(error => error ? reject(error) : resolveClose()));
-  return `127.0.0.1:${port}`;
-}
-
 async function stop(child) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const exited = once(child, "exit");
@@ -33,13 +24,20 @@ async function stop(child) {
   await exited;
 }
 
-async function waitForServer(endpoint) {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    const response = await fetch(`${endpoint}/containers`).catch(() => null);
-    if (response?.status === 401) return;
-    await delay(50);
+async function serverAddress(child) {
+  const lines = createInterface({ input: child.stderr });
+  let output = "";
+  try {
+    for await (const line of lines) {
+      const address = / zxs-s listening listen=(127\.0\.0\.1:\d+)$/.exec(line)?.[1];
+      if (address) return address;
+      output = line;
+    }
+  } finally {
+    lines.close();
+    child.stderr.resume();
   }
-  assert.fail("The fixture server never started");
+  assert.fail(`The fixture server exited before listening: ${output}`);
 }
 
 async function proxyServer(t, origin, { slowDownloads, observeServer }) {
@@ -124,11 +122,11 @@ export async function startFixture(t, { secondDisk = false, slowDownloads = fals
   await writeFile(join(source, folder, "原件.txt"), "published content");
   await writeFile(join(mirror, folder, ".zxsignore"), "manually added marker");
   command(serverBin, ["init", "--data-dir", data, "--recycle-dir", recycle]);
-  const address = await freeAddress();
+  const launchServer = address => background(serverBin,
+    ["serve", "--data-dir", data, "--listen", address], { ...env, NO_COLOR: "1" });
+  let server = launchServer("127.0.0.1:0");
+  const address = await serverAddress(server);
   const origin = `http://${address}`;
-  const args = ["serve", "--data-dir", data, "--listen", address];
-  let server = background(serverBin, args);
-  await waitForServer(origin);
   const endpoint = slowDownloads || observeServer
     ? await proxyServer(t, origin, { slowDownloads, observeServer }) : origin;
   await execute(clientBin, ["login", endpoint], { env, timeout: 20_000 });
@@ -161,8 +159,8 @@ export async function startFixture(t, { secondDisk = false, slowDownloads = fals
           env: { ...env, ZXS_PASSWORD: password }, timeout: 20_000,
         });
       }
-      server = background(serverBin, args);
-      await waitForServer(endpoint);
+      server = launchServer(address);
+      await serverAddress(server);
     },
   };
 }
