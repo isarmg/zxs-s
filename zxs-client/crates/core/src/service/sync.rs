@@ -108,7 +108,7 @@ impl Workspace {
         let mut absent = self
             .db
             .reconciliation_candidates(&scope, remote.endpoint())?;
-        let deferred = self.sync_inventory(remote, folder, &blocked, &mut report, |id| {
+        let deferred = self.sync_inventory(remote, folder, &directories, &mut report, |id| {
             absent.remove(id);
         })?;
         if !report.inventory_incomplete
@@ -194,7 +194,7 @@ impl Workspace {
         &self,
         remote: &Remote,
         folder: &FolderPath,
-        blocked: &BTreeMap<&FolderPath, Option<LocalPath>>,
+        directories: &BTreeSet<LocalPath>,
         report: &mut SyncReport,
         mut seen: impl FnMut(&ContainerId),
     ) -> Result<BTreeMap<ContainerId, Container>> {
@@ -215,12 +215,15 @@ impl Workspace {
             };
             for entry in page.containers {
                 seen(&entry.container_id);
-                // A rename during pagination may list the same ID again at its new path.
+                let destination = self.destination(&entry)?;
+                // A rename can repeat an ID or introduce a parent not seen in folder preflight.
                 if deferred.contains_key(&entry.container_id)
-                    || blocked.contains_key(&entry.folder)
+                    || destination
+                        .parent()
+                        .is_none_or(|parent| !directories.contains(&parent))
                     || self
                         .db
-                        .occupant(&self.destination(&entry)?, &entry.container_id)?
+                        .occupant(&destination, &entry.container_id)?
                         .is_some()
                 {
                     deferred.insert(entry.container_id.clone(), entry);

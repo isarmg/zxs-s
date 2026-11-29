@@ -13,11 +13,16 @@ pub(super) fn restoration_baseline(
     selection: &Selection<'_>,
 ) -> Result<Option<Revision>> {
     if let Some(entry) = &selection.interrupted {
-        if !matches!(request.choice, Checkout::Backup)
-            || request
-                .version
-                .is_some_and(|version| version != entry.version)
+        if request
+            .version
+            .is_some_and(|version| version != entry.version)
         {
+            return Err(Error::LocalConflict(format!(
+                "上次检出中断于 v{}。请先在「工作区」重新检出该版本，再切换版本。",
+                entry.version
+            )));
+        }
+        if !matches!(request.choice, Checkout::Backup) {
             return Err(Error::CheckoutInterrupted);
         }
         let hash = entry.payload_hash.as_ref().ok_or_else(|| {

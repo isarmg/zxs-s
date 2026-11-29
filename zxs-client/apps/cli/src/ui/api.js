@@ -93,8 +93,8 @@ export async function checkout(app, id, { version = null, to = null, choice = "i
       }
     }
   } catch (error) {
-    if (target !== origin.target) return;
-    const current = state.checkoutRequest === origin.checkoutRequest && state.detailRequest === origin.detailRequest;
+    if (target !== origin.target || state.checkoutRequest !== origin.checkoutRequest) return;
+    const current = state.detailRequest === origin.detailRequest;
     if (current && error.status === 404 &&
         state.view === "files" && canReportDialog(origin.dialog)) {
       // Keep any refresh error from replacing the checkout error.
@@ -216,7 +216,10 @@ export function edit(app, container, bundle) {
     const patch = { name: form.get("name"), folder: form.get("folder") };
     for (const [field, value] of Object.entries(patch)) if (value === container[field]) delete patch[field];
     if (!Object.keys(patch).length) return;
-    return showPathUpdate(await updateContainer(app, container.container_id, patch), isOpen);
+    const result = await updateContainer(app, container.container_id, patch);
+    const name = result?.container.name;
+    const savedAs = patch.name && patch.name !== name ? name : null;
+    return showPathUpdate(result, isOpen, { savedAs });
   } });
 }
 
@@ -227,14 +230,16 @@ function pathFields(name, folder, directoryLabel = "目录路径") {
   ];
 }
 
-function showPathUpdate(result, isOpen, success = "已保存。") {
+function showPathUpdate(result, isOpen, { success = "已保存。", savedAs } = {}) {
   if (!result) return;
-  if (!result.issues.length) show(success);
+  const saved = savedAs ? `服务器已保存为「${savedAs}」。` : "";
+  if (!result.issues.length) show(saved || success);
   else if (isOpen()) {
     const messages = result.issues.map(issue => create("p", issue.path + " — " + issue.reason));
+    if (saved) messages.unshift(create("p", saved));
     dialog("服务器已保存，本地镜像有待处理项", messages, { dismiss: "关闭" });
   } else {
-    show("服务器已保存，本地镜像有待处理项。");
+    show(saved ? saved + "本地镜像有待处理项。" : "服务器已保存，本地镜像有待处理项。");
   }
   return recoverAfterReport(result);
 }
@@ -283,7 +288,8 @@ export function restoreEntry(app, entry, bundle) {
   dialog("还原文件", pathFields(entry.container.name, "", "目标目录"), { label: "还原", submit: async (form, isOpen) => {
     const name = form.get("name");
     const patch = { name: bundle && !isZipName(name) ? name + ".zip" : name, folder: form.get("folder") };
-    return showPathUpdate(await update(app, "restore", { id: entry.recycle.recycle_id, patch }), isOpen, "文件已还原。");
+    return showPathUpdate(await update(app, "restore", { id: entry.recycle.recycle_id, patch }), isOpen,
+      { success: "文件已还原。" });
   } });
 }
 

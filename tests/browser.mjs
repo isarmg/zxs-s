@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, chmod, constants, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -5135,6 +5135,103 @@ test("a late successful restoration does not refresh the new workspace", { timeo
   }
 });
 
+test("a different history version identifies the interrupted checkout without offering to overwrite it", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror, source, root } = fixture;
+  const name = "恢复历史.zip";
+  const path = folder + "/" + name;
+  const member = "指南.txt";
+  const ordinary = Buffer.from("UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==", "base64");
+  await rm(join(mirror, folder, ".zxsignore"));
+  await writeFile(join(source, path), ordinary);
+  const { data: { container } } = fixture.cli(source, "commit", path);
+  const id = container.container_id;
+  const writer = join(root, "latest-bundle-writer");
+  await mkdir(join(writer, path), { recursive: true });
+  await writeFile(join(writer, path, ".zxsignore"), "# ordinary manifest\n");
+  await writeFile(join(writer, path, member), "latest directory bundle");
+  const { data: { version } } = fixture.cli(writer, "commit", path, "--on-conflict", "append");
+  assert.equal(version.version, 2);
+  const checked = fixture.cli(mirror, "checkout", id);
+  assert.equal(checked.bundle, true);
+  const local = join(mirror, path);
+  const parent = join(mirror, folder);
+  await writeFile(join(local, member), "unsubmitted guide");
+  const mode = (await stat(parent)).mode & 0o777;
+  try {
+    await chmod(parent, 0o555);
+    if (await access(parent, constants.W_OK).then(() => true, error => {
+      if (error.code !== "EACCES") throw error;
+      return false;
+    })) return t.skip("requires an enforced read-only directory");
+    await assert.rejects(fixture.cliAsync(mirror, "checkout", id, "--version", "1", "--backup"), { code: 3 });
+  } finally {
+    await chmod(parent, mode);
+  }
+  const interrupted = fixture.cli(mirror, "status").entries.find(row => row.container_id === id);
+  assert.deepEqual([interrupted.state, interrupted.version], ["interrupted", 1]);
+  assert.equal(await readFile(join(interrupted.backup, member), "utf8"), "unsubmitted guide");
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const nextCheckout = choice => page.waitForResponse(reply => {
+    if (!reply.url().endsWith("/api")) return false;
+    const request = reply.request().postDataJSON();
+    return request.action === "checkout" && request.choice === choice;
+  });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").click();
+  await row("资料").click();
+  await row(name).click();
+  const v2 = page.locator(".history-list .version").filter({ has: page.getByText("v2", { exact: true }) });
+  await v2.getByText("now", { exact: true }).waitFor();
+  const attempt = nextCheckout("if_clean");
+  await v2.getByRole("button", { name: "恢复到工作区", exact: true }).click();
+  const rejected = await attempt;
+  assert.equal(rejected.status(), 409);
+  const guidance = "上次检出中断于 v1。请先在「工作区」重新检出该版本，再切换版本。";
+  assert.equal((await rejected.json()).message, guidance);
+  await dialog.getByRole("alert").getByText(guidance, { exact: true }).waitFor();
+  assert.ok(await dialog.getByRole("button", { name: "备份后恢复", exact: true }).isHidden());
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+
+  const trigger = await v2.getByRole("button", { name: "恢复到工作区", exact: true }).elementHandle();
+  const delayed = await holdApiResponse(page, request => request.action === "checkout" && request.version === 2);
+  try {
+    await v2.getByRole("button", { name: "恢复到工作区", exact: true }).click();
+    assert.equal(await delayed.response, 409);
+    await button("工作区").click();
+    await row("disk0").click();
+    await row("资料").click();
+    const interruptedRow = page.getByRole("row").filter({ has: button(name) });
+    await interruptedRow.getByText("上次检出中断", { exact: true }).waitFor();
+    await interruptedRow.getByText("v1", { exact: true }).waitFor();
+    const confirm = nextCheckout("if_clean");
+    await interruptedRow.getByRole("button", { name: "重新检出", exact: true }).click();
+    assert.equal((await (await confirm).json()).code, "checkout_interrupted");
+    await dialog.getByText("备份当前修改后恢复 v1。", { exact: true }).waitFor();
+    const resume = nextCheckout("backup");
+    await dialog.getByRole("button", { name: "备份后恢复", exact: true }).click();
+    const recovered = await resume;
+    assert.equal(recovered.status(), 200);
+    assert.equal((await recovered.json()).version, 1);
+    await page.getByText(/已恢复 v1 到工作区.*待提交/).waitFor();
+    assert.deepEqual(await readFile(local), ordinary);
+    assert.equal(await readFile(join(interrupted.backup, member), "utf8"), "unsubmitted guide");
+    assert.equal(fixture.list("/" + folder).find(c => c.container_id === id).latest_version, 2);
+    delayed.release();
+    await page.waitForFunction(node => !node.hasAttribute("aria-busy"), trigger);
+    assert.ok(await dialog.isHidden(), "the older v2 error must not interrupt the completed v1 recovery");
+  } finally {
+    delayed.release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("restoring the same historical file again only asks for backup after a local edit", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror } = fixture;
@@ -5215,6 +5312,59 @@ test("a historical directory bundle rejects a non-ZIP default path and preserves
   assert.equal(await readFile(local, "utf8"), "latest plain file content");
   assert.equal(await readFile(join(source, bundle, "成员.txt"), "utf8"), "original bundle content");
   assert.equal(fixture.list("/" + folder).find(item => item.container_id === container.container_id).latest_version, 2);
+});
+
+test("renaming an archive reports the name kept for a historical bundle draft", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror, source, root } = fixture;
+  const name = "history.zip";
+  const path = folder + "/" + name;
+  const member = "member.txt";
+  const draft = "unsubmitted restore edits";
+  const ordinary = Buffer.from("UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==", "base64");
+  const writer = join(root, "other-writer");
+  await rm(join(mirror, folder, ".zxsignore"));
+  await mkdir(join(source, path));
+  await writeFile(join(source, path, member), "editable history");
+  fixture.cli(source, "init-bundle", path);
+  const { container } = fixture.cli(source, "commit", path).data;
+  const id = container.container_id;
+  assert.equal(fixture.cli(mirror, "checkout", id).bundle, true);
+  await mkdir(join(writer, folder), { recursive: true });
+  await writeFile(join(writer, path), ordinary);
+  assert.equal(fixture.cli(writer, "commit", path, "--on-conflict", "append").data.version.version, 2);
+  assert.equal(fixture.cli(mirror, "checkout", id, "--version", "1").restored_from, 1);
+  const local = join(mirror, path, member);
+  await writeFile(local, draft);
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = page.locator("#rows tr").filter({ has: button(name) });
+  const dialog = page.getByRole("dialog");
+  const requested = "explicit.attachment";
+  const saved = requested + ".zip";
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await row.locator("[data-kind=archive]").waitFor();
+  await row.getByRole("button", { name: "移动或重命名文件", exact: true }).click();
+  await dialog.getByRole("textbox", { name: "名称" }).fill(requested);
+  const response = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+    reply.request().postDataJSON()?.action === "patch");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  const savedReply = await response;
+  assert.equal(savedReply.request().postDataJSON().patch.name, requested);
+  assert.equal((await savedReply.json()).container.name, saved);
+  await dialog.getByRole("heading", { name: "服务器已保存，本地镜像有待处理项", exact: true }).waitFor();
+  await dialog.getByText(`服务器已保存为「${saved}」。`, { exact: true }).waitFor();
+  assert.equal(fixture.list("/" + folder).find(item => item.container_id === id).name, saved);
+  assert.equal(await readFile(local, "utf8"), draft);
+
+  const current = fixture.cli(mirror, "checkout", id, "--backup");
+  assert.deepEqual([current.local, current.version, current.bundle], [folder + "/" + saved, 2, false]);
+  assert.deepEqual(await readFile(join(mirror, current.local)), ordinary);
+  assert.equal(await readFile(join(current.backup, member), "utf8"), draft);
 });
 
 test("a historical version is restored locally before explicit submission", { timeout: 30_000 }, async t => {

@@ -256,6 +256,61 @@ class ScopedSync(ServerCase):
         retry = t.cli(t.b, "sync", "--folder", folder)
         self.assertEqual((retry["updated"], retry["current"], retry["issues"]), (0, 2, []))
 
+    def test_directory_sync_orders_dependencies_in_a_newly_listed_parent(self):
+        t = self.zxs
+        for dirty in (False, True):
+            with self.subTest(dirty=dirty):
+                scope = "/disk1/batch-dirty" if dirty else "/disk1/batch-clean"
+                parent, late = f"{scope}/middle", f"{scope}/z-late"
+                child = self.create(scope, "a-child.txt", b"child bytes")["container"]["container_id"]
+                holder = self.create(scope, "middle", b"holder bytes")["container"]["container_id"]
+                ready = self.create(late, "ready.txt", b"before")["container"]["container_id"]
+                paths = {cid: None for cid in (child, holder, ready)}
+                armed = moved = False
+
+                def forward(request, _response, body):
+                    nonlocal moved
+                    if armed and not moved and request.path.startswith("/folders?") and "recursive=true" in request.path:
+                        self.assertEqual([row["folder"] for row in json.loads(body)["folders"]], [late])
+                        t.http("PATCH", f"/containers/{holder}", 200, {"folder": late})
+                        t.http("PATCH", f"/containers/{child}", 200, {"folder": parent})
+                        moved = True
+                    return True
+
+                with proxy_requests(t.port, forward) as endpoint:
+                    t.cli(t.b, "login", endpoint)
+                    for cid in paths:
+                        paths[cid] = t.cli(t.b, "checkout", cid)["local"]
+                    if dirty:
+                        (t.b / paths[holder]).write_bytes(b"unsubmitted holder edits")
+                    self.append(ready, 1, b"independent update")
+                    armed = True
+                    report = t.cli(t.b, "sync", "--folder", scope, expected=int(dirty))
+                    armed = False
+                    self.assertTrue(moved)
+                    self.assertEqual((report["inventory_incomplete"], report["remote_missing"]), (False, []))
+                    self.assertEqual((t.b / paths[ready]).read_bytes(), b"independent update")
+                    if dirty:
+                        self.assertCountEqual([issue["path"] for issue in report["issues"]],
+                                              [paths[holder], paths[child]])
+                        self.assertEqual(report["updated"], 1)
+                        self.assertEqual((t.b / paths[child]).read_bytes(), b"child bytes")
+                        self.assertEqual((t.b / paths[holder]).read_bytes(), b"unsubmitted holder edits")
+                        self.assertFalse((t.b / parent[1:] / "a-child.txt").exists())
+
+                        checkout = t.cli(t.b, "checkout", holder, "--backup")
+                        self.assertEqual(Path(checkout["backup"]).read_bytes(), b"unsubmitted holder edits")
+                        retry = t.cli(t.b, "sync", "--folder", scope)
+                        self.assertEqual((retry["updated"], retry["current"], retry["issues"]), (1, 2, []))
+                    else:
+                        self.assertEqual((report["updated"], report["current"], report["issues"]),
+                                         (3, 0, []))
+                    self.assertEqual((t.b / parent[1:] / "a-child.txt").read_bytes(), b"child bytes")
+                    self.assertEqual((t.b / late[1:] / "middle").read_bytes(), b"holder bytes")
+                    self.assertFalse((t.b / paths[child]).exists())
+                    stable = t.cli(t.b, "sync", "--folder", scope)
+                    self.assertEqual((stable["updated"], stable["current"], stable["issues"]), (0, 3, []))
+
     def test_case_renamed_folder_does_not_block_an_independent_custom_checkout(self):
         t = self.zxs
         before, after = "/disk1/Docs", "/disk1/DOCS"
