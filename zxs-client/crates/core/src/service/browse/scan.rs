@@ -108,7 +108,53 @@ impl<'a> Scan<'a> {
         }
         let physical = self.layout.path(root)?;
         self.is_new_bundle(root, &physical)?;
-        self.scan_children(root, &physical)
+        let truncated = self.scan_children(root, &physical)?;
+        if matches!(self.purpose, ScanPurpose::Browse)
+            && !root.is_root()
+            && !self.aliases.is_empty()
+        {
+            // Browse only lists the current level. Check equivalent parent spellings
+            // without adding their untracked entries to this page.
+            let parts: Vec<_> = root.as_str().split('/').map(file_name_key).collect();
+            self.scan_alias_parents(
+                &LocalPath::parse(".")?,
+                &self.layout.root,
+                &parts,
+                &physical,
+            )?;
+        }
+        Ok(truncated)
+    }
+
+    fn scan_alias_parents(
+        &mut self,
+        directory: &LocalPath,
+        physical: &Path,
+        parts: &[String],
+        scanned: &Path,
+    ) -> Result<()> {
+        if parts.is_empty() && physical == scanned {
+            return Ok(());
+        }
+        for child in read_directory(physical)?.into_iter().flatten() {
+            let child = child?;
+            let name = child.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if let Some((part, remaining)) = parts.split_first() {
+                if file_name_key(name) == *part
+                    && child.file_type()?.is_dir()
+                    && let Ok(path) = directory.child(name)
+                {
+                    self.scan_alias_parents(&path, &child.path(), remaining, scanned)?;
+                }
+            } else if let Some(entry) = local_entry(directory, name.as_ref(), child.file_type()?) {
+                let key = entry.path.key();
+                self.record_alias(&key, entry.path, entry.kind);
+            }
+        }
+        Ok(())
     }
 
     fn scan_children(&mut self, directory: &LocalPath, physical: &Path) -> Result<bool> {
@@ -148,11 +194,7 @@ impl<'a> Scan<'a> {
             has_entries = true;
             let key = path.key();
             if self.tracked.contains(&key) {
-                if let Some((expected, paths)) = self.aliases.get_mut(&key)
-                    && kind == *expected
-                {
-                    paths.insert(path);
-                }
+                self.record_alias(&key, path, kind);
                 continue;
             }
             let bundle = kind == EntryKind::Directory && self.is_new_bundle(&path, &actual)?;
@@ -171,6 +213,14 @@ impl<'a> Scan<'a> {
             self.directories.push(directory.clone());
         }
         Ok(false)
+    }
+
+    fn record_alias(&mut self, key: &str, path: LocalPath, kind: EntryKind) {
+        if let Some((expected, paths)) = self.aliases.get_mut(key)
+            && kind == *expected
+        {
+            paths.insert(path);
+        }
     }
 
     fn full(&self) -> bool {

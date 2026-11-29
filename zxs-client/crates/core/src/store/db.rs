@@ -24,6 +24,15 @@ fn unsupported_index() -> crate::domain::Error {
     invalid("工作区索引版本不受支持，请选择一个新工作区并重新检出；原文件未更改")
 }
 
+fn open_index(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    #[cfg(windows)]
+    {
+        Connection::open_with_flags_and_vfs(path, flags, "win32-longpath")
+    }
+    #[cfg(not(windows))]
+    Connection::open_with_flags(path, flags)
+}
+
 pub struct Db(Connection);
 
 impl Db {
@@ -31,7 +40,7 @@ impl Db {
         if !path.try_exists()? {
             return Ok(None);
         }
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let connection = open_index(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         if schema_version(&connection)? != SCHEMA_VERSION {
             return Err(unsupported_index());
         }
@@ -43,7 +52,7 @@ impl Db {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        let connection = Connection::open(path)?;
+        let connection = open_index(path, OpenFlags::default())?;
         match schema_version(&connection)? {
             SCHEMA_VERSION => {}
             0 if !connection
@@ -278,4 +287,27 @@ impl Db {
 
 fn json(data: &impl Serialize) -> Result<String> {
     Ok(serde_json::to_string(data)?)
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn opens_long_windows_workspace_index_for_reading_and_writing() -> crate::domain::Result<()> {
+        use super::Db;
+        use crate::store::layout::TempDir;
+
+        let temporary = TempDir::create(&std::env::temp_dir().canonicalize()?)?;
+        let segment = "資料".repeat(34);
+        let directory = (0..6).fold(temporary.child("workspace"), |path, _| path.join(&segment));
+        std::fs::create_dir_all(&directory)?;
+        let index = directory.join("workspace.sqlite");
+        assert!(index.to_string_lossy().len() > 1040);
+        let writer = Db::open(&index)?;
+        let reader = Db::read_only(&index)?.expect("workspace index exists");
+        let transaction = reader.begin_read()?;
+        assert!(writer.all_checkouts()?.is_empty());
+        transaction.rollback()?;
+        Ok(())
+    }
 }

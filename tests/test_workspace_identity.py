@@ -1,7 +1,10 @@
 """Verify the workspace's path key without changing local or archive names."""
 
+import os
 import sqlite3
 import subprocess
+from pathlib import Path
+from unittest import skipUnless
 
 from behavior_support import ServerCase
 from smoke import CLIENT
@@ -88,6 +91,54 @@ class WorkspaceIdentity(ServerCase):
             self.assertEqual((batch["committed"], batch["issues"]), (1, []))
         self.assertEqual(self.detail(cid)["container"]["latest_version"], 2)
         self.assertEqual((bundle / "notes.txt").read_bytes(), b"unsubmitted edit")
+
+    def test_browse_tracks_files_beneath_a_locally_renamed_parent(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        cid = self.create("/disk1", "report.txt", b"published")["container"]["container_id"]
+        parent = "disk1/docs/sub"
+        recorded = f"{parent}/report.txt"
+        t.cli(t.b, "checkout", cid, "--to", recorded)
+        (t.b / "disk1/docs").rename(t.b / "disk1/Docs")
+        if (t.b / parent).exists():
+            self.skipTest("requires a case-sensitive workspace filesystem")
+        actual = "disk1/Docs/sub/report.txt"
+        (t.b / actual).write_bytes(b"draft")
+
+        with ui(t.b, t.config) as action:
+            for directory in (parent, "disk1/Docs/sub"):
+                page = action("browse_workspace", directory=directory)
+                row, = (row for row in page["entries"] if row["path"] == recorded)
+                self.assertEqual((row.get("spelling_aliases"), row["can_submit"]),
+                                 ([actual], False))
+            (t.b / actual).unlink()
+            page = action("browse_workspace", directory=parent)
+            row, = (row for row in page["entries"] if row["path"] == recorded)
+            self.assertEqual(row["state"], "missing")
+            self.assertFalse(row.get("spelling_aliases"))
+
+    @skipUnless(os.environ.get("ZXS_TEST_BIND_MOUNT"), "requires an isolated mount namespace")
+    def test_checkout_updates_files_on_a_same_device_bind_mount(self):
+        t = self.zxs
+        mount = t.b / "disk1"
+        backing = t.root / "bind-source"
+        backing.mkdir()
+        subprocess.run(["mount", "--bind", backing, mount], check=True)
+        self.addCleanup(subprocess.run, ["umount", mount], check=True)
+        self.assertEqual(mount.stat().st_dev, t.b.stat().st_dev)
+
+        t.cli(t.b, "login", t.endpoint)
+        cid = self.create("/disk1", "report.txt", b"published")["container"]["container_id"]
+        t.cli(t.b, "checkout", cid)
+        self.assertEqual((backing / "report.txt").read_bytes(), b"published")
+        (backing / "report.txt").write_bytes(b"local edit")
+        self.append(cid, 1, b"new version")
+
+        result = t.cli(t.b, "checkout", cid, "--backup")
+        self.assertEqual(Path(result["backup"]).read_bytes(), b"local edit")
+        self.assertEqual((backing / "report.txt").read_bytes(), b"new version")
+        row, = t.cli(t.b, "status")["entries"]
+        self.assertEqual((row["version"], row["state"]), (2, "clean"))
 
     def test_canonically_equivalent_tracking_paths_are_one_reservation(self):
         t = self.zxs

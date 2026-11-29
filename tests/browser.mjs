@@ -631,7 +631,7 @@ test("a late workspace selection cannot replace a newer confirmed workspace", { 
     const finish = await watchDialogSubmit(page);
     await button("保存").click();
     assert.equal((await response).workspace_name, older);
-    await button("取消").click();
+    await button("关闭").click();
     await button("刷新").click();
     await crumb(older).waitFor();
     await page.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
@@ -1223,7 +1223,7 @@ test("a successful tag edit cannot report a failed follow-up listing in another 
   try {
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
     assert.equal(await response, 200);
-    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
     await edit(other);
     await tags.fill(draft);
     const listing = page.waitForResponse(reply => reply.url().endsWith("/api") &&
@@ -1485,7 +1485,7 @@ test("a late logout cannot replace a newer connection", { timeout: 30_000 }, asy
     const finish = await watchDialogSubmit(page);
     await dialog.getByRole("button", { name: "断开连接", exact: true }).click();
     assert.equal(await response, 200);
-    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
     await button("刷新").click();
     await button("连接服务器").click();
@@ -1543,7 +1543,7 @@ test("a delayed older login cannot overwrite the newer server selection", { time
     const finish = await watchDialogSubmit(page);
     await login.click();
     await pending.promise;
-    await button("取消").click();
+    await button("关闭").click();
     await openLogin(second.endpoint);
     await login.click();
     await dialog.waitFor({ state: "hidden" });

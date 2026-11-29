@@ -14,6 +14,13 @@
 
 可重复传入 `--suite`。Python 需要 3.11 或更新版本。集成与浏览器测试使用 `rust` 生成的调试二进制。外部构建可通过 `ZXS_SERVER_BIN`、`ZXS_CLIENT_BIN` 和 `ZXS_PREPARE_BIN` 指定绝对路径。跨文件系统用例检查回收根与临时工作区分属不同文件系统。
 
+Linux 的同设备 bind mount 检出回归需要临时挂载权限。构建后可在隔离挂载命名空间运行：
+
+```sh
+ZXS_TEST_BIND_MOUNT=1 PYTHONPATH=tests unshare -Urm -- python3 -m unittest \
+  test_workspace_identity.WorkspaceIdentity.test_checkout_updates_files_on_a_same_device_bind_mount
+```
+
 ZIP64 大成员用例单独运行，不纳入默认 CI。先完成 Rust 构建，再在 Linux 上运行
 `TMPDIR=/path/to/scratch python3 tests/zip64_bundle.py`。临时盘需支持稀疏文件并至少空闲 6 GiB。
 用例提交、检出一个超过 4 GiB 的文件，并核对完整 SHA-256。

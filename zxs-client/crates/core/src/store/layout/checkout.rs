@@ -42,7 +42,22 @@ impl Layout {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+fn same_volume(left: &Path, right: &Path) -> Result<bool> {
+    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+
+    let mount = |path: &Path| {
+        let info =
+            statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID).map_err(std::io::Error::from)?;
+        if info.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
+            return Err(invalid("cannot identify checkout mount"));
+        }
+        Ok(info.stx_mnt_id)
+    };
+    Ok(mount(left)? == mount(right)?)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 fn same_volume(left: &Path, right: &Path) -> Result<bool> {
     use std::os::unix::fs::MetadataExt;
     Ok(left.metadata()?.dev() == right.metadata()?.dev())

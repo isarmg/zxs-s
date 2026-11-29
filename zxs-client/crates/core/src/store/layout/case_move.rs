@@ -35,7 +35,7 @@ impl Layout {
         sync_parent(&stage.path)?;
 
         let payload = stage.child("payload");
-        fs::rename(source, &payload)?;
+        rename_new(source, &payload)?;
         stage.preserve();
         sync_parent(&payload)?;
         sync_parent(source)?;

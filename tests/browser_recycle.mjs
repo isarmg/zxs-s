@@ -20,11 +20,24 @@ test("an old purge confirmation cannot clear the newly selected server", { timeo
   await button("回收站").click();
   await button("原件.txt").waitFor();
   await button("清空回收站").click();
+  await dialog.getByText(/在线回收盘/).waitFor();
   first.cli(first.mirror, "login", second.endpoint);
 
   assert.equal(await page.locator("#server").textContent(), first.endpoint);
-  await dialog.getByRole("button", { name: "清空回收站", exact: true }).click();
+  let resume;
+  const gate = new Promise(resolve => { resume = resolve; });
+  await page.route("**/api", async route => {
+    if (route.request().postDataJSON().action === "purge") await gate;
+    await route.continue();
+  });
+  try {
+    await dialog.getByRole("button", { name: "清空回收站", exact: true }).click();
+    await dialog.getByRole("button", { name: "关闭", exact: true }).waitFor();
+  } finally {
+    resume();
+  }
   await dialog.getByText(/工作区或服务器已切换/).waitFor();
+  await dialog.getByRole("button", { name: "取消", exact: true }).waitFor();
   assert.equal(second.cli(second.mirror, "recycle").entries.length, 1);
   first.cli(first.mirror, "login", first.endpoint);
   assert.equal(first.cli(first.mirror, "recycle").entries.length, 1);

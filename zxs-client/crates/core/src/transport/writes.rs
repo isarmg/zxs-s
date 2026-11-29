@@ -107,9 +107,17 @@ impl Remote {
         })?)
     }
 
+    /// Revokes the session and closes this client's connections, including active requests.
+    ///
     /// # Errors
     /// Returns an error if the server cannot confirm session revocation.
     pub fn logout(&self) -> Result<()> {
+        let result = self.revoke_session();
+        self.agent.clone().shutdown();
+        result
+    }
+
+    fn revoke_session(&self) -> Result<()> {
         let Some(token) = self.token() else {
             return Ok(());
         };

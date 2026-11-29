@@ -1,5 +1,6 @@
 """Rate and byte progress with a throttled HTTP relay and an interactive terminal."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from errno import EIO
 from http.client import HTTPConnection
@@ -15,6 +16,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from behavior_support import ServerCase
 from smoke import CLIENT, context_connection, proxy_requests, upload_headers
+from workspace_selection import ui
 
 
 class SlowPayloads(BaseHTTPRequestHandler):
@@ -250,6 +252,51 @@ class TransferBehavior(ServerCase):
 
         self.assertEqual(self.detail(cid)["container"]["folder"], target)
         self.assertEqual(t.http("GET", payload + "/2/payload", 200)[0], b"next")
+
+    def test_desktop_disconnect_releases_the_workspace_during_a_move(self):
+        t = self.zxs
+        t.cli(t.a, "login", t.endpoint)
+        source = "/disk1/Uploads"
+        cid = self.create(source, "note.txt", b"original")["container"]["container_id"]
+        t.cli(t.a, "checkout", cid)
+        auth = {"Authorization": f"Bearer {t.token}"}
+        headers = upload_headers({"expected_version": 1}) | auth | {"Content-Length": "4"}
+        stage = t.data / "disk1/.zxs/staging"
+
+        with ui(t.a, t.config) as action, ThreadPoolExecutor() as tasks, context_connection(t.port) as upload:
+            upload.putrequest("POST", f"/containers/{cid}/versions")
+            for name, value in headers.items():
+                upload.putheader(name, value)
+            upload.endheaders(b"ne")
+            deadline = monotonic() + 5
+            while not any(stage.glob("*/version/note.txt")):
+                self.assertLess(monotonic(), deadline, "upload did not reach staging")
+                sleep(.025)
+
+            move = tasks.submit(action, "move_folder", **{"from": source, "folder": "/disk2", "name": "Moved"})
+            deadline = monotonic() + 5
+            while True:
+                with context_connection(t.port) as probe:
+                    probe.request("POST", "/folders", json.dumps({"folder": source}),
+                                  auth | {"Content-Type": "application/json"})
+                    reply = probe.getresponse()
+                    data = reply.read()
+                    if reply.status == 423:
+                        break
+                    self.assertEqual(reply.status, 200, data)
+                self.assertLess(monotonic(), deadline, "directory move was not accepted")
+                sleep(.025)
+
+            action("logout")
+            deadline = monotonic() + 3
+            while not move.done() and monotonic() < deadline:
+                sleep(.025)
+            self.assertTrue(move.done(), "disconnect left the old move waiting for a response")
+            self.assertIsInstance(move.exception(), AssertionError)
+            t.cli(t.a, "status")
+            self.assertEqual((t.a / f"{source[1:]}/note.txt").read_bytes(), b"original")
+            upload.send(b"xt")
+            self.assertEqual(upload.getresponse().status, 201)
 
     def test_terminal_tracks_both_directions_and_retains_json(self):
         t = self.zxs

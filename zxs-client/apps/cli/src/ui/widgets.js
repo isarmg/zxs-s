@@ -159,7 +159,8 @@ export function dialog(title, fields, { label, submit, danger = false, warning, 
   $("dialog-title").textContent = title;
   $("dialog-body").replaceChildren(...fields);
   $("dialog-error").hidden = true;
-  $("dialog-cancel").textContent = dismiss;
+  const cancel = $("dialog-cancel");
+  cancel.textContent = dismiss;
   if (warning) inlineError(warning);
   const submitButton = $("dialog-submit");
   submitButton.classList.toggle("danger", danger);
@@ -167,19 +168,23 @@ export function dialog(title, fields, { label, submit, danger = false, warning, 
   submitButton.hidden = !submit;
   submitButton.disabled = false;
   if (!popup.open) popup.showModal();
-  ($("dialog-body").querySelector("input, button") || $("dialog-cancel")).focus();
+  ($("dialog-body").querySelector("input, button") || cancel).focus();
   $("dialog-form").onsubmit = async event => {
     event.preventDefault();
     if (!submit || submitButton.disabled || !popup.open || version !== dialogVersion) return;
     const form = new FormData(event.currentTarget);
     submitButton.disabled = true;
+    cancel.textContent = dismiss === "取消" ? "关闭" : dismiss;
     try {
       await submit(form, () => canReportDialog(version));
       close();
     } catch (error) {
       if (popup.open && version === dialogVersion) inlineError(error.message);
     } finally {
-      if (version === dialogVersion) submitButton.disabled = false;
+      if (version === dialogVersion) {
+        submitButton.disabled = false;
+        cancel.textContent = dismiss;
+      }
     }
   };
   return close;
