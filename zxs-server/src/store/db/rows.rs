@@ -89,11 +89,14 @@ pub(super) fn detail(
         return Ok(None);
     };
     check(&container)?;
-    let versions = many(&tx, FIND_VERSIONS, [id.as_str()])?;
-    Ok(Some(Detail {
+    history(&tx, container).map(Some)
+}
+
+pub(super) fn history(conn: &Connection, container: Container) -> Result<Detail> {
+    many(conn, FIND_VERSIONS, [container.id.as_str()]).map(|versions| Detail {
         container,
         versions,
-    }))
+    })
 }
 
 pub(super) fn location(row: &rusqlite::Row<'_>) -> Result<(FolderPath, FileName)> {

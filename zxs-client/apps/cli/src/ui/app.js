@@ -129,8 +129,8 @@ async function refresh(checkSession = true, version = getDialogVersion()) {
   const target = getTarget();
   const session = checkSession ? await api("session") : null;
   if (target !== getTarget()) return;
-  if (session && setConnection(session)) return select(state.view);
-  const { selectedFile, detailRequest } = state;
+  const { view, workspace, folder, selectedFile, detailRequest } = state;
+  if (session && setConnection(session)) return select(view, view === "workspace" && session.workspace === workspace ? folder : undefined);
   if (await load(false, version) && selectedFile && detailRequest === state.detailRequest) {
     await detail(selectedFile.container_id);
   }

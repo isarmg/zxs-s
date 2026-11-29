@@ -99,13 +99,13 @@ impl State {
         let source = self.store.paths.folder(&movement.from);
         self.store.check_subtree(&source, &containers)?;
         let (stage, prepared) = self.store.prepare_move(movement, tx, |target| {
-            for container in &containers {
-                let original = self.store.paths.container(container);
+            for container in containers {
+                let original = self.store.paths.container(&container);
                 let relative = original
                     .strip_prefix(&source)
                     .map_err(|_| Error::Recovery)?;
                 let copied = target.join(relative);
-                Store::check_history(&copied, &self.indexed_history(container)?)?;
+                Store::check_history(&copied, &self.db.frozen_history(container)?)?;
             }
             Ok(())
         });
@@ -130,12 +130,12 @@ impl State {
         let mut archives = Vec::with_capacity(containers.len());
         let at = now();
         for container in containers {
-            let history = self.indexed_history(&container)?;
+            let history = self.db.frozen_history(container)?;
             let disk = selection.select(history.payload_size())?;
             if disks.insert(disk.clone()) {
                 stages.push(self.store.stage_recycle(&disk, tx)?);
             }
-            let entry = tree_recycle(tx, at, &container, disk)?;
+            let entry = tree_recycle(tx, at, &history.container, disk)?;
             self.store.prepare_archive(tx, &entry, &history)?;
             archives.push(entry);
         }

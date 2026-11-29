@@ -1,4 +1,4 @@
-use rusqlite::{Connection, Params, params};
+use rusqlite::params;
 
 use super::{
     Db, FIND_CONTAINER, FIND_PAYLOAD, FIND_RECYCLED, LIST_DESCENDANTS, LIST_FOLDERS, LIST_RECYCLED,
@@ -217,18 +217,20 @@ impl Db {
     pub fn subtree_containers(&self, folder: &FolderPath) -> Result<Vec<Container>> {
         let key = folder.key();
         let (first, last) = paths::descendants(&key);
-        read_subtree_containers(&*self.read()?, params![key, first, last])
+        let read = self.read()?;
+        let mut statement = read.prepare_cached(SUBTREE_CONTAINERS)?;
+        let mut rows = statement.query(params![key, first, last])?;
+        let mut containers = Vec::new();
+        while let Some(row) = rows.next()? {
+            containers.push(rows::container_row(row)?);
+        }
+        Ok(containers)
     }
-}
 
-fn read_subtree_containers(read: &Connection, args: impl Params) -> Result<Vec<Container>> {
-    let mut statement = read.prepare_cached(SUBTREE_CONTAINERS)?;
-    let mut rows = statement.query(args)?;
-    let mut containers = Vec::new();
-    while let Some(row) = rows.next()? {
-        containers.push(rows::container_row(row)?);
+    // The caller holds a subtree freeze while reusing this container snapshot.
+    pub fn frozen_history(&self, container: Container) -> Result<Detail> {
+        rows::history(&*self.read()?, container)
     }
-    Ok(containers)
 }
 
 fn page_limits(requested: Option<u64>) -> (usize, i64) {

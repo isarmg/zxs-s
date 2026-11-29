@@ -362,6 +362,59 @@ test("a late refresh cannot replace a newly selected workspace", { timeout: 30_0
   }
 });
 
+test("refresh keeps the current workspace directory after a connection change", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror, root } = fixture;
+  const draft = "仅在本地.txt";
+  const local = join(mirror, folder, draft);
+  const content = "ordinary workspace content";
+  const other = "另一个工作区";
+  const otherPath = join(root, other);
+  await rm(join(mirror, folder, ".zxsignore"));
+  await writeFile(local, content);
+  await mkdir(otherPath);
+
+  const context = await browser.newContext();
+  context.setDefaultTimeout(8_000);
+  const workbench = await context.newPage();
+  const peer = await context.newPage();
+  const button = (page, name) => page.getByRole("button", { name, exact: true });
+  const current = page => page.locator("#crumbs [aria-current=location]");
+  const dialog = peer.getByRole("dialog");
+  await workbench.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button(workbench, "disk0").waitFor();
+  await button(workbench, "工作区").click();
+  await button(workbench, "disk0").click();
+  await button(workbench, "资料").click();
+  await button(workbench, draft).waitFor();
+  const requests = observeApi(workbench);
+
+  await peer.goto(entrance.origin, { waitUntil: "domcontentloaded" });
+  await button(peer, "断开连接").click();
+  await dialog.getByRole("button", { name: "断开连接", exact: true }).click();
+  await button(peer, "连接服务器").waitFor();
+
+  await button(workbench, "刷新").click();
+  await button(workbench, "连接服务器").waitFor();
+  await workbench.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
+  assert.equal(await current(workbench).textContent(), "资料");
+  assert.ok(await button(workbench, draft).isVisible());
+  assert.deepEqual(requests("browse_workspace").map(request => request.directory), [folder]);
+
+  await button(peer, "工作区").click();
+  await button(peer, "选择工作区").click();
+  await dialog.getByRole("textbox", { name: "工作区目录" }).fill(otherPath);
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await button(peer, other).waitFor();
+  await button(workbench, "刷新").click();
+  await button(workbench, other).waitFor();
+  await workbench.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
+  assert.equal(await current(workbench).textContent(), other);
+  assert.ok(await button(workbench, draft).isHidden());
+  assert.deepEqual(requests("browse_workspace").map(request => request.directory), [folder, "."]);
+  assert.equal(await readFile(local, "utf8"), content);
+});
+
 test("a late workspace selection cannot replace a newer confirmed workspace", { timeout: 30_000 }, async t => {
   const { browser, entrance, root } = await startFixture(t);
   const older = "第一次切换";
