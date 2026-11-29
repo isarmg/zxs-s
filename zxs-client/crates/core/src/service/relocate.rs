@@ -19,12 +19,6 @@ impl Workspace {
     pub(super) fn relocate(&self, track: &mut Track, target: &LocalPath) -> Result<()> {
         self.require_outside_bundle(target.parent().as_ref())?;
         self.check_local_target(target, Some(&track.container_id))?;
-        if !clean_contents(&self.layout, track)? {
-            return Err(Error::LocalConflict(
-                "内容已改变，请先提交或备份再移动".into(),
-            ));
-        }
-        let source = self.layout.path(&track.path)?;
         let case_only = track.path.eq_ignore_case(target);
         let destination = self.layout.checkout_path(target, !case_only)?;
         if !case_only && kind(&destination)?.is_some() {
@@ -33,6 +27,12 @@ impl Workspace {
                 destination.display()
             )));
         }
+        if !clean_contents(&self.layout, track)? {
+            return Err(Error::LocalConflict(
+                "内容已改变，请先提交或备份再移动".into(),
+            ));
+        }
+        let source = self.layout.path(&track.path)?;
         let aliased = case_only
             && source.file_name() == destination.file_name()
             && same_existing_path(&destination, &source);

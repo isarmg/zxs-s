@@ -79,6 +79,7 @@ async function load(append = false, version = getDialogVersion()) {
     resetPagination();
   }
   const id = ++state.listRequest;
+  const detailRequest = state.detailRequest;
   if (state.view !== "workspace" && !state.server) {
     $("table").removeAttribute("aria-busy");
     return empty("连接 zxs-s 服务器后即可查看文件。", "connect");
@@ -94,10 +95,12 @@ async function load(append = false, version = getDialogVersion()) {
     state.cursor = state.view === "workspace" ? null : page.next_cursor;
     renderList(app, page, append);
     $("purge-all").hidden = state.view !== "recycle" || !$("rows").rows.length;
+    const containers = detailRequest === state.detailRequest ? page.containers : undefined;
+    const selected = containers?.find(item => item.container_id === state.selectedFile?.container_id);
     if (state.selectedFile && !fileRow(state.selectedFile.container_id)) closeDetail();
-    else if (page.containers?.some(item => item.container_id === state.selectedFile?.container_id &&
-        item.latest_version !== state.selectedFile.latest_version)) await detail(state.selectedFile.container_id, false, true);
-    else renderSelection();
+    else if (selected && selected.latest_version !== state.selectedFile.latest_version) {
+      await detail(selected.container_id, false, true);
+    } else renderSelection(selected);
     return true;
   } catch (error) {
     if (id !== state.listRequest || error.status === 401) {
@@ -214,19 +217,17 @@ async function detail(id, focus = false, fromList = false, version = getDialogVe
     closeDetail();
     return fromList ? undefined : load(false, version);
   }
-  state.selectedFile = data.container;
   renderDetail(app, data);
-  renderSelection();
+  renderSelection(data.container);
   if (focus) $("details").focus({ preventScroll: true });
 }
 
 function closeDetail(restoreFocus = false) {
   const id = state.selectedFile?.container_id;
   ++state.detailRequest;
-  state.selectedFile = null;
   $("details").hidden = true;
   $("detail-content").replaceChildren();
-  renderSelection();
+  renderSelection(null);
   if (restoreFocus && id) fileRow(id)?.querySelector(".file-link").focus({ preventScroll: true });
 }
 
@@ -234,9 +235,11 @@ function fileRow(id) {
   return Array.from($("rows").rows).find(row => row.dataset.rowKey === id);
 }
 
-function renderSelection() {
+function renderSelection(container = state.selectedFile) {
+  state.selectedFile = container;
+  if (container) $("details").setAttribute("aria-label", container.name);
   renderFileActions();
-  const id = state.selectedFile?.container_id;
+  const id = container?.container_id;
   for (const row of $("rows").rows) {
     const current = row.dataset.rowKey === id;
     row.dataset.selected = current;

@@ -241,8 +241,7 @@ export function renderList(app, page, append) {
   }
 }
 
-export function renderDetail(app, { container: { name, container_id: id, latest_version }, versions }) {
-  $("details").setAttribute("aria-label", name);
+export function renderDetail(app, { container: { container_id: id, latest_version }, versions }) {
   const list = create("ol", null, "history-list");
   for (const version of versions.toReversed()) {
     const current = version.version === latest_version;

@@ -813,6 +813,59 @@ test("renaming a file keeps a concurrent move to another disk", { timeout: 30_00
   assert.deepEqual([renamed.container_id, renamed.name, renamed.latest_version], [file.container_id, name, 1]);
 });
 
+test("a mutation refresh updates the selected file's name and tags without reloading history", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, source } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const other = "另一个文件.txt";
+  const renamed = "远端刚改名.txt";
+  fixture.cli(source, "patch", file.container_id, "--tags", "原有");
+  await writeFile(join(source, folder, other), "different file contents");
+  const { data: { container } } = fixture.cli(source, "commit", `${folder}/${other}`);
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.getByRole("row").filter({ has: button(name) });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await button(file.name).click();
+  const history = page.locator("#details");
+  await history.getByText("v1", { exact: true }).waitFor();
+  const reads = requests("detail").length;
+  const { response, release } = await holdApiResponse(page, request => request.action === "recycle");
+  try {
+    await row(other).getByRole("button", { name: "移入回收站", exact: true }).click();
+    await dialog.getByRole("button", { name: "移入回收站", exact: true }).click();
+    assert.equal(await response, 200);
+    fixture.cli(source, "patch", file.container_id, "--name", renamed, "--tags", "原有,另一端新增");
+    release();
+    await row(renamed).getByText("另一端新增", { exact: true }).waitFor();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await button(renamed).getAttribute("aria-current"), "true");
+    const historyName = await history.getAttribute("aria-label");
+    await button("添加标签").click();
+    const editorPath = await dialog.locator("#dialog-body > p").textContent();
+    const tags = dialog.getByRole("textbox", { name: "标签，用逗号分隔", exact: true });
+    await tags.fill((await tags.inputValue()) + ",本次新增");
+    assert.equal(requests("detail").length, reads);
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+
+    const [saved] = fixture.list("/" + folder);
+    assert.deepEqual(new Set(saved.tags), new Set(["原有", "另一端新增", "本次新增"]));
+    assert.equal(historyName, renamed);
+    assert.equal(editorPath, `/${folder}/${renamed}`);
+    assert.equal(fixture.cli(source, "recycle", "ls").entries[0].container.container_id, container.container_id);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("refresh preserves the newer file selection while its details are loading", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
@@ -854,6 +907,41 @@ test("refresh preserves the newer file selection while its details are loading",
     assert.deepEqual(requested, [container.container_id]);
   } finally {
     resume();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
+test("a late list preserves metadata loaded by a newer file selection", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, source } = fixture;
+  const [file] = fixture.list("/" + folder);
+  fixture.cli(source, "patch", file.container_id, "--tags", "旧标签");
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await button(file.name).waitFor();
+  const { response, release } = await holdApiResponse(page, request => request.action === "list",
+    result => result.json());
+  try {
+    await button("刷新").click();
+    assert.deepEqual((await response).containers[0].tags, ["旧标签"]);
+    fixture.cli(source, "patch", file.container_id, "--tags", "新标签");
+    const detail = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === "detail");
+    await button(file.name).click();
+    assert.deepEqual((await (await detail).json()).container.tags, ["新标签"]);
+    await fileDetails(page, file.name).waitFor();
+
+    release();
+    await page.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
+    await button("添加标签").click();
+    const tags = page.getByRole("dialog").getByRole("textbox", { name: "标签，用逗号分隔", exact: true });
+    assert.equal(await tags.inputValue(), "新标签");
+  } finally {
+    release();
     await page.unrouteAll({ behavior: "wait" });
   }
 });
