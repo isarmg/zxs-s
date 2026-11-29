@@ -20,6 +20,34 @@ use super::{
     rules::{Rules, ScannedMember, inventory},
 };
 
+#[cfg(target_os = "linux")]
+#[test]
+fn bundle_skips_explicitly_ignored_non_utf8_names() -> Result<()> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let stage = TempDir::create(&std::env::temp_dir())?;
+    let root = stage.child("source");
+    fs::create_dir(&root)?;
+    let manifest = root.join(".zxsignore");
+    let temporary = root.join(OsStr::from_bytes(b"\xc4\xd0.tmp"));
+    fs::write(&manifest, b"*.tmp\n")?;
+    fs::write(&temporary, b"local only")?;
+    fs::write(root.join("photo.txt"), b"include")?;
+    let members = required_members(&root)?;
+    let names: Vec<_> = members
+        .iter()
+        .map(|(member, _)| member.path.as_str())
+        .collect();
+    assert_eq!(names, [".zxsignore", "photo.txt"]);
+    assert_eq!(fs::read(&temporary)?, b"local only");
+    fs::write(manifest, b"")?;
+    assert!(
+        matches!(required_members(&root), Err(Error::Invalid(message))
+        if message.contains("not UTF-8"))
+    );
+    Ok(())
+}
+
 #[test]
 fn bundle_is_deterministic_and_honors_only_the_manifest() -> Result<()> {
     let stage = TempDir::create(&std::env::temp_dir())?;

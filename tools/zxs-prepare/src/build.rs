@@ -68,7 +68,7 @@ fn selection(root: &Path, input: &str, mut prefix_bytes: usize) -> Result<String
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Err(invalid(format!("找不到所选项目 {path}")));
         }
-        result => result?,
+        result => result.map_err(|error| paths::path_error(&source, &error))?,
     };
     let kind = paths::kind(&metadata);
     if path.len() != input.len() && kind != EntryKind::Directory {

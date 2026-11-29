@@ -147,6 +147,30 @@ class WorkspaceIdentity(ServerCase):
         row, = t.cli(t.b, "status")["entries"]
         self.assertEqual((row["version"], row["state"]), (2, "clean"))
 
+    def test_distinct_parent_spelling_cannot_commit_into_tracked_container(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        cid = self.create("/disk1/docs", "report.txt", b"published")["container"]["container_id"]
+        tracked = "disk1/docs/report.txt"
+        alternate = "disk1/Docs/report.txt"
+        t.cli(t.b, "checkout", cid)
+        if (t.b / alternate).exists():
+            self.skipTest("requires separate case-sensitive directory names")
+        (t.b / alternate).parent.mkdir()
+        (t.b / alternate).write_bytes(b"separate local file")
+
+        t.cli(t.b, "commit", alternate, expected=3)
+        self.assertEqual(self.detail(cid)["container"]["latest_version"], 1)
+        self.assertEqual((t.b / tracked).read_bytes(), b"published")
+        self.assertEqual((t.b / alternate).read_bytes(), b"separate local file")
+        (t.b / alternate).rename(t.b / "disk1/Docs/moved.txt")
+        t.cli(t.b, "sync-delete", alternate, expected=3)
+        self.assertEqual(self.detail(cid)["container"]["latest_version"], 1)
+        (t.b / tracked).write_bytes(b"updated tracked file")
+        t.cli(t.b, "commit", tracked)
+        self.assertEqual(t.http("GET", f"/containers/{cid}/versions/2/payload", 200)[0],
+                         b"updated tracked file")
+
     def test_canonically_equivalent_tracking_paths_are_one_reservation(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

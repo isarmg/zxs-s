@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use crate::domain::{ContainerId, Recycled};
+use crate::{
+    domain::{ContainerId, Recycled},
+    store::layout::same_existing_path,
+};
 
 use super::{Error, LocalPath, Remote, Result, Track, VersionNum, Workspace, invalid, kind};
 
@@ -13,6 +16,16 @@ impl Workspace {
         let track = self.db.track(path)?;
         if id.is_some() && track.as_ref().map(|track| &track.container_id) != id {
             return Err(invalid("本地追踪对象已更换，请刷新工作区后重试"));
+        }
+        if let Some(track) = &track
+            && track.path != *path
+            && !same_existing_path(&self.layout.path(&track.path)?, &self.layout.path(path)?)
+        {
+            return Err(Error::LocalConflict(format!(
+                "本地路径「{}」与追踪路径「{}」不一致，请检查后重试",
+                path.as_str(),
+                track.path.as_str(),
+            )));
         }
         Ok(track)
     }

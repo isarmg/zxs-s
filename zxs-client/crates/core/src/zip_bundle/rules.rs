@@ -158,11 +158,19 @@ fn scan(
 ) -> Result<()> {
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| invalid("bundle path is not UTF-8"))?;
         let file_type = entry.file_type()?;
+        let name = match entry.file_name().into_string() {
+            Ok(name) => name,
+            Err(raw) => {
+                let path = Path::new(current.as_str()).join(&raw);
+                if !raw.as_encoded_bytes().contains(&b'\\')
+                    && rules.0.matched(path, file_type.is_dir()).is_ignore()
+                {
+                    continue;
+                }
+                return Err(invalid("bundle path is not UTF-8"));
+            }
+        };
         if name.eq_ignore_ascii_case(WORKSPACE_DIR) {
             continue;
         }

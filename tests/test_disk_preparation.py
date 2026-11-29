@@ -190,6 +190,7 @@ class DiskPreparation(TestCase):
             (0, "prepare", []),
             (0, "prepare", bundle),
             (0, "prepare", ["--bundle", relative]),
+            (0o400, "prepare", ["--bundle", f"{relative}/Nested"]),
             (0o400, "prepare", []),
         ]:
             with self.subTest(mode=mode, command=command, options=options):

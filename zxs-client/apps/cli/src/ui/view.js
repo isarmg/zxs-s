@@ -157,7 +157,8 @@ function workspaceRows(app, items) {
     const open = aliases ? () => show(`请将「${aliases}」改回「${entry.path}」后再提交。`)
       : entry.remote_missing && !entry.local_kind ? () => untrack(app, entry)
       : directory ? () => app.select("workspace", entry.path)
-      : missing ? job : () => api("open", { path: entry.path });
+      : missing ? (app.state.server ? job : () => show("请先连接服务器再检出。"))
+      : () => api("open", { path: entry.path });
     return row("workspace", file, [versionLabel(entry.restored_from ?? entry.version), badge, control], open);
   });
 }
@@ -176,6 +177,7 @@ function localRows(app, entries, search) {
 }
 
 function workspaceActions(app, entry, job, missing, group) {
+  if (!app.state.server && !entry.remote_missing) return "";
   if (entry.state === "interrupted") {
     return action("重新检出", () => checkout(app, entry.container_id, { to: entry.path, version: entry.version }),
       { busyKey: operationKey("checkout", entry.container_id, entry.version) });
@@ -218,7 +220,7 @@ export function renderList(app, page, append) {
         const reason = path.includes("/") ? "目录下已有文件容器。" : "目录包须在数据盘的子目录内创建。";
         messages.push("已忽略 " + name + " 中的 .zxsignore。" + reason);
       }
-      if (page.entries.some(entry => entry.state === "missing" && !entry.spelling_aliases?.length && !entry.bundle && !entry.remote_missing)) {
+      if (app.state.server && page.entries.some(entry => entry.state === "missing" && !entry.spelling_aliases?.length && !entry.bundle && !entry.remote_missing)) {
         messages.push("本地缺失的文件可能已删除或移走。可重新检出，或确认将原容器移入回收站。");
       }
     }

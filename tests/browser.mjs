@@ -2128,6 +2128,9 @@ test("workspace filename search finds clean and new local files across directori
   await row("disk0").click();
   await row("资料").click();
   await row(draft).waitFor();
+  const draftSubmit = page.getByRole("row").filter({ has: page.getByRole("button", { name: draft, exact: true }) })
+    .getByRole("button", { name: "提交", exact: true });
+  await draftSubmit.waitFor();
   assert.equal(await row(name).count(), 0);
   assert.equal(await page.getByRole("textbox", { name: "按标签筛选" }).count(), 0);
   const remoteLists = requests("list").length;
@@ -2154,6 +2157,8 @@ test("workspace filename search finds clean and new local files across directori
   await dialog.getByRole("button", { name: "断开连接", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
   await button("连接服务器").waitFor();
+  await row(draft).waitFor();
+  await draftSubmit.waitFor({ state: "hidden" });
   await search.fill("plan");
   await match(folder).waitFor();
   const local = match(otherFolder);
@@ -2172,23 +2177,33 @@ test("workspace filename search finds clean and new local files across directori
 
 test("workspace search warns about distinct Unicode spellings instead of opening the wrong file", { timeout: 30_000 }, async t => {
   const { browser, entrance, mirror } = await startFixture(t);
+  const directory = join(mirror, "disk0");
   const name = "Café.txt";
   const alternate = "Cafe\u0301.txt";
-  await writeFile(join(mirror, alternate), "separate local file");
-  if (await stat(join(mirror, name)).then(() => true, error => {
+  await writeFile(join(directory, alternate), "separate local file");
+  if (await stat(join(directory, name)).then(() => true, error => {
     if (error.code !== "ENOENT") throw error;
     return false;
   })) return t.skip("filesystem coalesces canonically equivalent names");
-  await writeFile(join(mirror, name), "canonical file");
+  await writeFile(join(directory, name), "canonical file");
 
   const page = await browser.newPage();
   page.setDefaultTimeout(8_000);
   await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "断开连接", exact: true }).waitFor();
   await page.getByRole("button", { name: "工作区", exact: true }).click();
-  await page.getByRole("searchbox", { name: "搜索文件名" }).fill("café");
+  await page.locator('#table[data-view="workspace"]:not([aria-busy])').waitFor();
+  const result = page.waitForResponse(response => response.url().endsWith("/api") &&
+    response.request().postDataJSON().action === "search_workspace");
+  const search = page.getByRole("searchbox", { name: "搜索文件名" });
+  await search.fill("caf");
+  await search.press("Enter");
+  const response = await result;
+  assert.equal(response.status(), 200);
+  assert.equal((await response.json()).name_conflicts, true);
   await page.getByText(/已跳过 Unicode 写法冲突/).waitFor();
   assert.equal(await page.locator("#rows").getByRole("button", { name, exact: true }).count(), 1);
-  assert.equal(await readFile(join(mirror, alternate), "utf8"), "separate local file");
+  assert.equal(await readFile(join(directory, alternate), "utf8"), "separate local file");
 });
 
 test("workspace filename search can open a local file while another is uploading", { timeout: 30_000 }, async t => {
