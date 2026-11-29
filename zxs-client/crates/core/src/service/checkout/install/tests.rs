@@ -2,8 +2,7 @@ use std::fs;
 
 use super::{
     Blake3Hash, Checkout, ContainerId, ContentHashes, DownloadVersion, EntryKind, Error, Install,
-    Publication, Remote, Result, Snapshot, TempDir, Track, Workspace, digest, invalid, parent,
-    stamp,
+    Publication, Remote, Result, Snapshot, TempDir, Track, Workspace, digest, parent, stamp,
 };
 use crate::VersionNum;
 
@@ -231,7 +230,7 @@ fn checkout_keeps_staging_and_backups_outside_the_replaced_directory() -> Result
         )?;
         let backup = result
             .backup
-            .ok_or_else(|| invalid("the retired directory has no backup"))?;
+            .ok_or_else(|| super::invalid("the retired directory has no backup"))?;
         assert_eq!(
             backup.parent(),
             Some(workspace_root.join("disk1/.zxs/backups").as_path())
