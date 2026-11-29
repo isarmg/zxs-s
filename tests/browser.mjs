@@ -1087,6 +1087,41 @@ test("disconnect clears the local connection even when the server is offline", {
   await assert.rejects(stat(join(root, "profile", "profile.json")), { code: "ENOENT" });
 });
 
+test("a late logout cannot replace a newer connection", { timeout: 30_000 }, async t => {
+  const { browser, entrance, endpoint } = await startFixture(t);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").waitFor();
+
+  const { response, release } = await holdApiResponse(page, request => request.action === "logout");
+  try {
+    await button("断开连接").click();
+    const finish = await watchDialogSubmit(page);
+    await dialog.getByRole("button", { name: "断开连接", exact: true }).click();
+    assert.equal(await response, 200);
+    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await button("刷新").click();
+    await button("连接服务器").click();
+    await dialog.getByRole("textbox", { name: "服务器地址" }).fill(endpoint);
+    await dialog.locator('input[name="password"]').fill("browser-fixture-password");
+    await dialog.getByRole("button", { name: "登录", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await button("disk0").waitFor();
+
+    release();
+    await finish();
+    assert.equal(await page.locator("#server").textContent(), endpoint);
+    assert.ok(await button("disk0").isVisible());
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("an outstanding list cannot restore remote rows after disconnect", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const page = await fixture.browser.newPage();
@@ -2094,6 +2129,63 @@ test("directory sync refreshes the displayed current version without rechecking 
   assert.equal(await readFile(join(mirror, path), "utf8"), latest);
   const entry = fixture.cli(mirror, "status").entries.find(entry => entry.path === path);
   assert.deepEqual([entry.version, entry.state], [2, "clean"]);
+});
+
+test("completing a workspace submission updates the open current version in Files", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const local = join(mirror, folder, file.name);
+  const updated = "just committed from the workspace";
+  await rm(join(mirror, folder, ".zxsignore"));
+  fixture.cli(mirror, "checkout", file.container_id);
+  await writeFile(local, updated);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const fileRow = page.getByRole("row").filter({ has: button(file.name) });
+  const current = page.locator('.history-list .version[data-current="true"]');
+  const version = (element, number) => element.getByText(`v${number}`, { exact: true });
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await row("disk0").click();
+  await row("资料").click();
+
+  const pending = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  await page.route("**/api", async route => {
+    if (route.request().postDataJSON().action === "commit") {
+      pending.resolve();
+      await gate.promise;
+    }
+    await route.continue();
+  });
+  try {
+    await fileRow.getByRole("button", { name: "提交", exact: true }).click();
+    await pending.promise;
+    await button("文件").click();
+    await row("disk0").click();
+    await row("资料").click();
+    await row(file.name).click();
+    await version(current, 1).waitFor();
+    const details = requests("detail").length;
+
+    gate.resolve();
+    await page.getByText("已提交 v2。", { exact: true }).waitFor();
+    assert.ok(await version(fileRow, 2).isVisible());
+    assert.ok(await version(current, 2).isVisible());
+    assert.equal(requests("detail").length, details + 1);
+
+    await current.getByRole("button", { name: "恢复到工作区", exact: true }).click();
+    await page.getByText(/已恢复 v2 到工作区/).waitFor();
+    assert.deepEqual(requests("checkout").map(request => request.version), [2]);
+    assert.equal(await readFile(local, "utf8"), updated);
+  } finally {
+    gate.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
 });
 
 test("directory sync and history restoration preserve the ignore rules of a local bundle", { timeout: 30_000 }, async t => {

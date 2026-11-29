@@ -327,7 +327,9 @@ fn resume_finishes_a_partially_published_disk() -> Result<()> {
         let disk = Disk::read(root)?;
         let lock = disk.lock()?;
         fs::write(root.join("a.txt"), b"alpha")?;
-        fs::write(root.join("b.txt"), b"beta")?;
+        let photos = root.join("Photos");
+        fs::create_dir(&photos)?;
+        fs::write(photos.join("b.txt"), b"beta")?;
         fs::create_dir(disk.stage())?;
         let tree = build::stage(root, &disk.stage(), "disk1", &[])?;
         let record = Pending {
@@ -338,11 +340,21 @@ fn resume_finishes_a_partially_published_disk() -> Result<()> {
             containers: tree.containers,
         };
         build::write_json(&disk.pending(), &record)?;
+        for attempt in [
+            scan(&photos, "").map(|_| ()),
+            prepare(&photos, None, &["b.txt".into()]).map(|_| ()),
+        ] {
+            let error = attempt
+                .err()
+                .ok_or_else(|| invalid("预期待完成准备的磁盘拒绝嵌套准备"))?;
+            assert!(error.to_string().contains("位于待完成准备的磁盘内"));
+        }
+        assert!(!photos.join(paths::SYSTEM).exists());
         let originals = root.join(".zxs/originals");
         fs::create_dir(&originals)?;
         paths::rename_new(&root.join("a.txt"), &originals.join("a.txt"))?;
         if publish_first {
-            paths::rename_new(&root.join("b.txt"), &originals.join("b.txt"))?;
+            paths::rename_new(&photos, &originals.join("Photos"))?;
             paths::rename_new(&disk.stage().join("a.txt"), &root.join("a.txt"))?;
         }
         drop(lock);
@@ -355,9 +367,9 @@ fn resume_finishes_a_partially_published_disk() -> Result<()> {
         let result = resume(root)?;
         assert_eq!(result.disk_id, record.disk_id);
         assert_eq!(fs::read(root.join("a.txt/v000001/a.txt"))?, b"alpha");
-        assert_eq!(fs::read(root.join("b.txt/v000001/b.txt"))?, b"beta");
+        assert_eq!(fs::read(photos.join("b.txt/v000001/b.txt"))?, b"beta");
         assert_eq!(fs::read(originals.join("a.txt"))?, b"alpha");
-        assert_eq!(fs::read(originals.join("b.txt"))?, b"beta");
+        assert_eq!(fs::read(originals.join("Photos/b.txt"))?, b"beta");
         assert!(!disk.pending().exists());
     }
     Ok(())

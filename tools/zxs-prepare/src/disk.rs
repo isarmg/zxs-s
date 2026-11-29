@@ -217,14 +217,20 @@ impl Disk {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error.into()),
             };
-            if paths::kind(&metadata) == EntryKind::Directory
-                && paths::exists(&system.join(MARKER))?
-            {
-                return Err(invalid(format!(
-                    "所选目录位于已准备磁盘内 {}",
-                    parent.display()
-                )));
+            if paths::kind(&metadata) != EntryKind::Directory {
+                continue;
             }
+            let state = if paths::exists(&system.join(MARKER))? {
+                "已准备"
+            } else if system.join(WORK).join(PENDING).is_file() {
+                "待完成准备的"
+            } else {
+                continue;
+            };
+            return Err(invalid(format!(
+                "所选目录位于{state}磁盘内 {}",
+                parent.display()
+            )));
         }
         let system = root.join(SYSTEM);
         let work = system.join(WORK);

@@ -91,6 +91,8 @@ async function load(append = false, version = getDialogVersion()) {
     renderList(app, page, append);
     $("purge-all").hidden = state.view !== "recycle" || !$("rows").rows.length;
     if (state.selectedFile && !fileRow(state.selectedFile.container_id)) closeDetail();
+    else if (page.containers?.some(item => item.container_id === state.selectedFile?.container_id &&
+        item.latest_version !== state.selectedFile.latest_version)) await detail(state.selectedFile.container_id, false, true);
     else renderSelection();
     return true;
   } catch (error) {
@@ -193,19 +195,19 @@ function loadView(view, folder, cursor, q, tag) {
   } });
 }
 
-async function detail(id, focus = false) {
-  if (state.selectedFile && state.selectedFile.container_id !== id) closeDetail();
+async function detail(id, focus = false, fromList = false) {
+  if (fromList || (state.selectedFile && state.selectedFile.container_id !== id)) closeDetail();
   const request = ++state.detailRequest;
   const currentRow = () => request === state.detailRequest && state.view === "files" ? fileRow(id) : undefined;
   const version = getDialogVersion();
   const data = await api("detail", { id }).catch(error => {
-    if (error.status !== 404 && currentRow()) throw error;
+    if (!fromList && error.status !== 404 && currentRow()) throw error;
   });
   const title = currentRow()?.querySelector(".file-link").title;
   if (!title) return;
   if (!data || (state.search ? title : `${state.folder}/${title}`) !== `${data.container.folder}/${data.container.name}`) {
     closeDetail();
-    return load(false, version);
+    return fromList ? undefined : load(false, version);
   }
   state.selectedFile = data.container;
   renderDetail(app, data);

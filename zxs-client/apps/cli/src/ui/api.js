@@ -126,13 +126,9 @@ export function untrack(app, entry) {
 export function selectWorkspace(app) {
   dialog("选择工作区", [
     field("path", "工作区目录", { value: app.state.workspace, required: true, spellcheck: false }),
-  ], { label: "保存", submit: async form => {
-    const origin = target;
-    const session = await api("select_workspace", { path: form.get("path") });
-    if (origin !== target) return;
-    app.setConnection(session);
-    await app.select("workspace");
-  } });
+  ], { label: "保存",
+    submit: form => changeSession(app, "select_workspace", { path: form.get("path") }),
+  });
 }
 
 export function moveFolder(app, from) {
@@ -171,21 +167,25 @@ export function connect(app, server = app.state.server) {
   dialog("连接服务器", [
     field("server", "服务器地址", { value: server || "http://127.0.0.1:7738", required: true }),
     field("password", "口令", { type: "password", autocomplete: "current-password" }),
-  ], { label: "登录", submit: async form => {
-    await accountChanged(app, await api("login", { server: form.get("server"), password: form.get("password") }));
-  } });
+  ], { label: "登录",
+    submit: form => changeSession(app, "login", { server: form.get("server"), password: form.get("password") }),
+  });
 }
 
-function accountChanged(app, session) {
+async function changeSession(app, action, args) {
+  const origin = target;
+  const session = await api(action, args);
+  if (origin !== target) return;
   const { view, workspace, folder } = app.state;
-  if (!app.setConnection(session)) show("");
+  if (!app.setConnection(session) && action !== "select_workspace") show("");
+  if (action === "select_workspace") return app.select("workspace");
   return app.select(view, view === "workspace" && session.workspace === workspace ? folder : undefined);
 }
 
 export function switchAccount(app) {
   if (!app.state.server) { connect(app); return; }
   dialog("断开连接", [create("p", "断开与 " + app.state.server + " 的当前会话。")], {
-    label: "断开连接", submit: async () => accountChanged(app, await api("logout")),
+    label: "断开连接", submit: () => changeSession(app, "logout"),
   });
 }
 
