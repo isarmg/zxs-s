@@ -158,6 +158,8 @@ fn open_browser(url: &str) -> Result<()> {
     } else {
         Command::new("xdg-open")
     };
+    #[cfg(target_os = "linux")]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command
         .arg(url)
         .stdin(Stdio::null())

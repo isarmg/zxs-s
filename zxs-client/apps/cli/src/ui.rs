@@ -179,17 +179,17 @@ fn open_browser(url: &str) -> Result<()> {
 }
 
 fn open_target(target: &Path) -> Result<()> {
-    let mut command = if cfg!(target_os = "macos") {
-        Command::new("open")
-    } else if cfg!(windows) {
-        Command::new("explorer.exe")
-    } else {
-        Command::new("xdg-open")
+    let opener = match std::env::consts::OS {
+        "macos" => "open",
+        "windows" => "explorer.exe",
+        _ => "xdg-open",
     };
-    start_opener(command.arg(target))
+    start_opener(Command::new(opener).arg(target))
 }
 
 fn start_opener(command: &mut Command) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command.stdin(Stdio::null()).spawn()?;
     std::thread::Builder::new().spawn(move || child.wait())?;
     Ok(())
