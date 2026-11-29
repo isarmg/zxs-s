@@ -84,14 +84,15 @@ fn read_manifest(entry: &Entry) -> Result<String> {
     if entry.kind != EntryKind::File {
         return Err(invalid(format!("{} 必须是普通文件", path.display())));
     }
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     File::open(path)
-        .and_then(|file| file.take(MANIFEST_LIMIT + 1).read_to_string(&mut text))
+        .and_then(|file| file.take(MANIFEST_LIMIT + 1).read_to_end(&mut bytes))
         .map_err(|error| paths::path_error(path, &error))?;
-    if text.len() as u64 > MANIFEST_LIMIT {
+    if bytes.len() as u64 > MANIFEST_LIMIT {
         return Err(invalid(format!("{} 超过 1 MiB", path.display())));
     }
-    Ok(text)
+    String::from_utf8(bytes)
+        .map_err(|error| invalid(format!("{} · 清单必须是 UTF-8: {error}", path.display())))
 }
 
 struct Bundle<W: Write + Seek> {

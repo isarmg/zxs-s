@@ -34,6 +34,12 @@ def binary(project, target, name, version):
     actual = output(path, "--version").rsplit(maxsplit=1)[-1]
     if actual != version:
         raise SystemExit(f"{name} has version {actual}, expected {version}")
+    if project == PREPARE:
+        for command in ("prepare", "ui"):
+            try:
+                output(path, command, "--help")
+            except subprocess.CalledProcessError as error:
+                raise SystemExit(f"{name} lacks {command}; build the full version for release") from error
     return path
 
 

@@ -338,6 +338,32 @@ fn invalid_manifest_reports_its_source_path() -> Result<()> {
 }
 
 #[test]
+fn manifest_limit_counts_bytes_before_decoding() -> Result<()> {
+    let disk = Fixture::new()?;
+    let album = disk.0.join("Album");
+    fs::create_dir(&album)?;
+    let manifest = album.join(".zxsignore");
+    let mut contents = format!("#{}", "x".repeat(1024 * 1024 - 1));
+    contents.push('字');
+    fs::write(&manifest, &contents)?;
+    let selection = ["Album".into()];
+    let error = prepare(&disk.0, None, &selection)
+        .err()
+        .ok_or_else(|| invalid("预期拒绝超过 1 MiB 的清单"))?
+        .to_string();
+    assert!(error.contains(&manifest.canonicalize()?.display().to_string()));
+    assert!(error.contains("超过 1 MiB"), "{error}");
+    assert!(!disk.0.join(".zxs/disk.toml").exists());
+
+    contents.pop();
+    fs::write(&manifest, &contents)?;
+    assert_eq!(prepare(&disk.0, None, &selection)?.containers, 1);
+    let mut zip = ZipArchive::new(File::open(disk.0.join("Album.zip/v000001/Album.zip"))?)?;
+    assert_eq!(zip.by_index(0)?.size(), 1024 * 1024);
+    Ok(())
+}
+
+#[test]
 fn bundle_limit_is_checked_before_opening_an_oversized_member() -> Result<()> {
     let disk = Fixture::new()?;
     let source = paths::Entry {
