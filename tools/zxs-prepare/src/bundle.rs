@@ -1,13 +1,13 @@
 use std::{
     collections::BTreeSet,
-    fs::{self, File},
-    io::{self, Read, Seek, Write},
+    fs::File,
+    io::{Read, Seek, Write},
     path::Path,
 };
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use unicode_normalization::UnicodeNormalization;
-use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, System, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
     Result, invalid,
@@ -26,15 +26,21 @@ pub fn check_file_member(name: &str) -> Result<()> {
 }
 
 pub fn pack(source: &Entry, output: impl Write) -> Result<()> {
-    let text = manifest(source)?;
+    let mut entries = if source.kind == EntryKind::Directory {
+        paths::entries(&source.path, false)?
+    } else {
+        Vec::new()
+    };
+    let manifest = take_manifest(&mut entries)?;
+    let text = manifest
+        .as_ref()
+        .map(read_manifest)
+        .transpose()?
+        .unwrap_or_default();
     let mut rules = GitignoreBuilder::new("");
     let patterns = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let rule_error = |error: ignore::Error| {
-        invalid(format!(
-            "{} · {error}",
-            source.path.join(MANIFEST).display()
-        ))
-    };
+    let rule_path = manifest.as_ref().map_or(&source.path, |entry| &entry.path);
+    let rule_error = |error: ignore::Error| invalid(format!("{} · {error}", rule_path.display()));
     for line in patterns.nfc().collect::<String>().lines() {
         rules.add_line(None, line).map_err(rule_error)?;
     }
@@ -47,12 +53,13 @@ pub fn pack(source: &Entry, output: impl Write) -> Result<()> {
     bundle.zip.start_file(
         MANIFEST,
         SimpleFileOptions::default()
+            .system(System::Unix)
             .compression_method(CompressionMethod::Stored)
             .unix_permissions(0o644),
     )?;
     bundle.zip.write_all(text.as_bytes())?;
     match source.kind {
-        EntryKind::Directory => bundle.level(&source.path, "")?,
+        EntryKind::Directory => bundle.level(&entries, "")?,
         EntryKind::File => {
             check_file_member(&source.name)?;
             bundle.file(source, &paths::name(&source.name)?)?;
@@ -63,25 +70,26 @@ pub fn pack(source: &Entry, output: impl Write) -> Result<()> {
     Ok(())
 }
 
-fn manifest(source: &Entry) -> Result<String> {
-    if source.kind != EntryKind::Directory {
-        return Ok(String::new());
+fn take_manifest(entries: &mut Vec<Entry>) -> Result<Option<Entry>> {
+    let mut matches = entries.extract_if(.., |entry| entry.name.eq_ignore_ascii_case(MANIFEST));
+    let manifest = matches.next();
+    if matches.next().is_some() {
+        return Err(invalid(format!("ZIP 根目录有多个 {MANIFEST} 大小写变体")));
     }
-    let path = source.path.join(MANIFEST);
-    let metadata = match fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
-        Err(error) => return Err(paths::path_error(&path, &error).into()),
-    };
-    if paths::kind(&metadata) != EntryKind::File {
-        return Err(invalid(format!("{MANIFEST} 必须是普通文件")));
+    Ok(manifest)
+}
+
+fn read_manifest(entry: &Entry) -> Result<String> {
+    let path = &entry.path;
+    if entry.kind != EntryKind::File {
+        return Err(invalid(format!("{} 必须是普通文件", path.display())));
     }
     let mut text = String::new();
-    File::open(&path)
+    File::open(path)
         .and_then(|file| file.take(MANIFEST_LIMIT + 1).read_to_string(&mut text))
-        .map_err(|error| paths::path_error(&path, &error))?;
+        .map_err(|error| paths::path_error(path, &error))?;
     if text.len() as u64 > MANIFEST_LIMIT {
-        return Err(invalid(format!("{MANIFEST} 超过 1 MiB")));
+        return Err(invalid(format!("{} 超过 1 MiB", path.display())));
     }
     Ok(text)
 }
@@ -94,12 +102,9 @@ struct Bundle<W: Write + Seek> {
 }
 
 impl<W: Write + Seek> Bundle<W> {
-    fn level(&mut self, directory: &Path, parent: &str) -> Result<()> {
+    fn level(&mut self, entries: &[Entry], parent: &str) -> Result<()> {
         let mut names = BTreeSet::new();
-        for entry in paths::entries(directory, false)? {
-            if parent.is_empty() && entry.name == MANIFEST {
-                continue;
-            }
+        for entry in entries {
             let name: String = entry.name.nfc().collect();
             let relative = paths::child(parent, &name);
             let is_directory = entry.kind == EntryKind::Directory;
@@ -111,10 +116,7 @@ impl<W: Write + Seek> Bundle<W> {
                 continue;
             }
             paths::name(&name)?;
-            if relative.len() > 1024
-                || !names.insert(paths::key(&name))
-                || (parent.is_empty() && name.eq_ignore_ascii_case(MANIFEST))
-            {
+            if relative.len() > 1024 || !names.insert(paths::key(&name)) {
                 return Err(invalid(format!("ZIP 成员路径超限或冲突 {relative}")));
             }
             match entry.kind {
@@ -122,11 +124,13 @@ impl<W: Write + Seek> Bundle<W> {
                     self.add_entry(0)?;
                     self.zip.add_directory(
                         format!("{relative}/"),
-                        SimpleFileOptions::default().unix_permissions(0o755),
+                        SimpleFileOptions::default()
+                            .system(System::Unix)
+                            .unix_permissions(0o755),
                     )?;
-                    self.level(&entry.path, &relative)?;
+                    self.level(&paths::entries(&entry.path, false)?, &relative)?;
                 }
-                EntryKind::File => self.file(&entry, &relative)?,
+                EntryKind::File => self.file(entry, &relative)?,
                 EntryKind::Unsupported => {
                     return Err(invalid(format!("不支持的 ZIP 成员 {relative}")));
                 }
@@ -138,6 +142,7 @@ impl<W: Write + Seek> Bundle<W> {
     fn file(&mut self, source: &Entry, relative: &str) -> Result<()> {
         self.add_entry(source.bytes)?;
         let options = SimpleFileOptions::default()
+            .system(System::Unix)
             .unix_permissions(0o644)
             .compression_method(CompressionMethod::Deflated)
             .compression_level(Some(1))

@@ -6,7 +6,7 @@
 
 | 要验证的范围 | 命令 |
 | --- | --- |
-| Vendor 清单、格式、严格 Clippy、Rust 单元测试、调试构建 | `python3 tests/run.py --suite rust` |
+| Vendor 清单、格式、严格 Clippy、Rust 单元测试、调试构建（含最小版磁盘准备工具） | `python3 tests/run.py --suite rust` |
 | Linux 服务端、CLI 和数据完整性 | `python3 tests/run.py --suite integration` |
 | Linux 跨文件系统回收和还原 | `python3 tests/run.py --suite integration --recycle-parent /dev/shm` |
 | 原生桌面历史恢复、跨盘路径、目录包和磁盘准备 | `python3 tests/run.py --suite desktop` |

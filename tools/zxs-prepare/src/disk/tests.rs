@@ -5,7 +5,7 @@ use std::{
 };
 
 use serde_json::Value;
-use zip::ZipArchive;
+use zip::{System, ZipArchive, read::HasZipMetadata};
 
 use super::{Disk, DiskKind, Pending, Status, init, prepare, resume, scan};
 use crate::{Result, build, bundle, identifier, invalid, paths};
@@ -87,7 +87,7 @@ fn mixed_input_creates_v1_containers_and_client_readable_bundles() -> Result<()>
     fs::write(root.join(".zxsignore"), b"ordinary file")?;
     fs::write(root.join("Docs/空文件.txt"), [])?;
     let manifest = "\u{feff}忽略.txt\r\nCafe\u{301}.txt\r\n";
-    fs::write(root.join("Docs/相册.ZIP/.zxsignore"), manifest)?;
+    fs::write(root.join("Docs/相册.ZIP/.ZXSIGNORE"), manifest)?;
     fs::write(root.join("Docs/相册.ZIP/忽略.txt"), "保留在备份")?;
     fs::write(root.join("Docs/相册.ZIP/Cafe\u{301}.txt"), "also ignored")?;
     fs::write(root.join("Docs/相册.ZIP/照片.jpg"), b"photo")?;
@@ -111,6 +111,14 @@ fn mixed_input_creates_v1_containers_and_client_readable_bundles() -> Result<()>
     );
     let mut zip = ZipArchive::new(File::open(published)?)?;
     assert_eq!(zip.by_index(0)?.name(), ".zxsignore");
+    assert!(zip.by_name(".ZXSIGNORE").is_err());
+    for index in 0..zip.len() {
+        assert_eq!(zip.by_index(index)?.get_metadata().system, System::Unix);
+    }
+    assert_eq!(
+        fs::read_to_string(root.join(".zxs/originals/Docs/相册.ZIP/.ZXSIGNORE"))?,
+        manifest
+    );
     assert!(zip.by_name("空/")?.is_dir());
     assert!(zip.by_name("忽略.txt").is_err());
     assert!(zip.by_name("Café.txt").is_err());
@@ -272,13 +280,35 @@ fn invalid_bundle_selections_leave_staging_empty() -> Result<()> {
 }
 
 #[test]
+fn competing_manifest_spellings_leave_the_bundle_source_intact() -> Result<()> {
+    let disk = Fixture::new()?;
+    let directory = disk.0.join("Album");
+    fs::create_dir(&directory)?;
+    fs::write(directory.join(".zxsignore"), ".ZXSIGNORE\n")?;
+    let alias = directory.join(".ZXSIGNORE");
+    if alias.try_exists()? {
+        return Ok(()); // This volume cannot contain both spellings.
+    }
+    fs::write(&alias, b"note.txt\n")?;
+    fs::write(directory.join("note.txt"), b"keep")?;
+    let error = prepare(&disk.0, None, &["Album".into()])
+        .err()
+        .ok_or_else(|| invalid("预期拒绝清单名称冲突"))?;
+    assert!(error.to_string().contains(".zxsignore"));
+    assert_eq!(fs::read(alias)?, b"note.txt\n");
+    assert_eq!(fs::read(directory.join("note.txt"))?, b"keep");
+    assert!(!disk.0.join(".zxs/disk.toml").exists());
+    Ok(())
+}
+
+#[test]
 fn invalid_manifest_reports_its_source_path() -> Result<()> {
     let disk = Fixture::new()?;
     let root = &disk.0;
     fs::create_dir_all(root.join("events/January"))?;
     fs::create_dir(root.join("events/February"))?;
     let note = root.join("events/February/note.txt");
-    let manifest = root.join("events/February/.zxsignore");
+    let manifest = root.join("events/February/.ZxSiGnOrE");
     fs::write(&note, b"original")?;
 
     let selected = ["events/January".into(), "events/February".into()];

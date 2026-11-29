@@ -27,10 +27,14 @@ def rust(_options, _env):
     command([sys.executable, "tests/check_line_budget.py"])
     for project in projects if LINUX else projects[1:]:
         cwd = ROOT / project
-        if project != "tools/zxs-prepare":
+        clippy = ["cargo", "clippy", "--offline", "--locked", "--all-targets"]
+        strict = ["--", "-D", "clippy::pedantic", "-D", "warnings"]
+        if project == "tools/zxs-prepare":
+            command([*clippy, "--no-default-features", *strict], cwd=cwd)
+            command(["cargo", "build", "--offline", "--locked", "--no-default-features"], cwd=cwd)
+        else:
             command([sys.executable, "tools/sync_vendor.py", "--check"], cwd=cwd)
-        command(["cargo", "clippy", "--offline", "--locked", "--all-targets", "--all-features", "--",
-                 "-D", "clippy::pedantic", "-D", "warnings"], cwd=cwd)
+        command([*clippy, "--all-features", *strict], cwd=cwd)
         command(["cargo", "test", "--offline", "--locked", "--workspace"], cwd=cwd)
         command(["cargo", "build", "--offline", "--locked", "--workspace"], cwd=cwd)
 
