@@ -254,6 +254,13 @@ class TransferBehavior(ServerCase):
         self.assertEqual(t.http("GET", payload + "/2/payload", 200)[0], b"next")
 
     def test_desktop_disconnect_releases_the_workspace_during_a_move(self):
+        self.check_desktop_disconnect_during_move()
+
+    def test_desktop_disconnect_after_cli_switch_releases_the_old_workspace(self):
+        with proxy_requests(self.zxs.port, lambda *_: True) as endpoint:
+            self.check_desktop_disconnect_during_move(endpoint)
+
+    def check_desktop_disconnect_during_move(self, changed_endpoint=None):
         t = self.zxs
         t.cli(t.a, "login", t.endpoint)
         source = "/disk1/Uploads"
@@ -287,7 +294,10 @@ class TransferBehavior(ServerCase):
                 self.assertLess(monotonic(), deadline, "directory move was not accepted")
                 sleep(.025)
 
-            action("logout")
+            if changed_endpoint is not None:
+                t.cli(t.a, "login", changed_endpoint)
+                self.assertEqual(action("session")["server"], changed_endpoint)
+            self.assertIsNone(action("logout")["server"])
             deadline = monotonic() + 3
             while not move.done() and monotonic() < deadline:
                 sleep(.025)

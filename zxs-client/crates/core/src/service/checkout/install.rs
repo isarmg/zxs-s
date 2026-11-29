@@ -140,7 +140,8 @@ impl Workspace {
         let replacing_members = plan
             .files
             .values()
-            .any(|file| file.old.is_some() && file.old != file.new);
+            .any(|file| file.old.is_some() && file.old != file.new)
+            || (plan.backup_directories && !plan.remove_directories.is_empty());
         if replacing_members && retirement.is_some() {
             return Err(occupied_path(path));
         }

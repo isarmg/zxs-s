@@ -896,6 +896,28 @@ class ServerBehavior(ServerCase):
         self.assertEqual(archived["container"]["container_id"], cid)
         self.assertEqual((t.archived(archived) / "note.txt/v000001/note.txt").read_bytes(), b"original")
 
+    def test_purge_one_missing_archive_leaves_service_usable_and_allows_retry(self):
+        t = self.zxs
+        cid = self.create("/disk1", "archived.txt", b"archived")["container"]["container_id"]
+        live = self.create("/disk2", "live.txt", b"live")["container"]["container_id"]
+        entry = t.http("DELETE", f"/containers/{cid}", 200)[0]
+        batch = t.archived(entry)
+        purge = f"/recycle/{entry['recycle']['recycle_id']}"
+        displaced = batch.rename(t.root / "displaced-batch")
+        try:
+            rejected, _ = t.http("DELETE", purge, 500)
+            self.assertEqual(rejected["code"], "internal")
+            self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
+            self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [entry])
+            tagged, _ = t.http("PATCH", f"/containers/{live}", 200, {"tags": ["still-writable"]})
+            self.assertEqual(tagged["tags"], ["still-writable"])
+        finally:
+            displaced.rename(batch)
+
+        self.assertEqual(t.http("DELETE", purge, 200)[0], {"purged": 1})
+        self.assertFalse(batch.exists())
+        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
+
     def test_purge_all_rejects_damaged_archives_before_moving_any_entries(self):
         t = self.zxs
         entries = []

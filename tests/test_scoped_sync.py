@@ -2,6 +2,7 @@
 
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import sqlite3
 from zipfile import ZipFile
@@ -64,6 +65,38 @@ class ScopedSync(ServerCase):
         self.assertFalse(next(row for row in entries if row.get("container_id") == cid)["remote_missing"])
         self.assertEqual((t.b / local).read_bytes(), b"keep")
         self.assertEqual((t.b / "disk1/selected/new.txt").read_bytes(), b"new")
+
+    def test_manifest_scan_error_does_not_discard_completed_sync_updates(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        scope = "/disk1/diagnostics"
+        ids = {}
+        for name in ("blocked", "ready"):
+            ids[name] = self.create(f"{scope}/{name}", "item.txt", b"initial")["container"]["container_id"]
+            t.cli(t.b, "checkout", ids[name])
+        self.append(ids["blocked"], 1, b"still pending")
+        base = t.b / scope[1:]
+        blocked = base / "blocked"
+        mode = blocked.stat().st_mode
+
+        blocked.chmod(0)
+        try:
+            if os.access(blocked, os.X_OK):
+                self.skipTest("requires enforced directory permissions")
+            for base_version, (report_scope, options) in enumerate(
+                ((".", ()), (scope, ("--folder", scope))), 1
+            ):
+                with self.subTest(scope=report_scope):
+                    payload = f"updated {base_version}".encode()
+                    self.append(ids["ready"], base_version, payload)
+                    report = t.cli(t.b, "sync", *options, expected=1)
+                    self.assertEqual(report["updated"], 1)
+                    self.assertEqual({issue["path"] for issue in report["issues"]},
+                                     {report_scope, f"{scope[1:]}/blocked/item.txt"})
+                    self.assertEqual((base / "ready/item.txt").read_bytes(), payload)
+        finally:
+            blocked.chmod(mode)
+        self.assertEqual((blocked / "item.txt").read_bytes(), b"initial")
 
     def test_folder_move_removes_only_emptied_mirror_parents(self):
         t = self.zxs

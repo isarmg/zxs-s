@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::Path,
 };
@@ -53,6 +53,7 @@ pub fn plan_retirement(root: &Path, verified: Option<&ContentHashes>) -> Result<
         files,
         members: BTreeMap::new(),
         remove_directories: directories,
+        backup_directories: false,
     })
 }
 
@@ -69,13 +70,34 @@ pub fn plan_bundle(
     };
     let expanded = bundle.extract(stage)?;
     let rules = Rules::from_file(path)?;
-    rules.check_replacement(path, bundle.rules())?;
-    let removal = if kind(path)? == Some(EntryKind::Directory) {
-        let incoming = bundle.rules();
-        plan(path, prior, &expanded.members, (&rules, incoming), retry)?
+    let incoming = bundle.rules();
+    rules.check_replacement(path, incoming)?;
+    let backup_directories = retry && matches!(previous, Some(Snapshot::Bundle(_)));
+    let mut removal = if kind(path)? == Some(EntryKind::Directory) {
+        let mut removal = plan(path, prior, &expanded.members, (&rules, incoming), retry)?;
+        if backup_directories {
+            let tracked: HashSet<_> = prior.iter().map(|member| &member.path).collect();
+            for (member, _) in super::rules::inventory(path, &rules)? {
+                let path = member.path;
+                if tracked.contains(&path)
+                    || expanded.members.contains_key(&path)
+                    || incoming.ignores(&path, member.kind == EntryKind::Directory)
+                {
+                    continue;
+                }
+                match member.kind {
+                    EntryKind::File => removal.files.push(path),
+                    EntryKind::Directory => removal.directories.push(path),
+                }
+            }
+        }
+        removal
     } else {
         Removal::default()
     };
+    removal
+        .directories
+        .sort_unstable_by_key(|path| std::cmp::Reverse(path.depth()));
     let mut files = BTreeMap::<LocalPath, CheckoutFile>::new();
     for member in removal.files {
         let old = digest::file(&checked_join(path, &member)?)?;
@@ -88,6 +110,7 @@ pub fn plan_bundle(
         files,
         members: expanded.members,
         remove_directories: removal.directories,
+        backup_directories,
     })
 }
 
@@ -179,9 +202,6 @@ fn plan(
             (Some(_), None) => return Err(collision(&target)),
         }
     }
-    removal
-        .directories
-        .sort_unstable_by_key(|path| std::cmp::Reverse(path.depth()));
     Ok(removal)
 }
 

@@ -382,6 +382,43 @@ fn replay_recycle_tree_after_archive_publication() -> Result<()> {
 }
 
 #[test]
+fn replay_single_purge_after_its_batch_was_renamed() -> Result<()> {
+    let root = TestDir::create()?;
+    let store = root.store()?;
+    let tx_id = TxId::parse("e".repeat(32))?;
+    let disk = DiskName::parse("rec1")?;
+    let entry = tree_recycle(&tx_id, 2, &sample()?.container, disk.clone())?;
+    let batch = store.paths.recycled_entry(&entry);
+    let trash = store.paths.trash(DiskKind::Recycle, &disk, &tx_id);
+    let moved = store.paths.trash_entry(&tx_id, &entry);
+    let pending = Pending {
+        tx_id,
+        change: Change::Purge {
+            entry: Box::new(entry),
+        },
+    };
+    mkdir(&batch)?;
+    fs::write(batch.join("payload"), b"archive")?;
+    store.start(&pending)?;
+    mkdir(&trash)?;
+    rename(&batch, &moved)?;
+
+    let journals = store.pending_changes()?;
+    assert_eq!(journals.len(), 1);
+    for _ in 0..2 {
+        let cleanup = store.apply(&journals[0], None)?;
+        assert_eq!(cleanup.as_slice(), std::slice::from_ref(&trash));
+        assert!(!batch.exists());
+        assert_eq!(fs::read(moved.join("payload"))?, b"archive");
+    }
+    store.end(&journals[0])?;
+    store.clean_stages()?;
+    assert!(!trash.exists());
+    assert!(store.pending_changes()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn replay_clear_recycle_after_the_last_batch_was_renamed() -> Result<()> {
     let root = TestDir::create()?;
     let store = root.store()?;

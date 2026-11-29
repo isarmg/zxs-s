@@ -148,9 +148,7 @@ fn logout(state: &Ui, root: &Path, profile: Option<&Profile>) -> Result<Value> {
     if let Some(profile) = profile {
         profile.clear()?;
     }
-    if auth.as_ref().map(|(profile, _)| profile) == profile
-        && let Some((_, remote)) = auth.take()
-    {
+    if let Some((_, remote)) = auth.take() {
         let _ = remote.logout();
     }
     Ok(info(state, root, None))

@@ -178,24 +178,24 @@ impl State {
 
     pub fn purge(&self, id: Option<&RecycleId>) -> Result<u64> {
         self.publish((), || {
-            let tx = new_tx_id()?;
-            if let Some(id) = id {
+            let entries;
+            let (change, count, prepared) = if let Some(id) = id {
                 let entry = Box::new(self.db.recycled(id)?);
-                let cleanup =
-                    self.transact(tx, Change::Purge { entry }, &mut [], Prepared::None)?;
-                return Ok((1, cleanup));
-            }
-            let entries = self.store.prepare_purge(None)?;
-            self.db.check_purge(&self.store.paths, &entries)?;
-            let online = &self.store.paths.recycle_disks;
-            let disks = online.iter().map(|disk| disk.name.clone()).collect();
-            let cleanup = self.transact(
-                tx,
-                Change::PurgeAll { disks },
-                &mut [],
-                Prepared::Archives(&entries),
-            )?;
-            Ok((entries.len() as u64, cleanup))
+                let batch = self.store.paths.recycled_entry(&entry);
+                if !batch.try_exists()? {
+                    return Err(Error::IncompleteHistory(batch));
+                }
+                (Change::Purge { entry }, 1, Prepared::None)
+            } else {
+                entries = self.store.prepare_purge(None)?;
+                self.db.check_purge(&self.store.paths, &entries)?;
+                let online = &self.store.paths.recycle_disks;
+                let disks = online.iter().map(|disk| disk.name.clone()).collect();
+                let prepared = Prepared::Archives(&entries);
+                (Change::PurgeAll { disks }, entries.len() as u64, prepared)
+            };
+            let cleanup = self.transact(new_tx_id()?, change, &mut [], prepared)?;
+            Ok((count, cleanup))
         })
     }
 }

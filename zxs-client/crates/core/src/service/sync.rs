@@ -77,7 +77,7 @@ impl Workspace {
         }
         self.sync_pending(pending, |entry| self.sync_entry(remote, entry, &mut report))?;
         if include_bundle_warnings {
-            report.bundle_warnings = self.bundle_warnings()?;
+            report.set_bundle_warnings(".", self.bundle_warnings());
         }
         Ok(report)
     }
@@ -140,9 +140,12 @@ impl Workspace {
         for local in blocked.into_values().flatten() {
             retry_folder(local, &mut report);
         }
-        let mut warnings: BTreeSet<_> = self.bundle_warnings()?.into_iter().collect();
-        warnings.extend(self.manifests_in(directories)?);
-        report.bundle_warnings = warnings.into_iter().collect();
+        let warnings = self.bundle_warnings().and_then(|warnings| {
+            let mut warnings: BTreeSet<_> = warnings.into_iter().collect();
+            warnings.extend(self.manifests_in(directories)?);
+            Ok(warnings.into_iter().collect())
+        });
+        report.set_bundle_warnings(folder.as_str(), warnings);
         Ok(report)
     }
 
@@ -388,6 +391,13 @@ fn discard_sync_backup(path: &Path) {
 }
 
 impl SyncReport {
+    fn set_bundle_warnings(&mut self, scope: &str, warnings: Result<Vec<LocalPath>>) {
+        match warnings {
+            Ok(warnings) => self.bundle_warnings = warnings,
+            Err(error) => self.record_sync(scope.into(), Err(error)),
+        }
+    }
+
     fn record_sync(&mut self, path: String, result: Result<SyncResult>) {
         match result {
             Ok(SyncResult::Updated) => self.updated += 1,

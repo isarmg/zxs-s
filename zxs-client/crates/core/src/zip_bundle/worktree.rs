@@ -85,7 +85,14 @@ pub fn retain_members(root: &Path, plan: &BundlePlan, backup: Option<&Path>) -> 
         }
     }
     for member in &plan.remove_directories {
-        remove_empty(&checked_join(root, member)?)?;
+        let target = checked_join(root, member)?;
+        if plan.backup_directories {
+            let backup = backup.ok_or_else(|| edited(&target))?;
+            let saved = checked_join(backup, member)?;
+            fs::create_dir_all(&saved)?;
+            sync_parent(&saved)?;
+        }
+        remove_empty(&target)?;
     }
     Ok(())
 }

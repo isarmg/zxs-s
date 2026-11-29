@@ -1454,6 +1454,45 @@ class WorkspaceBehavior(ServerCase):
                 submitted = t.cli(t.b, "commit", local, "--on-conflict", "pull")
                 self.assertEqual((submitted["outcome"], submitted["data"]["version"]["version"]), ("committed", 3))
 
+    def test_pull_backs_up_new_nonignored_members_in_a_tracked_bundle(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        rules = "ignored/\n"
+        cid = self.create("/disk1", "project.zip", bundle_bytes(rules, {"shared.txt": "unchanged"}))[
+            "container"]["container_id"]
+        directory = t.b / self.checkout(cid)["local"]
+        draft = directory / "local-drafts/notes.txt"
+        draft.parent.mkdir()
+        draft.write_bytes(b"not yet published")
+        (directory / "empty-draft").mkdir()
+        private = directory / "ignored/private.txt"
+        private.parent.mkdir()
+        private.write_bytes(b"local-only material")
+        self.append(cid, 1, bundle_bytes(rules, {"shared.txt": "unchanged", "new.txt": "version two"}))
+        self.assertIn("expected version 1, latest is 2", self.failure(t.b, "commit", directory))
+
+        pulled = t.cli(t.b, "commit", directory, "--on-conflict", "pull")
+        self.assertEqual((pulled["outcome"], pulled["data"]["version"]), ("pulled", 2))
+        backup = Path(pulled["data"]["backup"])
+        self.assertEqual((backup / "local-drafts/notes.txt").read_bytes(), b"not yet published")
+        self.assertTrue((backup / "empty-draft").is_dir())
+        self.assertFalse((backup / "ignored").exists())
+        self.assertFalse(draft.parent.exists())
+        self.assertFalse((directory / "empty-draft").exists())
+        self.assertEqual(private.read_bytes(), b"local-only material")
+        self.assertEqual((directory / "new.txt").read_text(), "version two")
+        row = next(row for row in t.cli(t.b, "status")["entries"] if row["container_id"] == cid)
+        self.assertEqual((row["state"], row["version"]), ("clean", 2))
+
+        empty = directory / "empty-only-draft"
+        empty.mkdir()
+        latest_files = {"shared.txt": "unchanged", "new.txt": "version two", "next.txt": "version three"}
+        self.append(cid, 2, bundle_bytes(rules, latest_files))
+        pulled = t.cli(t.b, "commit", directory, "--on-conflict", "pull")
+        self.assertEqual((pulled["outcome"], pulled["data"]["version"]), ("pulled", 3))
+        self.assertTrue((Path(pulled["data"]["backup"]) / empty.name).is_dir())
+        self.assertFalse(empty.exists())
+
     def test_sync_updates_clean_file_and_retains_other_local_edit(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

@@ -172,6 +172,7 @@ pub struct BundlePlan {
     pub files: BTreeMap<LocalPath, CheckoutFile>,
     pub members: BTreeMap<LocalPath, EntryKind>,
     pub remove_directories: Vec<LocalPath>,
+    pub backup_directories: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
