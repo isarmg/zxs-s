@@ -138,19 +138,23 @@ def main():
         finally:
             server.shutdown()
             worker.join()
-    print("Native desktop historical restore, cross-disk checkout, rename and initial bundle checkout passed")
+    print("Native desktop history restore, relocation, rename and bundle checkout/update passed")
 
 
-def check_initial_bundle(cli, workspace, server):
+def bundle_bytes(members):
     archive = BytesIO()
     with ZipFile(archive, "w") as bundle:
-        for name, contents in BUNDLE_MEMBERS.items():
+        for name, contents in members.items():
             # Fix the ZIP metadata so the payload digest is identical on every OS.
             entry = ZipInfo(name)
             entry.create_system = 3
             entry.external_attr = (0o40755 << 16) | 0x10 if name.endswith("/") else 0o100644 << 16
             bundle.writestr(entry, contents)
-    payload = archive.getvalue()
+    return archive.getvalue()
+
+
+def check_initial_bundle(cli, workspace, server):
+    payload = bundle_bytes(BUNDLE_MEMBERS)
     server.container = CONTAINER | {"container_id": BUNDLE_ID, "name": BUNDLE_NAME, "latest_version": 1,
                                     "latest_blake3": BUNDLE_DIGEST, "updated_at": 1}
     server.versions = [dict(version=1, size=len(payload), blake3=BUNDLE_DIGEST, created_at=1,
@@ -170,6 +174,25 @@ def check_initial_bundle(cli, workspace, server):
             assert member.read_bytes() == contents
     track, = (entry for entry in cli("status")["entries"] if entry.get("container_id") == BUNDLE_ID)
     assert (track["path"], track["version"], track["bundle"], track["state"]) == (relative, 1, True, "clean")
+
+    note = target / "章节" / "笔记.txt"
+    note.write_bytes(b"unsaved nested edit")
+    ignored = target / "章节" / "scratch.local"
+    ignored.write_bytes(b"keep this local")
+    updated = BUNDLE_MEMBERS | {"章节/笔记.txt": b"new nested version", "新增/deep.txt": b"new subdirectory"}
+    payload = bundle_bytes(updated)
+    digest = "d0e4aa90b4188cc2d47af1d5e6069fd14b5bf8ba4338ce9f0bb3574031eb96ac"
+    server.container |= {"latest_version": 2, "latest_blake3": digest, "updated_at": 2}
+    server.versions.append(dict(version=2, size=len(payload), blake3=digest, created_at=2,
+                                name_at_commit=BUNDLE_NAME))
+    server.payloads.append(payload)
+    cli("checkout", BUNDLE_ID, expected=3)
+    result = cli("checkout", BUNDLE_ID, "--backup")
+    assert result["version"] == 2 and result["bundle"]
+    assert (Path(result["backup"]) / "章节" / "笔记.txt").read_bytes() == b"unsaved nested edit"
+    assert note.read_bytes() == b"new nested version"
+    assert (target / "新增" / "deep.txt").read_bytes() == b"new subdirectory"
+    assert ignored.read_bytes() == b"keep this local"
 
 
 if __name__ == "__main__":

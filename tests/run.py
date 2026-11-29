@@ -50,6 +50,7 @@ def desktop(_options, env):
     if os.name != "nt":
         command([sys.executable, "tests/workspace_selection.py"], env=env)
     command([sys.executable, "tests/platform_history.py"], env=env)
+    command([sys.executable, "tests/platform_prepare.py"], env=env)
 
 
 def browser(_options, env):

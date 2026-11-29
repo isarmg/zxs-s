@@ -61,9 +61,5 @@ jobs:
       - run: rustc --version
       - name: Verify and build the desktop client and disk preparation tool
         run: python tests/run.py --suite rust
-      - name: Exercise native desktop workspace behavior on macOS
-        if: runner.os == 'macOS'
-        run: python3 tests/run.py --suite desktop
-      - name: Restore a historical version on Windows
-        if: runner.os == 'Windows'
+      - name: Verify native workspace and disk preparation
         run: python tests/run.py --suite desktop

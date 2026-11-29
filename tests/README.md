@@ -9,7 +9,7 @@
 | Vendor 清单、格式、严格 Clippy、Rust 单元测试、调试构建 | `python3 tests/run.py --suite rust` |
 | Linux 服务端、CLI 和数据完整性 | `python3 tests/run.py --suite integration` |
 | Linux 跨文件系统回收和还原 | `python3 tests/run.py --suite integration --recycle-parent /dev/shm` |
-| 原生桌面历史恢复、跨盘路径和工作区选择 | `python3 tests/run.py --suite desktop` |
+| 原生桌面历史恢复、跨盘路径、目录包和磁盘准备 | `python3 tests/run.py --suite desktop` |
 | Chromium 中实际点击和文件保存 | `python3 tests/run.py --suite browser` |
 
 可重复传入 `--suite`。Python 需要 3.11 或更新版本。集成与浏览器测试使用 `rust` 生成的调试二进制。外部构建可通过 `ZXS_SERVER_BIN`、`ZXS_CLIENT_BIN` 和 `ZXS_PREPARE_BIN` 指定绝对路径。跨文件系统用例检查回收根与临时工作区分属不同文件系统。
