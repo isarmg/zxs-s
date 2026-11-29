@@ -316,8 +316,20 @@ class DiskPreparation(TestCase):
                 directory = raw_disk / selected
                 directory.mkdir(parents=True)
                 valid = length == 1024
-                t.local(PREPARE, ["prepare", raw_disk, "--mount-name", mount, "--bundle", selected],
-                        expected=0 if valid else 1)
+                command = [PREPARE, "prepare", raw_disk, "--mount-name", mount, "--bundle", selected]
+                traced = not valid and which("strace") is not None
+                if traced:
+                    raw = raw_disk / "A/large.raw"
+                    raw.parent.mkdir()
+                    with raw.open("wb") as stream:
+                        stream.truncate(32 * 1024 * 1024)
+                    trace = t.root / "path-limit.trace"
+                    command = ["strace", "-qq", "-y", "-s", "0", "-e", "trace=read", "-o", trace,
+                               *command]
+                t.local(command[0], command[1:], expected=0 if valid else 1)
+                if traced:
+                    self.assertFalse(any(f"<{raw}>" in call for call in trace.read_text().splitlines()),
+                                     "prepare read an unrelated payload before rejecting the selected path")
                 self.assertEqual((raw_disk / ".zxs/disk.toml").exists(), valid)
                 if valid:
                     self.assertTrue((raw_disk / relative / "v000001" / leaf).is_file())

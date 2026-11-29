@@ -76,6 +76,7 @@ class WorkspaceBehavior(ServerCase):
         t.local(CLIENT, ["status"], expected=1)
         t.local(CLIENT, ["logout"])
         self.assertFalse(profile.exists())
+        t.local(CLIENT, ["logout"])
         self.assertEqual(workspace.read_text(), settings)
 
     def test_only_absolute_xdg_config_homes_replace_the_linux_default(self):
@@ -1258,6 +1259,31 @@ class WorkspaceBehavior(ServerCase):
         self.assertFalse((target / "custom.txt").exists())
         self.assertFalse((target / "remote-only.txt").exists())
         self.assertEqual(self.detail(ids["clean.txt"])["container"]["latest_version"], 2)
+
+    def test_folder_move_resolves_a_chain_of_stale_mirrors(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        original, interim = "/disk1/Original", "/disk2/Interim"
+        first = self.create(original, "a.txt", b"local a")["container"]["container_id"]
+        second = self.create(original, "b.txt", b"local b")["container"]["container_id"]
+        self.checkout(first)
+        self.checkout(second)
+
+        t.http("PATCH", "/folders", 200, {"from": original, "to": interim})
+        t.http("PATCH", f"/containers/{second}", 200, {"name": "c.txt"})
+        t.http("PATCH", f"/containers/{first}", 200, {"name": "b.txt"})
+        self.append(first, 1, b"new version from another client")
+
+        with ui(t.b, t.config) as action:
+            report = action("move_folder", **{"from": interim}, folder="/disk1", name="Original")
+        self.assertEqual((report["folder"], report["issues"]), (original, []))
+        directory = t.b / original[1:]
+        self.assertFalse((directory / "a.txt").exists())
+        self.assertEqual((directory / "b.txt").read_bytes(), b"local a")
+        self.assertEqual((directory / "c.txt").read_bytes(), b"local b")
+        self.assertEqual(t.cli(t.b, "sync")["updated"], 1)
+        self.assertEqual((directory / "b.txt").read_bytes(), b"new version from another client")
+        self.assertEqual((directory / "c.txt").read_bytes(), b"local b")
 
     def test_moved_destination_preserves_untracked_occupant_and_custom_checkout(self):
         t = self.zxs

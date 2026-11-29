@@ -23,8 +23,8 @@ use crate::domain::{
     Version, VersionNum, invalid,
 };
 
+pub use payload::DownloadCancellation;
 pub(crate) use payload::DownloadVersion;
-pub use payload::{DownloadCancellation, Payload, PayloadRequest};
 pub use progress::{TransferDirection, TransferObserver, TransferProgress};
 pub use writes::UploadFile;
 

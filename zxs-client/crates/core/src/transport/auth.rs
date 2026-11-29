@@ -39,13 +39,23 @@ impl Remote {
                 .is_ok_and(|auth| auth.password.as_deref() == Some(password))
     }
 
+    /// Checks the cached credentials without waiting for an in-flight login.
+    #[must_use]
+    pub fn try_uses_credentials(&self, server: &str, password: &str) -> bool {
+        self.endpoint() == server
+            && self
+                .auth
+                .try_lock()
+                .is_ok_and(|auth| auth.password.as_deref() == Some(password))
+    }
+
     pub(crate) fn on_password_rejected(&self, notify: Observer) -> Result<()> {
         self.credentials()?.observer = Some(notify);
         Ok(())
     }
 
-    pub(super) fn token(&self) -> Result<Option<SessionToken>> {
-        Ok(self.credentials()?.token.clone())
+    pub(super) fn token(&self) -> Option<SessionToken> {
+        self.auth.try_lock().ok()?.token.clone()
     }
 
     pub(super) fn current_token(&self, rejected: Option<&SessionToken>) -> Result<SessionToken> {

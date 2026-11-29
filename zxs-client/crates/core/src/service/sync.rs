@@ -182,10 +182,10 @@ impl Workspace {
         entries: Vec<Container>,
         mut apply: impl FnMut(&Container),
     ) -> Result<()> {
-        let mut pending: BTreeMap<_, _> = entries
-            .into_iter()
-            .map(|entry| (entry.container_id.clone(), entry))
-            .collect();
+        let mut pending = BTreeMap::new();
+        for entry in entries {
+            pending.insert(entry.container_id.clone(), entry);
+        }
         while let Some((_, entry)) = pending.pop_first() {
             let mut chain = Vec::new();
             let mut next = Some(entry);

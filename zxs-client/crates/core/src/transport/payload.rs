@@ -6,14 +6,6 @@ use super::{
 };
 use crate::store::digest;
 
-#[derive(Clone, Copy, Default)]
-pub struct PayloadRequest<'a> {
-    pub head: bool,
-    pub range: Option<&'a str>,
-}
-
-pub struct Payload(Response<Body>);
-
 pub type DownloadCancellation = Arc<dyn Fn() -> bool + Send + Sync>;
 
 pub(crate) struct DownloadVersion {
@@ -32,35 +24,19 @@ impl From<&Version> for DownloadVersion {
     }
 }
 
-impl Payload {
-    #[must_use]
-    pub fn status(&self) -> u16 {
-        self.0.status().as_u16()
+fn download_size(response: &Response<Body>, version: &DownloadVersion) -> Result<u64> {
+    let headers = response.headers();
+    let etag = headers
+        .get("etag")
+        .and_then(|value| value.to_str().ok()?.strip_prefix('"')?.strip_suffix('"'));
+    if etag != Some(version.blake3.as_str()) {
+        return Err(invalid("payload ETag does not match the selected version"));
     }
-    #[must_use]
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.0.headers().get(name)?.to_str().ok()
-    }
-    #[must_use]
-    pub fn into_reader(self) -> impl Read + Send + 'static {
-        self.0.into_body().into_reader()
-    }
-
-    fn download_size(&self, version: &DownloadVersion) -> Result<u64> {
-        if self.status() != 200 {
-            return Err(invalid("full payload download expected"));
-        }
-        let etag = self
-            .header("etag")
-            .and_then(|value| value.strip_prefix('"')?.strip_suffix('"'));
-        if etag != Some(version.blake3.as_str()) {
-            return Err(invalid("payload ETag does not match the selected version"));
-        }
-        self.header("content-length")
-            .and_then(|size| size.parse::<u64>().ok())
-            .filter(|&size| version.size.is_none_or(|n| n == size))
-            .ok_or_else(|| invalid("payload Content-Length does not match the selected version"))
-    }
+    headers
+        .get("content-length")
+        .and_then(|size| size.to_str().ok()?.parse::<u64>().ok())
+        .filter(|&size| version.size.is_none_or(|n| n == size))
+        .ok_or_else(|| invalid("payload Content-Length does not match the selected version"))
 }
 
 impl Remote {
@@ -91,35 +67,6 @@ impl Remote {
         ))
     }
 
-    /// # Errors
-    ///
-    /// Returns an error if the request fails or the server rejects access to the original.
-    pub fn payload(
-        &self,
-        id: &ContainerId,
-        version: VersionNum,
-        options: PayloadRequest<'_>,
-    ) -> Result<Payload> {
-        let method = if options.head {
-            Method::HEAD
-        } else {
-            Method::GET
-        };
-        let response = self.authorized(method, &path(id, version), |request| {
-            let request = if let Some(range) = options.range {
-                request.header("range", range)
-            } else {
-                request
-            };
-            self.send(request, ())
-        })?;
-        if matches!(response.status().as_u16(), 200 | 206 | 416) {
-            Ok(Payload(response))
-        } else {
-            Err(remote_error(response))
-        }
-    }
-
     fn copy_payload(
         &self,
         id: &ContainerId,
@@ -127,10 +74,17 @@ impl Remote {
         output: &File,
     ) -> Result<()> {
         self.check_download_cancelled()?;
-        let payload = self.payload(id, version.number, PayloadRequest::default())?;
-        let size = payload.download_size(version)?;
+        let response = self.authorized(Method::GET, &path(id, version.number), |request| {
+            self.send(request, ())
+        })?;
+        match response.status().as_u16() {
+            200 => (),
+            206 | 416 => return Err(invalid("full payload download expected")),
+            _ => return Err(remote_error(response)),
+        }
+        let size = download_size(&response, version)?;
         let mut reader = self.track(
-            payload.into_reader().take(size),
+            response.into_body().into_reader().take(size),
             TransferDirection::Download,
             size,
         );

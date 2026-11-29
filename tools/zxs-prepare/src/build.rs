@@ -20,9 +20,10 @@ pub struct Tree {
 }
 
 pub fn stage(root: &Path, output: &Path, mount: &str, selected: &[String]) -> Result<Tree> {
+    let prefix_bytes = mount.len() + 2;
     let remaining = selected
         .iter()
-        .map(|path| selection(root, path))
+        .map(|path| selection(root, path, prefix_bytes))
         .collect::<Result<BTreeSet<_>>>()?;
     for path in &remaining {
         if path
@@ -40,7 +41,7 @@ pub fn stage(root: &Path, output: &Path, mount: &str, selected: &[String]) -> Re
         containers: 0,
     };
     let entries = paths::entries(root, true)?;
-    let published = builder.level(&entries, output, "", mount.len() + 2)?;
+    let published = builder.level(&entries, output, "", prefix_bytes)?;
     if let Some(missing) = builder.remaining.first() {
         return Err(invalid(format!("找不到所选项目 {missing}")));
     }
@@ -51,14 +52,14 @@ pub fn stage(root: &Path, output: &Path, mount: &str, selected: &[String]) -> Re
     })
 }
 
-fn selection(root: &Path, input: &str) -> Result<String> {
+fn selection(root: &Path, input: &str, mut prefix_bytes: usize) -> Result<String> {
     let input = paths::relative_path(input);
     let path = paths::without_trailing_separator(&input);
     let mut parts = path.rsplit('/');
     let leaf = parts.next().unwrap_or_default();
     let mut source = root.to_owned();
     for part in parts.rev() {
-        paths::name(part)?;
+        prefix_bytes += paths::name(part)?.len() + 1;
         source.push(part);
     }
     let name = paths::name(leaf)?;
@@ -76,8 +77,17 @@ fn selection(root: &Path, input: &str) -> Result<String> {
     if kind == EntryKind::File {
         bundle::check_file_member(leaf)?;
     }
-    packed_name(kind, name)?;
+    let filename = packed_name(kind, name)?;
+    checked_path_bytes(prefix_bytes, &filename, path)?;
     Ok(path.to_owned())
+}
+
+fn checked_path_bytes(prefix_bytes: usize, filename: &str, relative: &str) -> Result<usize> {
+    let bytes = prefix_bytes + filename.len();
+    if bytes > 1024 {
+        return Err(invalid(format!("路径超出 zxs-s 长度限制 {relative}")));
+    }
+    Ok(bytes)
 }
 
 struct Builder {
@@ -105,10 +115,7 @@ impl Builder {
             } else {
                 name
             };
-            let path_bytes = output_prefix_bytes + filename.len();
-            if path_bytes > 1024 {
-                return Err(invalid(format!("路径超出 zxs-s 长度限制 {relative}")));
-            }
+            let path_bytes = checked_path_bytes(output_prefix_bytes, &filename, &relative)?;
             if !names.insert(paths::key(&filename)) {
                 return Err(invalid(format!("输出名称冲突 {relative} 生成 {filename}")));
             }

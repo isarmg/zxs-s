@@ -609,6 +609,59 @@ test("opening a stale file row refreshes the listing after a move or recycle", {
   await openStaleRow(404);
 });
 
+async function checkStaleFilesMutation(t, editing) {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, source } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const retained = "保留的另一文件.txt";
+  const draft = "未保存的文件名.txt";
+  await writeFile(join(source, folder, retained), "should remain published");
+  const { data: { container } } = fixture.cli(source, "commit", `${folder}/${retained}`);
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.getByRole("row").filter({ has: button(name) });
+  const dialog = page.getByRole("dialog");
+  const history = fileDetails(page, file.name);
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await button(file.name).click();
+  await history.waitFor();
+  const label = editing ? "移动或重命名文件" : "移入回收站";
+  const action = editing ? "patch" : "recycle";
+  await row(file.name).getByRole("button", { name: label, exact: true }).click();
+  const filename = dialog.getByRole("textbox", { name: "名称", exact: true });
+  if (editing) await filename.fill(draft);
+  fixture.cli(source, "recycle", "move", file.container_id);
+
+  const listings = requests("list").length;
+  const rejected = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+    reply.request().postDataJSON().action === action);
+  await dialog.getByRole("button", { name: editing ? "保存" : label, exact: true }).click();
+  assert.equal((await rejected).status(), 404);
+  await dialog.getByRole("alert").getByText(/container not found/).waitFor();
+  if (editing) assert.equal(await filename.inputValue(), draft);
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+
+  assert.ok(await row(file.name).isHidden());
+  assert.ok(await history.isHidden());
+  assert.ok(await row(retained).isVisible());
+  assert.equal(await page.locator("#crumbs [aria-current=location]").textContent(), "资料");
+  assert.deepEqual(requests("list").slice(listings).map(item => item.filter.folder), ["/" + folder]);
+  assert.equal(requests(action).length, 1);
+  assert.deepEqual(fixture.list("/" + folder).map(item => item.container_id), [container.container_id]);
+  assert.deepEqual(fixture.cli(source, "recycle", "ls").entries.map(item => item.container.container_id), [file.container_id]);
+}
+
+test("stale file recycle refreshes the Files list and keeps the original warning", { timeout: 30_000 },
+  t => checkStaleFilesMutation(t, false));
+test("stale file rename refreshes the Files list and keeps the user's draft", { timeout: 30_000 },
+  t => checkStaleFilesMutation(t, true));
+
 test("opening a stale renamed row refreshes the displayed file and its location", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;

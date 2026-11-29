@@ -36,7 +36,7 @@ fn run(cli: Cli) -> Result<()> {
             close_session(&remote);
             return emit(serde_json::json!({ "server": profile.endpoint }));
         }
-        Command::Logout => return saved_profile()?.clear(),
+        Command::Logout => return Profile::load()?.as_ref().map_or(Ok(()), Profile::clear),
         command => command,
     };
     let root = workspace_path(cli.workspace)?;

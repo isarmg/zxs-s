@@ -1,12 +1,14 @@
 """The C ABI used by both mobile applications, with real server storage."""
 
 from base64 import b64decode
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 import json
 from os import fstat
 from pathlib import Path
 from threading import Event
 from time import monotonic
+from wave import open as open_wave
 from zipfile import ZipFile
 
 from behavior_support import ServerCase
@@ -67,6 +69,64 @@ class MobileBehavior(ServerCase):
                     self.assertEqual(revocations, [(headers["Authorization"], 204)])
                     t.http("GET", "/containers", 401, headers=headers, authenticated=False)
                     self.assertEqual(self.listing()["containers"], [])
+
+    def test_logout_during_stalled_media_login_preserves_a_new_connection(self):
+        t = self.zxs
+        audio = BytesIO()
+        with open_wave(audio, "wb") as clip:
+            clip.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+            clip.writeframes(bytes(1600))
+        media = self.create("/disk1", "voice.wav", audio.getvalue())["container"]["container_id"]
+        archive = self.create("/disk1", "work.zip", workspace_zip("notes.txt", b"current notes"))
+        cache = str(t.root / "cache")
+        held, release, closed = Event(), Event(), Event()
+        logins, revocations = [], []
+
+        def trace(request, response, _body):
+            if request.command == "POST" and request.path == "/sessions":
+                logins.append(response.status)
+                if len(logins) == 2:
+                    held.set()
+                    release.wait(15)
+                    return False
+            if request.command == "DELETE" and request.path == "/sessions/current":
+                revocations.append(response.status)
+            return True
+
+        with proxy_requests(t.port, trace) as endpoint:
+            old = self.connection | {"server": endpoint}
+            self.call("login", **old)
+            request = {"connection": old, "id": media, "cache": cache}
+            stream = self.call("open", **request)
+            t.http("DELETE", "/sessions/current", 204, headers=stream["headers"], authenticated=False)
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                refresh = workers.submit(self.call, "open", **request, cancelled=closed.is_set, status=502)
+                try:
+                    self.assertTrue(held.wait(5))
+                    closed.set()
+                    logout = workers.submit(self.call, "logout", connection=old)
+                    self.assertEqual(logout.result(timeout=3), {})
+                    self.assertFalse(refresh.done())
+                    self.assertEqual(revocations, [])
+
+                    self.call("login", **self.connection)
+                    live = self.call("open", **(request | {"connection": self.connection}))
+                    pinned = {"connection": self.connection, "id": archive["container"]["container_id"],
+                              "version": 1, "cache": cache}
+                    self.assertTrue(self.call("open", **pinned)["bundle"])
+                    self.assertEqual(self.call("logout", connection=old), {})
+                    t.http("GET", live["url"].removeprefix(t.endpoint), 200,
+                           headers=live["headers"], authenticated=False)
+
+                    t.stop()
+                    try:
+                        member = self.call("open_bundle_member", **pinned, path="notes.txt")
+                        self.assertEqual(Path(member["path"]).read_bytes(), b"current notes")
+                    finally:
+                        t.start()
+                finally:
+                    release.set()
+                self.assertFalse(refresh.result(timeout=3)["password_rejected"])
 
     def test_photo_batch_uses_the_selected_current_directory(self):
         t = self.zxs

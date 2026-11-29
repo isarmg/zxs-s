@@ -23,8 +23,15 @@ pub(super) struct OpenFile {
 
 static OPENED: Mutex<Option<(OpenFile, LocalBundle)>> = Mutex::new(None);
 
-pub(super) fn close_bundle() -> Result<()> {
-    *OPENED.lock().map_err(|_| invalid("目录工作区不可用"))? = None;
+pub(super) fn close_bundle(connection: Option<&Connection>) -> Result<()> {
+    let mut opened = OPENED.lock().map_err(|_| invalid("目录工作区不可用"))?;
+    if connection.is_none_or(|connection| {
+        opened
+            .as_ref()
+            .is_some_and(|(key, _)| &key.connection == connection)
+    }) {
+        *opened = None;
+    }
     Ok(())
 }
 

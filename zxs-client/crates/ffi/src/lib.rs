@@ -156,10 +156,15 @@ fn run(request: Request, transfer: Transfer) -> Result<Value> {
     match request {
         Request::Login(connection) => login(&connection.server, connection.password),
         Request::Logout { connection } => {
-            files::close_bundle()?;
-            let remote = connection.open()?;
-            *REMOTE.lock().map_err(|_| invalid("session unavailable"))? = None;
-            remote.logout()?;
+            files::close_bundle(Some(&connection))?;
+            let remote = REMOTE.try_lock().ok().and_then(|mut cached| {
+                cached.take_if(|remote| {
+                    remote.try_uses_credentials(&connection.server, &connection.password)
+                })
+            });
+            if let Some(remote) = remote {
+                remote.logout()?;
+            }
             Ok(json!({}))
         }
         Request::Browse {
@@ -184,7 +189,7 @@ fn run(request: Request, transfer: Transfer) -> Result<Value> {
             }?;
             let mut page = serde_json::to_value(list)?;
             page["folder"] = json!(filter.folder);
-            files::close_bundle().map(|()| page)
+            files::close_bundle(None).map(|()| page)
         }
         Request::BrowseBundle(request) => request.run(transfer),
         Request::OpenBundleMember(request) => request.run(transfer),

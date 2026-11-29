@@ -109,7 +109,7 @@ impl Remote {
     /// # Errors
     /// Returns an error if the server cannot confirm session revocation.
     pub fn logout(&self) -> Result<()> {
-        let Some(token) = self.token()? else {
+        let Some(token) = self.token() else {
             return Ok(());
         };
         let reply = self

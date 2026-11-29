@@ -56,7 +56,8 @@ async function update(app, action, args) {
   const origin = { target, dialog: getDialogVersion() };
   const result = await api(action, args).catch(async error => {
     if (origin.target === target && error.status === 404 &&
-        ((app.state.view === "recycle" && args.id && ["restore", "purge"].includes(action)) ||
+        ((app.state.view === "files" && ["patch", "recycle"].includes(action)) ||
+         (app.state.view === "recycle" && args.id && ["restore", "purge"].includes(action)) ||
          (app.state.view === "workspace" && ["checkout", "commit", "sync_delete"].includes(action)))) {
       await app.load(false, origin.dialog);
     }

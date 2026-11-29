@@ -68,8 +68,7 @@ export async function busy(node, job, inDialog = false) {
   node.setAttribute("aria-busy", "true");
   try { await job(); }
   catch (error) {
-    if (!canReportDialog(version) || (inDialog && !$("form-dialog").open)) return;
-    report(error.message);
+    if (!inDialog || $("form-dialog").open) report(error.message, version);
   }
   finally { node.removeAttribute("aria-busy"); node.disabled = false; }
 }
