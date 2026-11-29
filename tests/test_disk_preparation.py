@@ -2,6 +2,7 @@
 
 from io import BytesIO
 import json
+from os import R_OK, access
 from pathlib import Path
 from shutil import which
 from subprocess import run
@@ -67,6 +68,33 @@ class DiskPreparation(TestCase):
             self.assertEqual(archive.namelist(), [".zxsignore", "photo.jpg"])
             self.assertEqual(archive.read(".zxsignore"), manifest.encode("utf-8"))
             self.assertEqual(archive.read("photo.jpg"), b"photo")
+
+    def test_unreadable_source_reports_its_path_and_can_be_retried(self):
+        t = self.zxs
+        disk = t.root.resolve() / "unreadable"
+        source = disk / "Records/locked.pdf"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"original")
+        source.chmod(0)
+        if access(source, R_OK):
+            self.skipTest("the test user can read files with mode 000")
+
+        bundle = ["--bundle", "Records"]
+        system = disk / ".zxs"
+        for options in ([], bundle):
+            result = run([PREPARE, "prepare", disk, *options], capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(str(source), result.stderr)
+            self.assertIn("(os error 13)", result.stderr)
+            self.assertTrue(source.is_file())
+            self.assertFalse((system / "disk.toml").exists())
+            self.assertFalse((system / "prepare/tree").exists())
+
+        source.chmod(0o600)
+        t.local(PREPARE, ["prepare", disk, *bundle])
+        self.assertEqual((system / "originals/Records/locked.pdf").read_bytes(), b"original")
+        with ZipFile(disk / "Records.zip/v000001/Records.zip") as archive:
+            self.assertEqual(archive.read("locked.pdf"), b"original")
 
     @skipUnless(which("strace"), "strace is required to observe source payload reads")
     def test_output_name_collision_precedes_copying_siblings(self):

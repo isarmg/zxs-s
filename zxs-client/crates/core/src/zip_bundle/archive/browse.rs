@@ -19,11 +19,13 @@ pub struct LocalBundle {
     children: BTreeMap<LocalPath, Vec<BundleEntry>>,
     id: ContainerId,
     version: Version,
+    name: FileName,
 }
 
 #[derive(Serialize)]
 pub struct BundlePage {
     pub version: VersionNum,
+    pub name: FileName,
     pub entries: Vec<BundleEntry>,
     pub next_cursor: Option<String>,
 }
@@ -47,7 +49,12 @@ impl LocalBundle {
     ///
     /// # Errors
     /// Returns an error if the archive cannot be opened or its workspace structure is invalid.
-    pub fn open(path: &Path, id: ContainerId, version: Version) -> Result<Option<Self>> {
+    pub fn open(
+        path: &Path,
+        id: ContainerId,
+        version: Version,
+        name: FileName,
+    ) -> Result<Option<Self>> {
         let Some(archive) = Bundle::open(path)? else {
             return Ok(None);
         };
@@ -81,6 +88,7 @@ impl LocalBundle {
             children,
             id,
             version,
+            name,
         }))
     }
 
@@ -102,6 +110,7 @@ impl LocalBundle {
         let end = skip.saturating_add(PAGE_SIZE).min(children.len());
         Ok(BundlePage {
             version: self.version.version,
+            name: self.name.clone(),
             entries: children[skip..end].to_vec(),
             next_cursor: (end < children.len()).then(|| end.to_string()),
         })

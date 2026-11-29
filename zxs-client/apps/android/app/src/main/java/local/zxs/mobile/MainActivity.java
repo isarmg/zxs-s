@@ -188,11 +188,13 @@ public final class MainActivity extends Activity {
 
     private void browseBundle(BundleDirectory location, String next) {
         background(() -> location.browse(args(), next, documentCache()),
-            page -> renderBundle(location, page, next == null));
+            page -> renderBundle(location.id(), location.path(), page, next == null));
     }
 
-    private void renderBundle(BundleDirectory location, JSONObject page, boolean first) throws JSONException {
-        BundleDirectory current = first ? location.atVersion(page.getLong("version")) : bundle;
+    private void renderBundle(String id, String directory, JSONObject page, boolean first) throws JSONException {
+        BundleDirectory current = first
+            ? new BundleDirectory(id, page.getLong("version"), page.getString("name"), directory)
+            : bundle;
         var rows = BundleDirectory.rows(page,
             path -> browseBundle(current.at(path), null), path -> openBundleMember(current, path));
         String cursor = page.isNull("next_cursor") ? null : page.getString("next_cursor");
@@ -219,7 +221,7 @@ public final class MainActivity extends Activity {
         Callable<JSONObject> request = () -> Bridge.call("open", args().put("id", entry.id())
             .put("version", entry.version()).put("cache", cache.getAbsolutePath()));
         background(request, data -> {
-            if (data.optBoolean("bundle")) renderBundle(BundleDirectory.root(entry), data, true);
+            if (data.optBoolean("bundle")) renderBundle(entry.id(), ".", data, true);
             else if (data.has("url")) play(FilePreview.Stream.from(data),
                 ready -> background(() -> FilePreview.Stream.from(request.call()), ready::accept));
             else FilePreview.document(this, new File(data.getString("path")), data.getString("type"));

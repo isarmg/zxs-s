@@ -11,10 +11,6 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 record BundleDirectory(String id, long version, String name, String path) {
-    static BundleDirectory root(ArchiveList.Container entry) {
-        return new BundleDirectory(entry.id(), 0, entry.name(), ".");
-    }
-
     static BundleDirectory restore(Bundle state) {
         String id = state.getString("bundle_id");
         return id == null ? null : new BundleDirectory(id, state.getLong("bundle_version"),

@@ -233,6 +233,7 @@ class MobileBehavior(ServerCase):
 
         progress = []
         historical = self.call("browse_bundle", directory="notes", version=1, progress=progress, **request)
+        self.assertEqual((historical["version"], historical["name"]), (1, "work.zip"))
         self.assertEqual([entry["name"] for entry in historical["entries"]], ["member.txt"])
         member = self.call("open_bundle_member", path="notes/member.txt", version=1, **request)
         self.assertEqual(Path(member["path"]).read_bytes(), original)
@@ -242,6 +243,32 @@ class MobileBehavior(ServerCase):
         latest = self.call("open", version=2, **request)
         self.assertFalse(latest["bundle"])
         self.assertEqual(Path(latest["path"]).read_bytes(), b"plain current note")
+
+    def test_bundle_refresh_updates_same_version_name_and_keeps_it_offline(self):
+        t = self.zxs
+        original, renamed = "旧项目.zip", "资料归档.zip"
+        contents = b"original cached member"
+        cid = self.create("/disk1", original, workspace_zip("notes/member.txt", contents))["container"]["container_id"]
+        request = {"connection": self.connection, "id": cid, "cache": str(t.root / "cache")}
+        before = self.call("open", version=1, **request)
+        self.assertEqual((before["bundle"], before["name"], before["version"]), (True, original, 1))
+
+        t.http("PATCH", f"/containers/{cid}", 200, {"name": renamed})
+        refreshed = self.call("browse_bundle", directory="notes", **request)
+        self.assertEqual((refreshed["name"], refreshed["version"]), (renamed, 1))
+        t.stop()
+        try:
+            page = self.call("browse_bundle", directory="notes", version=1, **request)
+            self.assertEqual(page, refreshed)
+            member = self.call("open_bundle_member", path="notes/member.txt", version=1, **request)
+            self.assertEqual(Path(member["path"]).read_bytes(), contents)
+        finally:
+            t.start()
+            t.login_session()
+        self.append(cid, 1, workspace_zip("notes/member.txt", b"current version"))
+        self.assertEqual(self.call("browse_bundle", directory="notes", version=1, **request), refreshed)
+        historical = self.call("open", version=1, **request)
+        self.assertEqual((historical["bundle"], historical["name"], historical["version"]), (True, original, 1))
 
     def test_zip_member_cache_reuses_an_extracted_file_and_repairs_corruption(self):
         contents = b"original member contents"

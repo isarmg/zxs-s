@@ -163,8 +163,10 @@ def exercise(t, port, paused_payloads):
     t.login_session()
     t.http("POST", f"/containers/{cid}/versions", 201, zipped("reconnected.txt"),
            headers=upload_headers({"expected_version": 1}))
+    t.http("PATCH", f"/containers/{cid}", 200, {"name": "renamed.zip"})
     tap(**{"content-desc": "刷新"})
     expect_node(text="reconnected.txt")
+    expect_node(text="/disk1/renamed.zip/notes")
 
 
 if __name__ == "__main__":

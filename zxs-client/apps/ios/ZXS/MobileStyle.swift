@@ -1,7 +1,8 @@
 import SwiftUI
 
 struct BundlePage {
-    let workspace: FileEntry
+    let id: String
+    let name: String
     let directory: String
     let version: UInt32
     let entries: [BundleEntry]

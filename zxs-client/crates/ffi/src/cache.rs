@@ -62,11 +62,8 @@ pub(super) fn materialize(
     };
     if !reusable {
         fs::create_dir(&stage_path)?;
-        let stage = DropGuard::new(stage_path, |path| {
-            let _ = remove_directory(&path);
-        });
-        let staged = stage.join(name.as_str());
-        if let Some(hash) = write(&staged)? {
+        let stage = DropGuard::new(stage_path, |path| drop(remove_directory(&path)));
+        if let Some(hash) = write(&stage.join(name.as_str()))? {
             fs::write(stage.join(".zxs"), hash.as_str())?;
         }
         remove_directory(&directory)?;
@@ -138,14 +135,11 @@ fn measure(directory: PathBuf) -> Result<Entry> {
 }
 
 fn cache_key(name: &str) -> bool {
-    if let Some((id, rest)) = name.split_once('-')
-        && let Some((number, hash)) = rest.split_once('-')
-    {
-        return ContainerId::parse(id).is_ok()
+    let mut parts = name.splitn(3, '-');
+    matches!((parts.next(), parts.next(), parts.next()),
+        (Some(id), Some(number), Some(hash)) if ContainerId::parse(id).is_ok()
             && number.parse::<VersionNum>().is_ok()
-            && Blake3Hash::parse(hash).is_ok();
-    }
-    false
+            && Blake3Hash::parse(hash).is_ok())
 }
 
 #[cfg(test)]

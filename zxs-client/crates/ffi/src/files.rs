@@ -6,20 +6,22 @@ use std::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zxs_core::{
-    ContainerId, LocalBundle, LocalPath, Result, Version, VersionNum, invalid, media_type, zip_stem,
+    ContainerId, FileName, LocalBundle, LocalPath, Result, Version, VersionNum, invalid,
+    media_type, zip_stem,
 };
 
 use super::{Connection, Transfer, cache};
 
-#[derive(PartialEq, Eq)]
-struct BundleKey {
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OpenFile {
     connection: Connection,
     cache: PathBuf,
     id: ContainerId,
     version: Option<VersionNum>,
 }
 
-impl BundleKey {
+impl OpenFile {
     fn new(
         connection: Connection,
         cache: PathBuf,
@@ -36,7 +38,7 @@ impl BundleKey {
 }
 
 struct OpenedBundle {
-    key: BundleKey,
+    key: OpenFile,
     bundle: LocalBundle,
 }
 
@@ -48,13 +50,14 @@ pub(super) fn close_bundle() -> Result<()> {
 }
 
 fn remember_bundle<T>(
-    mut key: BundleKey,
+    mut key: OpenFile,
     path: &Path,
     version: Version,
+    name: FileName,
     read: impl FnOnce(&mut LocalBundle) -> Result<T>,
 ) -> Result<Option<T>> {
     key.version = Some(version.version);
-    let Some(mut bundle) = LocalBundle::open(path, key.id.clone(), version)? else {
+    let Some(mut bundle) = LocalBundle::open(path, key.id.clone(), version, name)? else {
         return Ok(None);
     };
     let result = read(&mut bundle)?;
@@ -75,7 +78,7 @@ pub(super) struct BrowseBundle {
 
 impl BrowseBundle {
     pub(super) fn run(self, transfer: Transfer) -> Result<Value> {
-        let key = BundleKey::new(self.connection, self.cache, self.id, self.version);
+        let key = OpenFile::new(self.connection, self.cache, self.id, self.version);
         let page = with_bundle(key, transfer, |bundle| {
             bundle.browse(&self.directory, self.cursor.as_deref())
         })?;
@@ -96,7 +99,7 @@ pub(super) struct OpenMember {
 impl OpenMember {
     pub(super) fn run(self, transfer: Transfer) -> Result<Value> {
         let members_cache = self.cache.join("bundle-members");
-        let key = BundleKey::new(self.connection, self.cache, self.id, self.version);
+        let key = OpenFile::new(self.connection, self.cache, self.id, self.version);
         with_bundle(key, transfer, |bundle| {
             let member = bundle.member(&self.path)?;
             let mime = media_type(&member.name);
@@ -112,7 +115,7 @@ impl OpenMember {
 }
 
 fn with_bundle<T>(
-    key: BundleKey,
+    key: OpenFile,
     transfer: Transfer,
     read: impl FnOnce(&mut LocalBundle) -> Result<T>,
 ) -> Result<T> {
@@ -124,21 +127,12 @@ fn with_bundle<T>(
     }
     let remote = key.connection.transfer(transfer)?;
     let (container, version) = remote.version(&key.id, key.version)?;
-    let name = version.preview_name(&container);
+    let name = version.preview_name(&container).clone();
     if zip_stem(name.as_str()).is_none() {
         return Err(invalid("该版本不是目录工作区"));
     }
-    let path = cache::document(&remote, &key.cache, &key.id, &version, name)?;
-    remember_bundle(key, &path, version, read)?.ok_or_else(|| invalid("该版本不是目录工作区"))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct OpenFile {
-    connection: Connection,
-    id: ContainerId,
-    version: Option<VersionNum>,
-    cache: PathBuf,
+    let path = cache::document(&remote, &key.cache, &key.id, &version, &name)?;
+    remember_bundle(key, &path, version, name, read)?.ok_or_else(|| invalid("该版本不是目录工作区"))
 }
 
 impl OpenFile {
@@ -157,8 +151,8 @@ impl OpenFile {
         let path = cache::document(&remote, &self.cache, &self.id, &version, name)?;
         let mime = media_type(name);
         if zip {
-            let key = BundleKey::new(self.connection, self.cache, self.id, self.version);
-            if let Some(page) = remember_bundle(key, &path, version, |bundle| {
+            let name = name.clone();
+            if let Some(page) = remember_bundle(self, &path, version, name, |bundle| {
                 bundle.browse(&LocalPath::try_from(".".to_owned())?, None)
             })? {
                 let mut reply = serde_json::to_value(page)?;

@@ -234,7 +234,9 @@ pub fn copy_file(source: &Entry, mut output: impl Write) -> Result<()> {
     if before.len() != source.bytes {
         return Err(changed());
     }
-    let mut input = BufReader::with_capacity(buffer_capacity(source.bytes), File::open(path)?);
+    let file = File::open(path)
+        .map_err(|error| io::Error::new(error.kind(), format!("{} · {error}", path.display())))?;
+    let mut input = BufReader::with_capacity(buffer_capacity(source.bytes), file);
     let bytes = io::copy(&mut input, &mut output)?;
     let after = fs::symlink_metadata(path)?;
     if bytes != source.bytes

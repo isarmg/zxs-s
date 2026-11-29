@@ -152,7 +152,7 @@ struct BrowserView: View {
     }
 
     private func bundleSection(_ page: BundlePage) -> some View {
-        let path = [folder, page.workspace.name] + (page.isRoot ? [] : [page.directory])
+        let path = [folder, page.name] + (page.isRoot ? [] : [page.directory])
         return Section(path.joined(separator: "/")) {
             Button {
                 perform {
@@ -250,21 +250,21 @@ struct BrowserView: View {
         guard let connection else { return }
         let path = directory ?? page.directory
         var fields: [String: Any] = [
-            "connection": connection.fields, "id": page.workspace.id,
+            "connection": connection.fields, "id": page.id,
             "directory": path, "cache": Bridge.documentCache.path
         ]
         if !latest { fields["version"] = page.version }
         if append, let cursor = page.cursor { fields["cursor"] = cursor }
-        try renderBundle(await Bridge.call("browse_bundle", fields), workspace: page.workspace,
+        try renderBundle(await Bridge.call("browse_bundle", fields), id: page.id,
                          directory: path, previous: append ? page.entries : [])
     }
 
-    private func renderBundle(_ data: [String: Any], workspace: FileEntry,
+    private func renderBundle(_ data: [String: Any], id: String,
                               directory: String = ".", previous: [BundleEntry] = []) throws {
-        guard let version = (data["version"] as? NSNumber)?.uint32Value
-        else { throw ZXSFailure(message: "目录工作区缺少版本信息") }
+        guard let version = (data["version"] as? NSNumber)?.uint32Value, let name = data["name"] as? String
+        else { throw ZXSFailure(message: "目录工作区缺少名称或版本信息") }
         let entries = (data["entries"] as? [[String: Any]] ?? []).compactMap(BundleEntry.init)
-        bundle = BundlePage(workspace: workspace, directory: directory, version: version,
+        bundle = BundlePage(id: id, name: name, directory: directory, version: version,
                             entries: previous + entries, cursor: data["next_cursor"] as? String)
     }
 
@@ -275,7 +275,7 @@ struct BrowserView: View {
         ]
         let result = try await Bridge.call("open", request)
         if result["bundle"] as? Bool == true {
-            try renderBundle(result, workspace: entry)
+            try renderBundle(result, id: entry.id)
         } else if let text = result["url"] as? String, let url = URL(string: text) {
             opened = Opened(url: url, media: true, headers: result["headers"] as? [String: String] ?? [:]) {
                 do {
@@ -294,7 +294,7 @@ struct BrowserView: View {
     private func openBundleMember(_ entry: BundleEntry, page: BundlePage) async throws {
         guard let connection else { return }
         let result = try await Bridge.call("open_bundle_member", [
-            "connection": connection.fields, "id": page.workspace.id, "version": page.version,
+            "connection": connection.fields, "id": page.id, "version": page.version,
             "path": entry.id, "cache": Bridge.documentCache.path
         ])
         let type = result["type"] as? String ?? ""
