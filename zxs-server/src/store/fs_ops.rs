@@ -55,11 +55,7 @@ impl Store {
     }
 
     pub fn config(&self) -> Result<Config> {
-        toml::from_str(
-            std::str::from_utf8(&small(&self.paths.config())?)
-                .map_err(|err| Error::Config(err.to_string()))?,
-        )
-        .map_err(|err| Error::Config(err.to_string()))
+        read_toml(&self.paths.config())
     }
 
     pub fn save_config(&self, config: &Config) -> Result<()> {
@@ -228,8 +224,10 @@ pub(super) fn read_json_limited<T: DeserializeOwned>(path: &Path, limit: usize) 
     serde_json::from_slice(&bytes).map_err(|error| invalid(format!("{}: {error}", path.display())))
 }
 
-pub(super) fn small(path: &Path) -> Result<Vec<u8>> {
-    read_limited(path, METADATA_LIMIT)
+pub(super) fn read_toml<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let bytes = read_limited(path, METADATA_LIMIT)?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| Error::Config(error.to_string()))?;
+    toml::from_str(text).map_err(|error| Error::Config(error.to_string()))
 }
 
 fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {

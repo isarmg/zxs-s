@@ -1122,6 +1122,67 @@ test("a late logout cannot replace a newer connection", { timeout: 30_000 }, asy
   }
 });
 
+test("a delayed older login cannot overwrite the newer server selection", { timeout: 30_000 }, async t => {
+  const first = await startFixture(t);
+  const second = await startFixture(t);
+  const name = "第二台服务器.txt";
+  const file = `${second.folder}/${name}`;
+  await writeFile(join(second.source, file), "served only by the new connection");
+  second.cli(second.source, "commit", file);
+  const page = await first.browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const login = dialog.getByRole("button", { name: "登录", exact: true });
+  const openLogin = async endpoint => {
+    await button("连接服务器").click();
+    await dialog.getByRole("textbox", { name: "服务器地址" }).fill(endpoint);
+    await dialog.locator('input[name="password"]').fill("browser-fixture-password");
+  };
+  await page.goto(first.entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").waitFor();
+  await button("断开连接").click();
+  await dialog.getByRole("button", { name: "断开连接", exact: true }).click();
+  await button("连接服务器").waitFor();
+
+  const isFirstLogin = ({ action, server }) => action === "login" && server === first.endpoint;
+  const pending = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  await page.route("**/api", async route => {
+    if (isFirstLogin(route.request().postDataJSON())) {
+      pending.resolve();
+      await gate.promise;
+    }
+    await route.continue();
+  });
+  try {
+    await openLogin(first.endpoint);
+    const finish = await watchDialogSubmit(page);
+    await login.click();
+    await pending.promise;
+    await button("取消").click();
+    await openLogin(second.endpoint);
+    await login.click();
+    await dialog.waitFor({ state: "hidden" });
+    await button("disk0").waitFor();
+    assert.equal(await page.locator("#server").textContent(), second.endpoint);
+
+    const delayed = page.waitForResponse(result => result.url().endsWith("/api") &&
+      isFirstLogin(result.request().postDataJSON()));
+    gate.resolve();
+    assert.equal((await delayed).status(), 409);
+    await finish();
+    assert.equal(await page.locator("#server").textContent(), second.endpoint);
+    await button("disk0").click();
+    await button("资料").click();
+    await button(name).waitFor();
+    assert.ok(await dialog.isHidden());
+  } finally {
+    gate.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("an outstanding list cannot restore remote rows after disconnect", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const page = await fixture.browser.newPage();

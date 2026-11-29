@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from zipfile import ZipFile
 
-from smoke import PREPARE, Test
+from smoke import PREPARE, SERVER, Test
 from workspace_selection import ui
 
 
@@ -69,6 +69,47 @@ class DiskPreparation(TestCase):
             self.assertEqual(archive.namelist(), [".zxsignore", "photo.jpg"])
             self.assertEqual(archive.read(".zxsignore"), manifest.encode("utf-8"))
             self.assertEqual(archive.read("photo.jpg"), b"photo")
+
+    def test_sync_disks_skips_a_detached_container_but_rejects_corrupt_disk_identity(self):
+        t = self.zxs
+        ready = t.data / "ready"
+        ready.mkdir()
+        (ready / "fresh.txt").write_bytes(b"ready data")
+        t.local(PREPARE, ["prepare", ready])
+
+        broken = t.data / "broken"
+        broken.mkdir()
+        t.prepare_disk(broken, "data")
+        with (broken / ".zxs/disk.toml").open("ab") as marker:
+            marker.write(b"unexpected_disk_field = true\n")
+        config = t.data / ".zxs/config.toml"
+        original_config = config.read_bytes()
+        failed = run([SERVER, "--data-dir", t.data, "sync-disks"], env=t.env,
+                     capture_output=True, text=True, timeout=60)
+        self.assertEqual(failed.returncode, 1, failed.stdout)
+        self.assertIn("unexpected_disk_field", failed.stderr)
+        self.assertEqual(config.read_bytes(), original_config)
+        broken.rename(t.root / "broken")
+
+        detached = t.root / "detached"
+        detached.mkdir()
+        (detached / "notes.txt").write_bytes(b"detached data")
+        t.local(PREPARE, ["prepare", detached])
+        loose = t.data / "loose"
+        (detached / "notes.txt").rename(loose)
+        self.assertTrue((loose / ".zxs").is_file())
+
+        self.assertIn("Disk registrations updated", t.offline("sync-disks"))
+        self.assertIn("Verified 1 versions", t.offline("verify"))
+        self.assertEqual((loose / "v000001/notes.txt").read_bytes(), b"detached data")
+        t.start()
+        t.login_session()
+        folders = t.http("GET", "/folders?folder=/", 200)[0]["folders"]
+        self.assertEqual({item["folder"] for item in folders}, {"/disk1", "/disk2", "/ready"})
+        entries = t.http("GET", "/containers?folder=/ready", 200)[0]["containers"]
+        self.assertEqual([entry["name"] for entry in entries], ["fresh.txt"])
+        payload = t.http("GET", f"/containers/{entries[0]['container_id']}/versions/1/payload", 200)[0]
+        self.assertEqual(payload, b"ready data")
 
     def test_manifest_named_directory_can_be_searched_and_committed_from_its_parent(self):
         t = self.zxs

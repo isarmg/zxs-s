@@ -2,14 +2,13 @@ use std::{
     collections::{BTreeSet, HashSet},
     fs,
     io::ErrorKind,
-    path::Path,
 };
 
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{DiskId, DiskName, Error, Result, invalid};
 
-use super::{Config, Store, fs_ops::small};
+use super::{Config, Store, fs_ops::read_toml};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -75,7 +74,7 @@ impl Store {
         if !fs::symlink_metadata(&physical)?.is_dir() {
             return Err(invalid("expected a physical disk directory"));
         }
-        let found = read_marker(&marker)?;
+        let found: Marker = read_toml(&marker)?;
         if found.disk_id.as_str() != disk.disk_id.as_str() || found.kind != kind {
             return Err(invalid("disk identity does not match its registration"));
         }
@@ -128,8 +127,13 @@ impl Store {
                 continue;
             }
             let marker = path.join(".zxs/disk.toml");
-            let marker = match read_marker(&marker) {
+            let marker = match read_toml::<Marker>(&marker) {
                 Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound => continue,
+                Err(Error::Invalid(_))
+                    if fs::symlink_metadata(path.join(".zxs")).is_ok_and(|meta| meta.is_file()) =>
+                {
+                    continue;
+                }
                 result => result?,
             };
             let name =
@@ -187,12 +191,6 @@ impl RecycleTargets {
         best.bytes -= bytes;
         Ok(best.name.clone())
     }
-}
-
-fn read_marker(path: &Path) -> Result<Marker> {
-    let bytes = small(path)?;
-    let text = std::str::from_utf8(&bytes).map_err(|error| Error::Config(error.to_string()))?;
-    toml::from_str(text).map_err(|error| Error::Config(error.to_string()))
 }
 
 #[cfg(test)]

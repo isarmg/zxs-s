@@ -103,7 +103,16 @@ pub fn api(state: &Ui, request: &mut Request, observer: Option<TransferObserver>
     };
     let result = match action {
         Action::Session => Ok(info(state, root, profile.as_ref())),
-        Action::Login { server, password } => login(state, root, &server, &password),
+        Action::Login { server, password } => {
+            let mut auth = state.lock_auth()?;
+            let _ = state.targeted_profile(root, target)?;
+            let connected = Profile::login(&server, &password)?;
+            let session = info(state, root, Some(&connected.0));
+            if let Some((_, previous)) = auth.replace(connected) {
+                let _ = previous.logout();
+            }
+            Ok(session)
+        }
         Action::Logout => logout(state, root, profile.as_ref()),
         Action::BrowseWorkspace { directory } => {
             let workspace = Workspace::open(root)?;
@@ -128,16 +137,6 @@ pub fn api(state: &Ui, request: &mut Request, observer: Option<TransferObserver>
         ),
     }?;
     Ok(json_response(&result))
-}
-
-fn login(state: &Ui, root: &Path, server: &str, password: &str) -> Result<Value> {
-    let mut auth = state.lock_auth()?;
-    let connected = Profile::login(server, password)?;
-    let session = info(state, root, Some(&connected.0));
-    if let Some((_, previous)) = auth.replace(connected) {
-        let _ = previous.logout();
-    }
-    Ok(session)
 }
 
 fn logout(state: &Ui, root: &Path, profile: Option<&Profile>) -> Result<Value> {
