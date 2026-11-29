@@ -5,9 +5,52 @@ import subprocess
 
 from behavior_support import ServerCase
 from smoke import CLIENT
+from workspace_selection import ui
 
 
 class WorkspaceIdentity(ServerCase):
+    def test_local_case_rename_reports_the_saved_spelling_during_directory_commit(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        originals = {}
+        for before, after in (("J\u030c.txt", "\u01f0.txt"), ("report.txt", "Report.txt")):
+            cid = self.create("/disk1", before, b"original")["container"]["container_id"]
+            recorded = t.cli(t.b, "checkout", cid)["local"]
+            actual = f"disk1/{after}"
+            (t.b / recorded).rename(t.b / actual)
+            if (t.b / recorded).exists():
+                self.skipTest("requires a case-sensitive workspace filesystem")
+            draft = f"local edit in {after}".encode()
+            (t.b / actual).write_bytes(draft)
+            originals[recorded] = (cid, actual, draft)
+        (t.b / "disk1/independent.txt").write_bytes(b"a separate file")
+
+        rows = {entry["path"]: entry for entry in t.cli(t.b, "status")["entries"]}
+        for recorded, (_, actual, _) in originals.items():
+            self.assertEqual(rows[recorded].get("spelling_aliases"), [actual])
+
+        with ui(t.b, t.config) as action:
+            page = action("browse_workspace", directory="disk1")
+            rows = {entry["path"]: entry for entry in page["entries"]}
+            for recorded, (_, actual, _) in originals.items():
+                self.assertEqual((rows[recorded].get("spelling_aliases"), rows[recorded]["can_submit"]),
+                                 ([actual], False))
+            batch = action("commit_directory", directory="disk1")
+            self.assertEqual(batch["committed"], 1)
+            issues = {issue["path"]: issue["reason"] for issue in batch["issues"]}
+            self.assertEqual(set(issues), originals.keys())
+            for recorded, (cid, actual, draft) in originals.items():
+                self.assertIn(actual, issues[recorded])
+                self.assertFalse((t.b / recorded).exists())
+                t.cli(t.b, "sync-delete", recorded, expected=3)
+                self.assertEqual((t.b / actual).read_bytes(), draft)
+                self.assertEqual(self.detail(cid)["container"]["latest_version"], 1)
+                (t.b / actual).rename(t.b / recorded)
+            retried = action("commit_directory", directory="disk1")
+            self.assertEqual((retried["committed"], retried["issues"]), (2, []))
+        for cid, _, draft in originals.values():
+            self.assertEqual(t.http("GET", f"/containers/{cid}/versions/2/payload", 200)[0], draft)
+
     def test_canonically_equivalent_tracking_paths_are_one_reservation(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

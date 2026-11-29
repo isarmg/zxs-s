@@ -36,6 +36,7 @@ pub(super) fn status(
                 remote_missing: track.remote_missing,
                 restored_from: track.restored_from,
                 backup: None,
+                spelling_aliases: Vec::new(),
             })
         })
         .collect();
@@ -65,6 +66,7 @@ pub(super) fn status(
                 .backup
                 .map(|path| layout.root.join(path))
                 .filter(|path| path.exists()),
+            spelling_aliases: Vec::new(),
         });
     }
     Ok((statuses, links))

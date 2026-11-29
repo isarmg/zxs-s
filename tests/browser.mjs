@@ -3672,6 +3672,33 @@ async function checkLateCommit(t, batch) {
 test("a late batch report keeps the new form and shows its summary", { timeout: 30_000 }, t => checkLateCommit(t, true));
 test("a late file commit conflict preserves the new form", { timeout: 30_000 }, t => checkLateCommit(t, false));
 
+test("workspace explains a local case-only rename without offering deletion", { timeout: 30_000 }, async t => {
+  const { browser, entrance, folder, mirror, source, cli, list } = await startFixture(t);
+  const recorded = folder + "/notes.txt";
+  const actual = folder + "/Notes.txt";
+  await rm(join(mirror, folder, ".zxsignore"));
+  await writeFile(join(source, recorded), "published notes");
+  cli(source, "commit", recorded);
+  cli(mirror, "checkout", list("/" + folder).find(file => file.name === "notes.txt").container_id);
+  await rename(join(mirror, recorded), join(mirror, actual));
+  await writeFile(join(mirror, actual), "local edit");
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await button("disk0").click();
+  await button("资料").click();
+  const row = page.locator(`#rows [data-row-key="${recorded}"]`);
+  await row.getByText("本地名称拼写不符", { exact: true }).waitFor();
+  assert.ok(await row.getByText(actual, { exact: true }).isVisible());
+  assert.equal(await row.getByRole("button", { name: /同步删除|重新检出/ }).count(), 0);
+  await row.getByRole("button").click();
+  await page.locator("#notice").getByText(`请将「${actual}」改回「${recorded}」后再提交。`, { exact: true }).waitFor();
+  assert.equal(await readFile(join(mirror, actual), "utf8"), "local edit");
+});
+
 test("a late deletion retry does not replace a newer form", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, root } = fixture;

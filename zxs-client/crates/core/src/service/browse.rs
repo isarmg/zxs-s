@@ -124,8 +124,15 @@ impl Workspace {
         let (mut entries, mut links) =
             inspect::status(&self.layout, &tracks, checkouts, (directory, committing))?;
         let (parents, tracked) = tracked_paths(entries.iter().map(|entry| &entry.path));
-        let mut scanner = Scan::new(&self.layout, (&parents, &tracked), &mut links, purpose);
+        let mut scanner = Scan::new(
+            &self.layout,
+            (&parents, &tracked),
+            &entries,
+            &mut links,
+            purpose,
+        );
         let truncated = scanner.scan(directory)?;
+        scanner.attach_aliases(&mut entries);
         let Scan {
             entries: discovered,
             invalid_locations,
@@ -213,15 +220,17 @@ impl Workspace {
             .into_iter()
             .filter(|path| contains(directory, path))
             .collect();
-        let (tracked_status, mut links) =
+        let (mut tracked_status, mut links) =
             inspect::status(&self.layout, &tracks, checkouts, (directory, false))?;
         let mut scan = Scan::new(
             &self.layout,
             (&parents, &tracked),
+            &tracked_status,
             &mut links,
             ScanPurpose::Browse,
         );
         scan.scan(directory)?;
+        scan.attach_aliases(&mut tracked_status);
         for child in scan.directories {
             let can_submit = child.depth() > 1
                 || read_directory(&self.layout.path(&child)?)?
@@ -260,7 +269,9 @@ impl Workspace {
 
     fn entry(&self, status: Status) -> Result<WorkspaceEntry> {
         let local_kind = kind(&self.layout.path(&status.path)?)?;
-        let can_submit = !status.remote_missing && !matches!(status.state, FileState::Clean);
+        let can_submit = !status.remote_missing
+            && !matches!(status.state, FileState::Clean)
+            && status.spelling_aliases.is_empty();
         Ok(WorkspaceEntry {
             status,
             local_kind,
@@ -282,7 +293,8 @@ fn visible(status: &Status) -> bool {
 }
 
 pub(super) fn pending_commit(status: &Status) -> bool {
-    matches!(status.state, FileState::Modified | FileState::Untracked)
+    !status.spelling_aliases.is_empty()
+        || matches!(status.state, FileState::Modified | FileState::Untracked)
 }
 
 pub(super) fn contains(directory: &LocalPath, path: &LocalPath) -> bool {
@@ -350,5 +362,6 @@ fn untracked(path: LocalPath, bundle: bool) -> Status {
         remote_missing: false,
         restored_from: None,
         backup: None,
+        spelling_aliases: Vec::new(),
     }
 }

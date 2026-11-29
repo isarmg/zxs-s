@@ -1,13 +1,13 @@
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
 use unicode_normalization::is_nfc;
 
 use super::{
-    DirectoryEntry, EntryKind, IGNORE_FILE, LocalPath, MAX_UNTRACKED, Result, ScanPurpose, Status,
-    has_manifest, local_entry, read_directory, untracked,
+    DirectoryEntry, EntryKind, FileState, IGNORE_FILE, LocalPath, MAX_UNTRACKED, Result,
+    ScanPurpose, Status, has_manifest, local_entry, read_directory, untracked,
 };
 use crate::{domain::file_name_key, store::layout::Layout};
 
@@ -43,6 +43,7 @@ pub(super) struct Scan<'a> {
     layout: &'a Layout,
     parents: &'a HashSet<String>,
     tracked: &'a HashSet<String>,
+    aliases: HashMap<String, BTreeSet<LocalPath>>,
     links: &'a mut Vec<PathBuf>,
     pub(super) entries: Vec<Status>,
     pub(super) invalid_locations: BTreeSet<LocalPath>,
@@ -55,6 +56,7 @@ impl<'a> Scan<'a> {
     pub(super) fn new(
         layout: &'a Layout,
         (parents, tracked): (&'a HashSet<String>, &'a HashSet<String>),
+        statuses: &[Status],
         links: &'a mut Vec<PathBuf>,
         purpose: ScanPurpose,
     ) -> Self {
@@ -62,12 +64,34 @@ impl<'a> Scan<'a> {
             layout,
             parents,
             tracked,
+            aliases: statuses
+                .iter()
+                .filter(|entry| !entry.bundle && matches!(entry.state, FileState::Missing))
+                .map(|entry| (entry.path.key(), BTreeSet::new()))
+                .collect(),
             links,
             entries: Vec::new(),
             invalid_locations: BTreeSet::new(),
             directories: Vec::new(),
             name_conflicts: HashSet::new(),
             purpose,
+        }
+    }
+
+    pub(super) fn attach_aliases(&mut self, entries: &mut [Status]) {
+        for entry in entries
+            .iter_mut()
+            .filter(|entry| matches!(entry.state, FileState::Missing))
+        {
+            if self.aliases.is_empty() {
+                break;
+            }
+            if let Some(paths) = self.aliases.remove(&entry.path.key()) {
+                entry.spelling_aliases = paths
+                    .into_iter()
+                    .filter(|path| path != &entry.path)
+                    .collect();
+            }
         }
     }
 
@@ -115,7 +139,13 @@ impl<'a> Scan<'a> {
                 self.layout.local(&actual)?;
             }
             has_entries = true;
-            if self.tracked.contains(&path.key()) {
+            let key = path.key();
+            if self.tracked.contains(&key) {
+                if kind == EntryKind::File
+                    && let Some(paths) = self.aliases.get_mut(&key)
+                {
+                    paths.insert(path);
+                }
                 continue;
             }
             let bundle = kind == EntryKind::Directory && self.is_new_bundle(&path, &actual)?;

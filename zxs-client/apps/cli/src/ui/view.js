@@ -1,5 +1,5 @@
 import { api, checkout, deleteFolder, edit, getTarget, moveFolder, purge, recycleFile, restoreEntry, submitDirectory, submitLocal, syncDelete, untrack } from "./api.js";
-import { $, action, bytes, create, icon, isZipName, time } from "./widgets.js";
+import { $, action, bytes, create, icon, isZipName, show, time } from "./widgets.js";
 
 const views = {
   files: { columns: [["名称", "name"], ["标签", "tags"], ["版本", "version"], ["更新时间", "time"], ["操作", "action"]] },
@@ -73,7 +73,7 @@ function tagList(tags) {
   return node;
 }
 
-function row(view, { key, name, kind, subtitle, busyKey }, cells, open) {
+function row(view, { key, name, kind, subtitle, busyKey, tooltip }, cells, open) {
   const tr = create("tr");
   tr.dataset.rowKey = key;
   const label = action(name, open, { variant: "file-link", busyKey });
@@ -81,8 +81,8 @@ function row(view, { key, name, kind, subtitle, busyKey }, cells, open) {
   title.append(create("span", name, "ellipsis"));
   if (subtitle) title.append(create("span", subtitle, "meta ellipsis"));
   label.replaceChildren(fileIcon(kind), title);
-  label.title = subtitle ? `${subtitle}/${name}` : name;
-  label.setAttribute("aria-label", name);
+  label.title = tooltip ?? (subtitle ? `${subtitle}/${name}` : name);
+  label.setAttribute("aria-label", tooltip ?? name);
   tr.addEventListener("click", event => {
     if (!event.target.closest("button")) label.click();
   });
@@ -136,23 +136,26 @@ function workspaceRows(app, items) {
   return items.map(entry => {
     const directory = entry.local_kind === "directory";
     const group = directory && !entry.bundle && !entry.container_id;
-    const status = entry.remote_missing ? "远端当前不可用" : labels[entry.state];
+    const aliases = entry.spelling_aliases?.join("、");
+    const status = aliases ? "本地名称拼写不符" : entry.remote_missing ? "远端当前不可用" : labels[entry.state];
     let badge = "";
     if (!group && status && (entry.state !== "untracked" || entry.can_submit)) {
       badge = create("span", status, "badge");
       badge.dataset.status = entry.remote_missing ? "missing" : entry.state;
       if (entry.backup) badge.title = "备份位于 " + entry.backup;
     }
-    const missing = entry.state === "missing";
+    const missing = entry.state === "missing" && !aliases;
     const job = missing
       ? () => checkout(app, entry.container_id)
       : group ? () => submitDirectory(app, entry.path) : () => submitLocal(app, entry.path, entry.container_id);
-    const control = workspaceActions(app, entry, job, missing, group);
+    const control = aliases ? "" : workspaceActions(app, entry, job, missing, group);
     const name = entry.path === "." ? "工作区根目录" : entry.path.split("/").at(-1);
     const kind = entry.bundle ? "bundle" : directory ? "folder" : fileKind(name);
     const busyKey = missing && !entry.remote_missing ? operationKey("checkout", entry.container_id) : undefined;
-    const file = { key: entry.path, name, kind, busyKey };
-    const open = entry.remote_missing && !entry.local_kind ? () => untrack(app, entry)
+    const file = { key: entry.path, name, kind, busyKey, subtitle: aliases,
+      tooltip: aliases ? `${name} · 本地实际路径：${aliases}` : undefined };
+    const open = aliases ? () => show(`请将「${aliases}」改回「${entry.path}」后再提交。`)
+      : entry.remote_missing && !entry.local_kind ? () => untrack(app, entry)
       : directory ? () => app.select("workspace", entry.path)
       : missing ? job : () => api("open", { path: entry.path });
     return row("workspace", file, [versionLabel(entry.restored_from ?? entry.version), badge, control], open);
@@ -214,7 +217,7 @@ export function renderList(app, page, append) {
         const reason = path.includes("/") ? "目录下已有文件容器。" : "目录包须在数据盘的子目录内创建。";
         messages.push("已忽略 " + name + " 中的 .zxsignore。" + reason);
       }
-      if (page.entries.some(entry => entry.state === "missing" && !entry.bundle && !entry.remote_missing)) {
+      if (page.entries.some(entry => entry.state === "missing" && !entry.spelling_aliases?.length && !entry.bundle && !entry.remote_missing)) {
         messages.push("本地缺失的文件可能已删除或移走。可重新检出，或确认将原容器移入回收站。");
       }
     }

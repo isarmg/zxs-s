@@ -290,6 +290,8 @@ pub struct Status {
     pub restored_from: Option<VersionNum>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup: Option<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub spelling_aliases: Vec<LocalPath>,
 }
 
 #[cfg(test)]

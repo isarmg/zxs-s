@@ -75,6 +75,17 @@ impl Workspace {
                 })
             });
             let outcome = match (conflict, entry) {
+                (_, Some(entry)) if !entry.spelling_aliases.is_empty() => {
+                    let actual = entry
+                        .spelling_aliases
+                        .iter()
+                        .map(LocalPath::as_str)
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    Err(Error::LocalConflict(format!(
+                        "本地路径为「{actual}」，请改回追踪路径后再提交"
+                    )))
+                }
                 (Some(path), _) => Err(invalid(format!(
                     "multiple canonical spellings of {}",
                     path.name()
