@@ -76,7 +76,7 @@ function select(view, folder, version, { preserveSearch = false } = {}) {
   return load(false, version);
 }
 
-async function load(append = false, version = getDialogVersion(), { background = false } = {}) {
+async function load(append = false, version = getDialogVersion(), { background = false, onMissingFolder } = {}) {
   const cursor = append ? state.cursor : null;
   if ((append && !cursor) || (background && $("table").hasAttribute("aria-busy"))) return;
   if (!append && !background) {
@@ -115,7 +115,10 @@ async function load(append = false, version = getDialogVersion(), { background =
     }
     if (version !== null) report(error.message, version);
     const invalidFolder = error.status === 404 || (error.code === "remote_conflict" && !append && !q && !tag);
-    if (invalidFolder && state.view === "files" && state.folder !== "/") return select("files", undefined, version);
+    if (invalidFolder && state.view === "files" && state.folder !== "/") {
+      if (error.status === 404) onMissingFolder?.(state.folder);
+      return select("files", undefined, version);
+    }
   } finally {
     if (id === state.listRequest) $("table").removeAttribute("aria-busy");
   }
@@ -152,14 +155,14 @@ async function recoverConnection(current) {
   }
 }
 
-async function refresh(checkSession = true, version = getDialogVersion()) {
+async function refresh(checkSession = true, version = getDialogVersion(), options) {
   const target = getTarget();
   const request = checkSession ? ++state.sessionRequest : null;
   const session = checkSession ? await api("session") : null;
   if (target !== getTarget() || (request !== null && request !== state.sessionRequest)) return;
   const { view, workspace, folder, selectedFile, detailRequest } = state;
   if (session && setConnection(session)) return select(view, view === "workspace" && session.workspace === workspace ? folder : undefined);
-  if (await load(false, version) && selectedFile && detailRequest === state.detailRequest &&
+  if (await load(false, version, options) && selectedFile && detailRequest === state.detailRequest &&
       !$("details").querySelector("button[aria-busy=true]")) {
     await detail(selectedFile.container_id, false, false, version);
   }
@@ -205,9 +208,12 @@ async function syncLocal() {
   });
   if (!result || origin.target !== getTarget()) return;
   state.bundleWarnings = result.bundle_warnings;
+  let emptyResult = folder ? "目录已同步" : "没有需要同步的项目";
   if (!result.password_rejected && !result.inventory_incomplete) {
     // Keep the completed sync result when its follow-up refresh fails.
-    await refresh(false, null).catch(() => {});
+    await refresh(false, null, { onMissingFolder: path => {
+      if (path === folder) emptyResult = "同步已完成，原目录已不可用";
+    } }).catch(() => {});
   }
   if (origin.target !== getTarget()) return;
   const counts = [];
@@ -218,7 +224,7 @@ async function syncLocal() {
     report([...counts, ...result.issues.map(issue => issue.path + " — " + issue.reason)].join("\n"), origin.dialog);
     return recoverAfterReport(result, origin.target);
   }
-  show((counts.join("，") || (folder ? "目录已同步" : "没有需要同步的项目")) + "。");
+  show((counts.join("，") || emptyResult) + "。");
 }
 
 function loadView(view, folder, cursor, q, tag) {

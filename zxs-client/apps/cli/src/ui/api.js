@@ -35,12 +35,13 @@ export async function post(route, data, transfer = null, expectedTarget = null) 
   return result;
 }
 
+const changesFilePath = patch => Boolean(patch.name || patch.folder);
 const transferLabels = {
   checkout: "检出", commit: "提交", commit_directory: "提交目录", sync: "同步",
   move_folder: "移动目录", restore: "还原", patch: "更新文件",
 };
 export function api(action, args = {}, expectedTarget = target, { recoverAfterCurrentDialog = false } = {}) {
-  const label = action === "patch" && !args.patch.folder && !args.patch.name ? null : transferLabels[action];
+  const label = action === "patch" && !changesFilePath(args.patch) ? null : transferLabels[action];
   const version = getDialogVersion();
   const send = id => post("/api", { action, ...args }, id, expectedTarget?.key);
   return (label ? withTransfer(label, send) : send(null)).catch(async error => {
@@ -64,7 +65,8 @@ async function update(app, action, args, shouldRefresh = () => true) {
     }
     if (origin === target) throw error;
   });
-  const acknowledgedPathChange = (action === "restore" || action === "move_folder") && result && origin === target;
+  const changesPath = action === "restore" || action === "move_folder" || (action === "patch" && changesFilePath(args.patch));
+  const acknowledgedPathChange = changesPath && result && origin === target;
   if (origin === target && !result?.password_rejected &&
       (action !== "checkout" || app.state.view === "workspace") && shouldRefresh(result)) {
     await app.load(false, null);
@@ -216,7 +218,14 @@ export function edit(app, container, bundle) {
     const patch = { name: form.get("name"), folder: form.get("folder") };
     for (const [field, value] of Object.entries(patch)) if (value === container[field]) delete patch[field];
     if (!Object.keys(patch).length) return;
-    const result = await updateContainer(app, container.container_id, patch);
+    const result = await updateContainer(app, container.container_id, patch, saved => {
+      const { view, folder } = app.state;
+      if (view !== "files" || $("search").value.trim() || $("filters").elements.tag.value) return true;
+      const key = path => path.normalize("NFC").toLowerCase().normalize("NFC");
+      const current = key(folder), destination = key(saved.container.folder);
+      return current === key(container.folder) || current === destination ||
+        (patch.folder && destination.startsWith(current + "/"));
+    });
     const name = result?.container.name;
     const savedAs = patch.name && patch.name !== name ? name : null;
     return showPathUpdate(result, isOpen, { savedAs });
@@ -248,10 +257,10 @@ async function updateContainer(app, id, patch, shouldRefresh) {
   const origin = target;
   const result = await update(app, "patch", { id, patch }, shouldRefresh);
   const { selectedFile } = app.state;
-  if (result && selectedFile?.container_id === id) await app.detail(id, false, false, null).catch(() => {
+  if (result && origin === target && selectedFile?.container_id === id) await app.detail(id, false, false, null).catch(() => {
     if (app.state.selectedFile === selectedFile) app.closeDetail();
   });
-  return origin === target ? result : undefined;
+  return origin === target || (changesFilePath(patch) && target?.recoveredFrom === origin) ? result : undefined;
 }
 
 export function editTags(app, container) {
