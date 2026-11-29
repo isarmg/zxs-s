@@ -1038,6 +1038,40 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual(self.detail(cid)["container"]["latest_version"], 2)
         self.assertEqual(t.cli(t.b, "commit", restored["local"])["data"]["version"]["version"], 3)
 
+    def test_folder_move_follows_stale_clean_mirrors_without_syncing_other_files(self):
+        t = self.zxs
+        t.cli(t.a, "login", t.endpoint)
+        initial, current, final = "/disk1/Initial", "/disk1/Current", "/disk2/Final"
+        names = ("clean.txt", "edited.txt", "blocked.txt", "custom.txt", "remote-only.txt")
+        ids = {name: self.create(initial + "/notes", name, name.encode())["container"]["container_id"]
+               for name in names}
+        for name in names[:3]:
+            self.checkout(ids[name])
+        self.checkout(ids["custom.txt"], t.b, "--to", "read-later.txt")
+        old = t.b / "disk1/Initial/notes"
+        (old / "edited.txt").write_bytes(b"local draft")
+        target = t.b / "disk2/Final/notes"
+        target.mkdir(parents=True)
+        (target / "blocked.txt").write_bytes(b"untracked occupant")
+
+        t.cli(t.a, "mv-folder", initial, current)
+        self.append(ids["clean.txt"], 1, b"new version on server")
+        with ui(t.b, t.config) as action:
+            report = action("move_folder", **{"from": current}, folder="/disk2", name="Final")
+
+        self.assertEqual(report["folder"], final)
+        self.assertCountEqual([issue["path"] for issue in report["issues"]],
+                              ["disk1/Initial/notes/edited.txt", "disk1/Initial/notes/blocked.txt"])
+        self.assertEqual((target / "clean.txt").read_bytes(), b"clean.txt")
+        self.assertFalse((old / "clean.txt").exists())
+        self.assertEqual((old / "edited.txt").read_bytes(), b"local draft")
+        self.assertEqual((old / "blocked.txt").read_bytes(), b"blocked.txt")
+        self.assertEqual((target / "blocked.txt").read_bytes(), b"untracked occupant")
+        self.assertEqual((t.b / "read-later.txt").read_bytes(), b"custom.txt")
+        self.assertFalse((target / "custom.txt").exists())
+        self.assertFalse((target / "remote-only.txt").exists())
+        self.assertEqual(self.detail(ids["clean.txt"])["container"]["latest_version"], 2)
+
     def test_moved_destination_preserves_untracked_occupant_and_custom_checkout(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

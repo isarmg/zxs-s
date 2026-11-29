@@ -1,12 +1,12 @@
 use std::path::Path;
 
 use crate::{
-    domain::{ContainerId, Folder, FolderMove, Patch, RecycleId, Restore, Snapshot},
+    domain::{ContainerId, Filter, Folder, FolderMove, Patch, RecycleId, Restore, Snapshot},
     store::{db::Db, layout::Layout},
     zip_bundle::{bundle_name, zip_stem},
 };
 
-use super::{Container, LocalPath, Remote, Result, SyncReport, Workspace};
+use super::{Container, Remote, Result, SyncReport, SyncResult, Workspace};
 
 impl Workspace {
     /// Updates the remote file and follows the resulting path for its tracked copy.
@@ -64,45 +64,66 @@ impl Workspace {
     ) -> Result<(Folder, SyncReport)> {
         change.from.require_child()?;
         change.to.require_child()?;
-        let mut report = SyncReport::default();
-        let Some(workspace) = open_existing(root)? else {
-            return Ok((remote.move_folder(change)?, report));
-        };
-        let source = LocalPath::parse(change.from.as_str().trim_start_matches('/'))?;
-        let tracks = workspace.db.tracks_in(&source)?;
+        let workspace = open_existing(root)?;
         let moved = remote.move_folder(change)?;
-        match remote.lookup_containers(tracks.iter().map(|track| &track.container_id)) {
-            Ok(containers) => {
-                let target = moved.folder.as_str();
-                let prefix = format!("{target}/");
-                for mut track in tracks {
-                    if let Some(container) = containers.get(&track.container_id)
-                        && (container.folder == moved.folder
-                            || container.folder.as_str().starts_with(&prefix))
+        let mut report = SyncReport::default();
+        let followed = workspace.map_or(Ok(()), |workspace| {
+            let mut filter = Filter {
+                recursive: true,
+                folder: Some(moved.folder.clone()),
+                ..Filter::default()
+            };
+            let prefix = format!("{}/", moved.folder);
+            loop {
+                let page = remote.list(&filter)?;
+                for container in page.containers {
+                    if container.folder == moved.folder
+                        || container.folder.as_str().starts_with(&prefix)
                     {
-                        let result = workspace.refresh_track(remote, &mut track, container);
-                        report.record_sync(track.path.into(), result);
+                        workspace.follow_track(remote, &container, &mut report)?;
                     }
                 }
+                filter.cursor = page.next_cursor;
+                if filter.cursor.is_none() {
+                    return Ok(());
+                }
             }
-            Err(error) => report.record_sync(moved.folder.as_str().into(), Err(error)),
+        });
+        if let Err(error) = followed {
+            report.record_sync(moved.folder.as_str().into(), Err(error));
         }
         Ok((moved, report))
+    }
+
+    fn follow_track(
+        &self,
+        remote: &Remote,
+        container: &Container,
+        report: &mut SyncReport,
+    ) -> Result<()> {
+        if let Some(mut track) = self.db.track_for_container(&container.container_id)? {
+            let result = (|| {
+                self.check_sync(remote, container, Some(&mut track))?;
+                let Some(target) = self.moved_mirror(&track, container)? else {
+                    return Ok(SyncResult::Current);
+                };
+                self.relocate(&mut track, &target)?;
+                Ok(SyncResult::Updated)
+            })();
+            report.record_sync(track.path.into(), result);
+        }
+        Ok(())
     }
 }
 
 fn follow_file(root: &Path, remote: &Remote, container: &Container) -> SyncReport {
     let mut report = SyncReport::default();
-    let mut follow = || -> Result<()> {
-        if let Some(workspace) = open_existing(root)?
-            && let Some(mut track) = workspace.db.track_for_container(&container.container_id)?
-        {
-            let result = workspace.refresh_track(remote, &mut track, container);
-            report.record_sync(track.path.into(), result);
-        }
-        Ok(())
-    };
-    if let Err(error) = follow() {
+    let followed = open_existing(root).and_then(|workspace| {
+        workspace.map_or(Ok(()), |workspace| {
+            workspace.follow_track(remote, container, &mut report)
+        })
+    });
+    if let Err(error) = followed {
         let path = format!("{}/{}", container.folder.as_str(), container.name);
         report.record_sync(path, Err(error));
     }

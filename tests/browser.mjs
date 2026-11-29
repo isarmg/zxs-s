@@ -1505,12 +1505,16 @@ test("a partial workspace sync reports completed files and leaves local search a
 
 test("a published folder move preserves its mirror report through password rejection", { timeout: 30_000 }, async t => {
   const password = "different-fixture-password";
+  const destination = "disk0/已移动";
   let fixture;
   let moving = false;
   let moves = 0;
   fixture = await startFixture(t, { async observeServer(request) {
     if (request.method === "PATCH" && request.url === "/folders") ++moves;
-    if (moving && request.method === "GET" && request.url.startsWith("/containers?ids=")) {
+    if (!moving || request.method !== "GET") return;
+    const url = new URL(request.url, "http://127.0.0.1");
+    if (url.pathname === "/containers" && url.searchParams.get("folder") === "/" + destination &&
+        url.searchParams.get("recursive") === "true") {
       moving = false;
       await fixture.restart(password);
     }
@@ -1519,7 +1523,6 @@ test("a published folder move preserves its mirror report through password rejec
   await rm(join(mirror, folder, ".zxsignore"));
   const { containers: [file] } = await fixture.cliAsync(mirror, "ls", "/" + folder);
   await fixture.cliAsync(mirror, "checkout", file.container_id);
-  const destination = "disk0/已移动";
   const original = join(mirror, folder, file.name);
   const renamed = join(mirror, destination, file.name);
   const page = await browser.newPage();

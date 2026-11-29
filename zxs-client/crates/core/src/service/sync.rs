@@ -306,20 +306,6 @@ impl Workspace {
         Ok(SyncResult::Updated)
     }
 
-    fn refresh_track(
-        &self,
-        remote: &Remote,
-        track: &mut Track,
-        container: &Container,
-    ) -> Result<SyncResult> {
-        self.check_sync(remote, container, Some(track))?;
-        let Some(mirror) = self.moved_mirror(track, container)? else {
-            return Ok(SyncResult::Current);
-        };
-        self.relocate(track, &mirror)?;
-        Ok(SyncResult::Updated)
-    }
-
     fn check_sync(
         &self,
         remote: &Remote,

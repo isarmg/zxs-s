@@ -307,11 +307,7 @@ $("form-dialog").addEventListener("cancel", event => { event.preventDefault(); c
 $("submit-local").addEventListener("click", event => busy(event.currentTarget, () => submitCurrentDirectory(app)));
 $("workspace-location").addEventListener("click", () => selectWorkspace(app));
 $("init-bundle").addEventListener("click", event => busy(event.currentTarget, () => initBundle(app)));
-$("edit-tags").addEventListener("click", () => {
-  if (state.selectedFile) {
-    editTags(app, state.selectedFile);
-  }
-});
+$("edit-tags").addEventListener("click", () => editTags(app, state.selectedFile));
 $("purge-all").addEventListener("click", () => purge(app));
 $("account").addEventListener("click", () => switchAccount(app));
 document.addEventListener("keydown", listKeys);
