@@ -6,14 +6,23 @@ use std::{
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::domain::{ContainerId, InterruptedCheckout, LocalPath, Result, Track, VersionNum};
+use crate::domain::{
+    ContainerId, InterruptedCheckout, LocalPath, Result, Track, VersionNum, invalid,
+};
 
+const SCHEMA_VERSION: u32 = 1;
 const SCHEMA: &str = "
-PRAGMA journal_mode=WAL;
-PRAGMA synchronous=FULL;
-CREATE TABLE IF NOT EXISTS tracks(key TEXT PRIMARY KEY, data TEXT NOT NULL) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS tracks_container ON tracks(json_extract(data, '$.container_id'));
-CREATE TABLE IF NOT EXISTS interrupted_checkout(id TEXT PRIMARY KEY, key TEXT UNIQUE NOT NULL, data TEXT NOT NULL) STRICT;";
+CREATE TABLE tracks(key TEXT PRIMARY KEY, data TEXT NOT NULL) STRICT;
+CREATE UNIQUE INDEX tracks_container ON tracks(json_extract(data, '$.container_id'));
+CREATE TABLE interrupted_checkout(id TEXT PRIMARY KEY, key TEXT UNIQUE NOT NULL, data TEXT NOT NULL) STRICT;";
+
+fn schema_version(connection: &Connection) -> Result<u32> {
+    Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
+fn unsupported_index() -> crate::domain::Error {
+    invalid("工作区索引版本不受支持，请选择一个新工作区并重新检出；原文件未更改")
+}
 
 pub struct Db(Connection);
 
@@ -23,6 +32,9 @@ impl Db {
             return Ok(None);
         }
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        if schema_version(&connection)? != SCHEMA_VERSION {
+            return Err(unsupported_index());
+        }
         Ok(Some(Self(connection)))
     }
 
@@ -32,7 +44,21 @@ impl Db {
 
     pub fn open(path: &Path) -> Result<Self> {
         let connection = Connection::open(path)?;
-        connection.execute_batch(SCHEMA)?;
+        match schema_version(&connection)? {
+            SCHEMA_VERSION => {}
+            0 if !connection
+                .prepare("SELECT 1 FROM sqlite_schema LIMIT 1")?
+                .exists([])? =>
+            {
+                connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+                let tx = connection.unchecked_transaction()?;
+                tx.execute_batch(SCHEMA)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                tx.commit()?;
+            }
+            _ => return Err(unsupported_index()),
+        }
+        connection.pragma_update(None, "synchronous", "FULL")?;
         Ok(Self(connection))
     }
 

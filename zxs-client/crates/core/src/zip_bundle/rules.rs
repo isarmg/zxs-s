@@ -109,7 +109,7 @@ pub(super) fn inventory(root: &Path, rules: &Rules) -> Result<Vec<ScannedMember>
     let mut keys = HashSet::new();
     if members
         .iter()
-        .any(|(member, _)| !keys.insert(member.path.key()))
+        .any(|(member, _)| !keys.insert(super::member_key(&member.path)))
     {
         return Err(invalid(
             "bundle contains paths that differ only by letter case",

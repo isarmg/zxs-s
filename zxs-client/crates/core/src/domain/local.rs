@@ -37,10 +37,10 @@ impl LocalPath {
         self.0.rsplit('/').next().unwrap_or_default()
     }
     pub(crate) fn key(&self) -> String {
-        self.0.to_lowercase()
+        super::file_name_key(self.as_str())
     }
     pub(crate) fn eq_ignore_case(&self, other: &Self) -> bool {
-        super::file_name_key(self.as_str()) == super::file_name_key(other.as_str())
+        self.key() == other.key()
     }
     #[must_use]
     pub fn is_root(&self) -> bool {

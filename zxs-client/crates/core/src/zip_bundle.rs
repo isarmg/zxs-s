@@ -7,7 +7,7 @@ mod rules;
 mod tests;
 mod worktree;
 
-use crate::domain::{Error, FileName, Result, invalid};
+use crate::domain::{Error, FileName, LocalPath, Result, invalid};
 
 pub use apply::{Checkout, plan_bundle, plan_retirement};
 pub use archive::Bundle;
@@ -19,6 +19,11 @@ pub use worktree::{finish_bundle, remove_empty, retain_members};
 pub fn zip_stem(name: &str) -> Option<&str> {
     let (stem, suffix) = name.rsplit_once('.')?;
     suffix.eq_ignore_ascii_case("zip").then_some(stem)
+}
+
+// ZIP members are local archive paths, not workspace tracking keys.
+fn member_key(path: &LocalPath) -> String {
+    path.as_str().to_lowercase()
 }
 
 pub(crate) fn require_bundle_suffix(name: &str) -> Result<()> {

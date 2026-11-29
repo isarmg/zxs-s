@@ -147,7 +147,7 @@ fn inventory(
         let (path, member) = archive_member(&file, index)?;
         budget.include(member.size)?;
         let entry = (path.clone(), member.kind);
-        if known.insert(path.key(), entry).is_some() {
+        if known.insert(super::member_key(&path), entry).is_some() {
             return Err(invalid(format!("duplicate ZIP path: {}", path.as_str())));
         }
         members.insert(path, member);
@@ -155,7 +155,7 @@ fn inventory(
     for path in members.keys() {
         for path in successors(path.parent(), LocalPath::parent).filter(|p| !p.is_root()) {
             let (spelling, kind) = known
-                .entry(path.key())
+                .entry(super::member_key(&path))
                 .or_insert_with(|| (path.clone(), EntryKind::Directory));
             if spelling != &path || *kind != EntryKind::Directory {
                 return Err(invalid(format!(

@@ -9,8 +9,10 @@
 ### 1. 工作区与本机配置位置
 
 - **工作区默认路径**：Windows 默认使用系统桌面下的 `zxs-s-workspace`；macOS 和 Linux 默认使用启动时的当前目录。
-- **切换与搬移**：可在 `zxs-cli ui` 的「工作区 → 选择工作区」中选定任意已有目录并持久保存。命令行显式传入 `--workspace <目录>` 优先级最高；尚未保存工作区位置时可用环境变量 `ZXS_WORKSPACE` 指定默认值。搬移工作区时先关闭客户端与编辑器，用系统文件管理器移动含 `.zxs/` 在内的整个目录，再重新选择新位置。
+- **切换与搬移**：可在 `zxs-cli ui` 的「工作区 → 选择工作区」中选定任意已有目录并持久保存。命令行显式传入 `--workspace <目录>` 优先级最高；尚未保存工作区位置时可用环境变量 `ZXS_WORKSPACE` 指定默认值。搬移工作区时先关闭客户端与编辑器，用系统文件管理器移动含 `.zxs/` 在内的整个目录，再重新选择新位置。旧版工作区索引不迁移：升级后如提示索引版本不受支持，请选择一个新的空工作区并重新检出。原工作区的文件和备份会保留。
 - **桌面本机配置目录**：Linux `~/.config/zxs/`（或 `$XDG_CONFIG_HOME/zxs`）· macOS `~/Library/Application Support/ZXS/` · Windows `%APPDATA%\ZXS\`（可用 `ZXS_CONFIG_DIR` 覆盖），存放 `profile.json` 与 `workspace-location.json`。服务器口令以明文保存于 `profile.json`；Linux 和 macOS 使用 `0600`，Windows 沿用用户配置目录权限。
+
+路径比较对大小写不敏感，使用 NFC、小写、再 NFC 的顺序生成索引键；同一个容器仍按容器 ID 追踪，判重不改变文件的实际名称。
 
 ### 2. 常用子命令速查
 

@@ -176,7 +176,16 @@ impl FileName {
 }
 
 pub(crate) fn file_name_key(name: &str) -> String {
-    normalized(name.to_lowercase())
+    if name.is_ascii() {
+        name.to_ascii_lowercase()
+    } else {
+        let lowercase = if is_nfc(name) {
+            name.to_lowercase()
+        } else {
+            name.nfc().collect::<String>().to_lowercase()
+        };
+        normalized(lowercase)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]

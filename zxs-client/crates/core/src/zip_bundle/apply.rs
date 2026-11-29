@@ -121,7 +121,7 @@ fn plan(
     // Keep distinct spellings from an existing archive individually addressable.
     let key = |path: &LocalPath| match non_ascii_key(path) {
         Some(folded) if matches!(counts.get(&folded), Some((..=1, ..=1))) => folded,
-        _ => path.key(),
+        _ => super::member_key(path),
     };
     for Member { path, .. } in old {
         let actual = match kind(&checked_join(root, path)?)? {
