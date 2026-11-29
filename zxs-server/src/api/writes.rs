@@ -23,7 +23,7 @@ pub async fn login(
     request: ResultJson<Login>,
 ) -> Result<Response> {
     let password = Zeroizing::new(checked(request)?.password);
-    let session = blocking(move || state.login(&password)).await?;
+    let session = state.login(password).await?;
     Ok((
         StatusCode::CREATED,
         [(header::CACHE_CONTROL, "no-store")],

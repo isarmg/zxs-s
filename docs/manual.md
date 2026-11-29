@@ -77,7 +77,7 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 
 服务端使用明文 HTTP，只部署在可信局域网内，或通过 VPN 访问。除 `POST /sessions` 外，所有请求均通过 `Authorization: Bearer <token>` 鉴权（禁止 URL 传参）。服务端仅在进程内存中保存令牌摘要；重启后客户端收到 `401` 会使用本机保存的口令自动重登续接，仅在执行 `reset-password` 或主动登出后需重新输入口令。
 
-流式上传请求体为 `application/octet-stream`，必带 `Content-Length`（支持 `0` 字节空文件）与 `Zxs-Params`（无填充 Base64URL 编码的 UTF-8 JSON），可选附带 `Zxs-Blake3` 声明正文哈希，支持 `Expect: 100-continue` 预检。上传成功但响应丢失时，客户端重试核对远端最新 `latest_blake3`，内容一致直接认领。
+流式上传请求体为 `application/octet-stream`，必带 `Content-Length`（支持 `0` 字节空文件）与 `Zxs-Params`（无填充 Base64URL 编码的 UTF-8 JSON），可选附带 `Zxs-Blake3` 声明正文哈希，支持 `Expect: 100-continue` 预检。桌面客户端发送完正文后，最多等 5 分钟接收发布回执的响应头。上传成功但响应丢失时，客户端重试核对远端最新 `latest_blake3`，内容一致直接认领。
 
 | 方法与路径 | 请求参数与响应摘要 |
 | --- | --- |

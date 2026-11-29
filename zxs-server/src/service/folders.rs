@@ -76,9 +76,7 @@ impl State {
             } else {
                 self.db.check_move_folder(&from, &to)?;
             }
-            if self.store.paths.folder(&to).try_exists()? {
-                return Err(Error::Conflict("target already exists on disk".into()));
-            }
+            self.store.require_vacant_path(&to)?;
             let change = Change::MoveFolder {
                 from,
                 to,

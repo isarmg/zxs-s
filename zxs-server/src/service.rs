@@ -40,7 +40,7 @@ pub struct State {
     config: Config,
     publication: RwLock<()>,
     writes: Arc<writes::Writes>,
-    password_check: Mutex<()>,
+    password_check: Arc<tokio::sync::Mutex<()>>,
     sessions: Mutex<HashSet<blake3::Hash>>,
     needs_recovery: AtomicBool,
     transfers: Arc<Semaphore>,
@@ -65,7 +65,7 @@ impl State {
             config,
             publication: RwLock::default(),
             writes: Arc::default(),
-            password_check: Mutex::new(()),
+            password_check: Arc::default(),
             sessions: Mutex::default(),
             needs_recovery: AtomicBool::new(false),
             transfers: Arc::new(Semaphore::new(8)),
@@ -139,11 +139,20 @@ impl State {
     fn available(
         &self,
         target: (&FolderPath, &FileName),
-        except: Option<&ContainerId>,
+        previous: Option<&Container>,
         require_folder: bool,
     ) -> Result<()> {
         self.store.paths.data_disk(target.0)?;
-        self.db.check_container(target, except, require_folder)
+        self.db.check_container(
+            target,
+            previous.map(|container| &container.id),
+            require_folder,
+        )?;
+        if previous.is_none_or(|container| (&container.folder, &container.name) != target) {
+            self.store
+                .require_vacant_path(&target.0.child(target.1.as_str())?)?;
+        }
+        Ok(())
     }
 }
 

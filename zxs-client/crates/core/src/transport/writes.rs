@@ -2,6 +2,7 @@ use std::{
     fs::File,
     io::{self, BufReader, Read, Seek},
     path::Path,
+    time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -196,16 +197,26 @@ impl Remote {
             if encoded.is_some() {
                 request = request.header("content-type", "application/json");
             }
-            let request = request
-                .body(encoded.as_deref().unwrap_or_default())
-                .map_err(|error| invalid(error.to_string()))?;
-            let config = self.agent.configure_request(request).timeout_per_read(None);
-            let request = config
-                .timeout_recv_body(self.agent.config().timeout_per_read())
-                .build();
-            self.agent.run(request).map_err(Into::into)
+            self.send_write(request, encoded.as_deref().unwrap_or_default(), None)
         })?;
         checked(response)
+    }
+
+    fn send_write(
+        &self,
+        request: super::Builder,
+        body: impl ureq::AsSendBody,
+        receipt_wait: Option<Duration>,
+    ) -> Result<Response<Body>> {
+        let request = request.body(body).map_err(|e| invalid(e.to_string()))?;
+        let request = self
+            .agent
+            .configure_request(request)
+            .timeout_per_read(None)
+            .timeout_recv_response(receipt_wait)
+            .timeout_recv_body(self.agent.config().timeout_per_read())
+            .build();
+        self.agent.run(request).map_err(Into::into)
     }
 
     /// # Errors
@@ -276,7 +287,12 @@ impl Remote {
             hasher: source.hash.is_none().then(blake3::Hasher::new),
         };
         let mut transfer = self.track(&mut reader, TransferDirection::Upload, source.size);
-        let result = self.send(request, ureq::SendBody::from_reader(&mut transfer));
+        // Final publication may wait on storage after the last byte has been sent.
+        let result = self.send_write(
+            request,
+            ureq::SendBody::from_reader(&mut transfer),
+            Some(Duration::from_mins(5)),
+        );
         if let Some(hasher) = reader.hasher
             && reader.input.limit() == 0
         {

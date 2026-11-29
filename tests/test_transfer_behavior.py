@@ -90,6 +90,28 @@ def slow_payloads(port, block_delay=.035, page_limit=None, paused_payloads=None,
 
 
 class TransferBehavior(ServerCase):
+    def test_commit_waits_for_publication_receipt_after_the_last_byte(self):
+        t = self.zxs
+        original = self.create("/disk1", "draft.txt", b"original")
+        cid = original["container"]["container_id"]
+        path = f"/containers/{cid}/versions"
+        replies = []
+
+        def delay_receipt(request, reply, _body):
+            if request.command == "POST" and request.path == path:
+                replies.append(reply.status)
+                sleep(11)
+            return True
+
+        with proxy_requests(t.port, delay_receipt) as endpoint:
+            t.cli(t.a, "login", endpoint)
+            local = t.a / t.cli(t.a, "checkout", cid)["local"]
+            local.write_bytes(b"updated")
+            self.assertEqual(t.cli(t.a, "commit", local)["data"]["version"]["version"], 2)
+        self.assertEqual(replies, [201])
+        self.assertEqual([v["version"] for v in self.detail(cid)["versions"]], [1, 2])
+        self.assertEqual(t.http("GET", path + "/2/payload", 200)[0], b"updated")
+
     def test_upload_source_shortened_during_transfer_fails_without_hanging(self):
         t = self.zxs
         original = self.create("/disk1", "report.txt", b"original")

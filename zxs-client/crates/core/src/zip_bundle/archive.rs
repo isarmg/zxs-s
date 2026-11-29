@@ -9,6 +9,7 @@ use std::{
 use zip::ZipArchive;
 
 use super::{
+    SizeBudget,
     header::{LENGTH, has_manifest},
     rules::Rules,
 };
@@ -22,9 +23,6 @@ use crate::{
         space,
     },
 };
-
-const ENTRY_LIMIT: usize = 200_000;
-const BYTE_LIMIT: u64 = 64 * 1024 * 1024 * 1024;
 
 pub struct Bundle {
     zip: ZipArchive<BufReader<File>>,
@@ -141,26 +139,13 @@ fn manifest(zip: &mut ZipArchive<impl Read + Seek>) -> Result<Option<Rules>> {
 fn inventory(
     zip: &mut ZipArchive<BufReader<File>>,
 ) -> Result<(BTreeMap<LocalPath, ArchiveMember>, u64)> {
-    if zip.len() > ENTRY_LIMIT {
-        return Err(invalid("目录包超过 200,000 项"));
-    }
-    let limit = match std::env::var("ZXS_MAX_BUNDLE_BYTES") {
-        Ok(value) => value
-            .parse::<u64>()
-            .map_err(|_| invalid("ZXS_MAX_BUNDLE_BYTES must be a byte count"))?,
-        Err(std::env::VarError::NotPresent) => BYTE_LIMIT,
-        Err(error) => return Err(invalid(error.to_string())),
-    };
-    let mut total = 0u64;
+    let mut budget = SizeBudget::new(zip.len())?;
     let mut members = BTreeMap::new();
     let mut known = HashMap::new();
     for index in 0..zip.len() {
         let file = zip.by_index(index)?;
         let (path, member) = archive_member(&file, index)?;
-        total = total
-            .checked_add(member.size)
-            .filter(|size| *size <= limit)
-            .ok_or_else(|| invalid(format!("目录包解压体积超过 {limit} 字节")))?;
+        budget.include(member.size)?;
         let entry = (path.clone(), member.kind);
         if known.insert(path.key(), entry).is_some() {
             return Err(invalid(format!("duplicate ZIP path: {}", path.as_str())));
@@ -180,7 +165,7 @@ fn inventory(
             }
         }
     }
-    Ok((members, total))
+    Ok((members, budget.used))
 }
 
 fn archive_member(

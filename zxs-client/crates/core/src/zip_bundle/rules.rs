@@ -134,10 +134,20 @@ fn scan(
         if file_type.is_symlink() || name.eq_ignore_ascii_case(WORKSPACE_DIR) {
             continue;
         }
-        let relative = match current.child(&name) {
+        let name = if current.is_root()
+            && file_type.is_file()
+            && name != IGNORE_FILE
+            && name.eq_ignore_ascii_case(IGNORE_FILE)
+            && directory.join(IGNORE_FILE).try_exists()?
+        {
+            IGNORE_FILE
+        } else {
+            &name
+        };
+        let relative = match current.child(name) {
             Ok(path) => path,
             Err(error) => {
-                if !name.contains('\\') && raw_ignored(rules, current, &name, file_type.is_dir()) {
+                if !name.contains('\\') && raw_ignored(rules, current, name, file_type.is_dir()) {
                     continue;
                 }
                 return Err(error);

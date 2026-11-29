@@ -4,7 +4,7 @@ use std::{
     path::Path,
 };
 
-use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{ZipArchive, ZipWriter, read::HasZipMetadata as _, write::SimpleFileOptions};
 
 use crate::{
     domain::{ContentHashes, EntryKind, Error, LocalPath, Result, Snapshot, invalid},
@@ -26,6 +26,7 @@ fn bundle_is_deterministic_and_honors_only_the_manifest() -> Result<()> {
     let root = stage.child("source");
     fs::create_dir(&root)?;
     fs::create_dir(root.join("ignored"))?;
+    fs::create_dir(root.join("empty"))?;
     let rules = b"ignored/\n*.tmp\n!keep.tmp\n";
     fs::write(root.join(".zxsignore"), rules)?;
     fs::write(root.join(".gitignore"), "visible.txt\n")?;
@@ -40,7 +41,13 @@ fn bundle_is_deterministic_and_honors_only_the_manifest() -> Result<()> {
         .collect();
     assert_eq!(
         names,
-        [".gitignore", ".zxsignore", "keep.tmp", "visible.txt"]
+        [
+            ".gitignore",
+            ".zxsignore",
+            "empty",
+            "keep.tmp",
+            "visible.txt"
+        ]
     );
     let first = stage.child("first.zip");
     let second = stage.child("second.zip");
@@ -48,6 +55,12 @@ fn bundle_is_deterministic_and_honors_only_the_manifest() -> Result<()> {
     pack(&members, &second)?;
     assert_eq!(fs::read(&first)?, fs::read(second)?);
     let mut archive = ZipArchive::new(File::open(first)?)?;
+    for index in 0..archive.len() {
+        assert_eq!(
+            archive.by_index(index)?.get_metadata().system,
+            zip::System::Unix
+        );
+    }
     let mut manifest = archive.by_index(0)?;
     assert_eq!(manifest.name(), ".zxsignore");
     assert_eq!(manifest.header_start(), 0);
@@ -83,8 +96,57 @@ fn pack_requires_a_regular_manifest_with_the_canonical_name() -> Result<()> {
             Err(Error::Invalid(message)) if message.contains("regular root file named .zxsignore")
         ));
     }
+    assert!(!stage.child("directory.zip").exists());
     assert_eq!(fs::read(root.join(".zxsignore"))?, b"private.local\n");
     assert_eq!(fs::read(root.join("public.txt"))?, b"article");
+    Ok(())
+}
+
+#[test]
+fn pack_rejects_over_budget_before_writing_an_archive() -> Result<()> {
+    let stage = TempDir::create(&std::env::temp_dir())?;
+    fs::write(stage.child(".zxsignore"), b"#")?;
+    fs::write(stage.child("payload"), [])?;
+    let mut members = required_members(&stage.child("."))?;
+    members[1]
+        .0
+        .stamp
+        .as_mut()
+        .ok_or_else(|| invalid("expected regular test file"))?
+        .size = u64::MAX;
+    let destination = stage.child("rejected.zip");
+    assert!(
+        matches!(pack(&members, &destination), Err(Error::Invalid(message)) if message.contains("解压体积"))
+    );
+    assert!(!destination.exists());
+    assert!(super::SizeBudget::new(200_000).is_ok());
+    assert!(super::SizeBudget::new(200_001).is_err());
+    let mut exact = super::SizeBudget { limit: 2, used: 0 };
+    exact.include(2)?;
+    assert!(exact.include(1).is_err());
+    Ok(())
+}
+
+#[test]
+fn bundle_uses_the_canonical_manifest_entry_for_a_host_alias() -> Result<()> {
+    let stage = TempDir::create(&std::env::temp_dir())?;
+    let root = stage.child("root");
+    fs::create_dir(&root)?;
+    fs::write(root.join(".ZXSIGNORE"), b"*.tmp\n")?;
+    fs::write(root.join("omit.tmp"), b"not included")?;
+    if manifest_path(&root)?.is_some() {
+        let members = required_members(&root)?;
+        let destination = stage.child("bundle.zip");
+        pack(&members, &destination)?;
+        let mut archive = ZipArchive::new(File::open(destination)?)?;
+        assert_eq!(archive.len(), 1);
+        assert_eq!(archive.by_index(0)?.name(), ".zxsignore");
+    } else {
+        // Distinct case variants on a case-sensitive volume must never be collapsed.
+        fs::write(root.join(".zxsignore"), b"")?;
+        assert!(required_members(&root).is_err());
+    }
+    assert_eq!(fs::read(root.join(".ZXSIGNORE"))?, b"*.tmp\n");
     Ok(())
 }
 

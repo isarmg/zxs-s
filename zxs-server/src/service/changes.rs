@@ -45,7 +45,7 @@ impl State {
             container.folder = patch.folder.unwrap_or(container.folder);
             container.name = patch.name.unwrap_or(container.name);
             container.tags = patch.tags.map_or(container.tags, normalize_tags);
-            self.available((&container.folder, &container.name), Some(id), false)?;
+            self.available((&container.folder, &container.name), Some(&previous), false)?;
             let movement = FolderMove {
                 from: previous.folder.child(previous.name.as_str())?,
                 to: container.folder.child(container.name.as_str())?,
@@ -67,7 +67,7 @@ impl State {
                 ));
             }
             prepared?;
-            self.available((&container.folder, &container.name), Some(id), false)?;
+            self.available((&container.folder, &container.name), Some(&previous), false)?;
             let change = Change::Patch {
                 previous,
                 container: container.clone(),

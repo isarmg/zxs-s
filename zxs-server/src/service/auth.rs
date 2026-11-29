@@ -1,9 +1,12 @@
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
+
 use super::{Error, Result, SessionToken, State, hex, random};
 use crate::domain::Session;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
+use zeroize::Zeroizing;
 
 pub fn password_hash(password: &str) -> Result<String> {
     let salt = SaltString::encode_b64(&random::<16>()?).map_err(config_error)?;
@@ -18,9 +21,17 @@ fn config_error(error: impl std::fmt::Display) -> Error {
 }
 
 impl State {
-    pub fn login(&self, password: &str) -> Result<Session> {
+    pub async fn login(self: Arc<Self>, password: Zeroizing<String>) -> Result<Session> {
+        let guard = Arc::clone(&self.password_check).lock_owned().await;
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            self.create_session(&password)
+        })
+        .await?
+    }
+
+    fn create_session(&self, password: &str) -> Result<Session> {
         self.healthy()?;
-        let _guard = self.password_check.lock().map_err(|_| Error::Recovery)?;
         let stored = PasswordHash::new(&self.config.password_hash).map_err(config_error)?;
         Argon2::default()
             .verify_password(password.as_bytes(), &stored)

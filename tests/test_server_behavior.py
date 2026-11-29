@@ -613,6 +613,58 @@ class ServerBehavior(ServerCase):
         self.assertFalse((t.data / "disk2/Moved").exists())
         self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
 
+    def test_container_move_rejects_occupied_disk_path_before_journaling(self):
+        t = self.zxs
+        original = self.create("/disk1", "photo.jpg", b"photo")["container"]
+        cid = original["container_id"]
+        patch = f"/containers/{cid}"
+        for disk in ("disk1", "disk2"):
+            with self.subTest(disk=disk):
+                dest = t.data / disk / "Album.jpg"
+                dest.mkdir()
+                (dest / "cover").write_bytes(b"existing")
+                conflict, _ = t.http("PATCH", patch, 409, {"folder": f"/{disk}", "name": dest.name})
+                self.assertIn("already exists on disk", conflict["message"])
+                self.assertEqual((dest / "cover").read_bytes(), b"existing")
+                self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
+                self.assertEqual(list((t.data / disk / ".zxs/staging").iterdir()), [])
+                self.assertEqual(self.detail(cid)["container"], original)
+                (dest / "cover").unlink()
+                dest.rmdir()
+        t.http("PATCH", patch, 200, {"name": "Album.jpg"})
+        t.stop()
+        t.start()
+        t.login_session()
+        self.assertEqual(self.detail(cid)["container"]["name"], "Album.jpg")
+        self.assertEqual(t.http("GET", patch + "/versions/1/payload", 200)[0], b"photo")
+
+    def test_create_and_restore_do_not_use_an_occupied_disk_path(self):
+        t = self.zxs
+        original = self.create("/disk1", "song.flac", b"song")["container"]
+        cid = original["container_id"]
+        archived = t.http("DELETE", f"/containers/{cid}", 200)[0]
+        restore = f"/recycle/{archived['recycle']['recycle_id']}/restore"
+        dest = t.data / "disk2/song.flac"
+        dest.mkdir()
+        (dest / "cover").write_bytes(b"existing")
+        location = {"folder": "/disk2", "name": "song.flac"}
+        for method, path, data, headers in (
+            ("POST", "/containers", b"new", upload_headers(location)),
+            ("POST", restore, location, {}),
+        ):
+            with self.subTest(path=path):
+                conflict, _ = t.http(method, path, 409, data, headers)
+                self.assertIn("already exists on disk", conflict["message"])
+                self.assertEqual(sorted(item.name for item in dest.iterdir()), ["cover"])
+                self.assertEqual((dest / "cover").read_bytes(), b"existing")
+                self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
+                self.assertTrue(t.archived(archived).is_dir())
+        (dest / "cover").unlink()
+        dest.rmdir()
+        restored, _ = t.http("POST", restore, 200, location)
+        self.assertEqual(restored["container_id"], cid)
+        self.assertEqual(t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0], b"song")
+
     def test_folder_move_rejects_unindexed_target_before_journaling(self):
         t = self.zxs
         for disk in ("disk1", "disk2"):

@@ -8,7 +8,10 @@ use std::{
 use rayon::prelude::*;
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use super::rules::{ScannedMember, check_source};
+use super::{
+    SizeBudget,
+    rules::{ScannedMember, check_source},
+};
 use crate::{
     domain::{BUFFER, Blake3Hash, Error, MemberHashes, Result, Stamp, invalid},
     store::{digest, layout::IGNORE_FILE},
@@ -24,10 +27,16 @@ static PACKERS: LazyLock<std::result::Result<rayon::ThreadPool, rayon::ThreadPoo
     });
 
 pub fn pack(members: &[ScannedMember], destination: &Path) -> Result<MemberHashes> {
+    let mut budget = SizeBudget::new(members.len())?;
+    for (member, _) in members {
+        if let Some(stamp) = &member.stamp {
+            budget.include(stamp.size)?;
+        }
+    }
     let missing_manifest = || invalid("a bundle requires a regular root file named .zxsignore");
     let manifest = members
         .iter()
-        .find(|member| member.0.path.as_str() == IGNORE_FILE)
+        .find(|(member, _)| member.path.as_str() == IGNORE_FILE && member.stamp.is_some())
         .ok_or_else(missing_manifest)?;
     let output = OpenOptions::new()
         .create_new(true)
@@ -98,7 +107,9 @@ fn write_member<W: Write + Seek>(
     buffer: usize,
 ) -> Result<Option<Blake3Hash>> {
     let (member, path) = source;
-    let mut options = SimpleFileOptions::default().last_modified_time(DateTime::default());
+    let mut options = SimpleFileOptions::default()
+        .system(zip::System::Unix)
+        .last_modified_time(DateTime::default());
     let Some(stamp) = &member.stamp else {
         writer.add_directory(
             format!("{}/", member.path.as_str()),

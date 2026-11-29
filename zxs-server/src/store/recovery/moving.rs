@@ -8,9 +8,16 @@ use crate::{
     store::StageGuard,
 };
 
-use super::{Store, copy_tree, relocate, require_directory};
+use super::{Store, copy_tree, entry_exists, relocate, require_directory};
 
 impl Store {
+    pub fn require_vacant_path(&self, to: &FolderPath) -> Result<()> {
+        if entry_exists(&self.paths.folder(to))? {
+            return Err(Error::Conflict("target already exists on disk".into()));
+        }
+        Ok(())
+    }
+
     // Return a partial stage so the caller can release its write permit before cleanup.
     pub fn prepare_move(
         &self,
