@@ -91,7 +91,7 @@ pub fn manifest_path(root: &Path) -> Result<Option<PathBuf>> {
 
 pub type ScannedMember = (Member, PathBuf);
 
-pub(super) fn check_source(source: &Path, depth: usize) -> Result<()> {
+pub(crate) fn check_source(source: &Path, depth: usize) -> Result<()> {
     for path in source.ancestors().take(depth) {
         kind(path)?;
     }

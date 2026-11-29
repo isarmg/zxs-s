@@ -10,7 +10,7 @@ mod worktree;
 pub use apply::{Checkout, plan_bundle, plan_retirement};
 pub use archive::{Bundle, LocalBundle};
 pub use pack::pack;
-pub use rules::{collect, init_bundle, manifest_path};
+pub(crate) use rules::{ScannedMember, check_source, collect, init_bundle, manifest_path};
 pub use worktree::{finish_bundle, remove_empty, retain_members};
 
 #[must_use]

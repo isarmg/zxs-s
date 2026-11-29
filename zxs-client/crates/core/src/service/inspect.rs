@@ -4,14 +4,14 @@ use rayon::prelude::*;
 
 use crate::{
     domain::{
-        ContentHashes, EntryKind, Error, FileState, InterruptedCheckout, LocalPath, Result,
-        Snapshot, Stamp, Status, Track,
+        Blake3Hash, ContentHashes, EntryKind, Error, FileState, InterruptedCheckout, LocalPath,
+        MemberHashes, Result, Snapshot, Stamp, Status, Track,
     },
     store::{
         digest,
-        layout::{Layout, checked_join, entry_metadata},
+        layout::{Layout, entry_metadata},
     },
-    zip_bundle,
+    zip_bundle::{self, ScannedMember},
 };
 
 pub(super) fn status(
@@ -25,22 +25,18 @@ pub(super) fn status(
         .par_iter()
         .filter(|track| !interrupted.contains(&track.container_id))
         .map(|track| {
-            let state = inspect_track(layout, track, true)?;
-            let mut status = Status {
+            let (state, file_digest) = inspect_track(layout, track, true, verify_contents)?;
+            Ok(Status {
                 path: track.path.clone(),
                 container_id: Some(track.container_id.clone()),
                 version: Some(track.version),
                 bundle: matches!(track.snapshot, Snapshot::Bundle(_)),
                 state,
-                file_digest: None,
+                file_digest,
                 remote_missing: track.remote_missing,
                 restored_from: track.restored_from,
                 backup: None,
-            };
-            if verify_contents && matches!(status.state, FileState::Clean) {
-                check_contents(layout, track, &mut status)?;
-            }
-            Ok(status)
+            })
         })
         .collect();
     let mut statuses = Vec::new();
@@ -74,62 +70,65 @@ pub(super) fn status(
     Ok((statuses, links))
 }
 
-fn check_contents(layout: &Layout, track: &Track, status: &mut Status) -> Result<()> {
-    if let (Snapshot::File(stamp), ContentHashes::File(expected)) = (&track.snapshot, &track.hashes)
-    {
-        let actual = digest::file(&layout.path(&track.path)?)?;
-        if &actual != expected {
-            status.state = FileState::Modified;
-            status.file_digest = Some((stamp.clone(), actual));
-        }
-    } else if !same_contents(layout, track)? {
-        status.state = FileState::Modified;
-    }
-    Ok(())
-}
-
 pub(super) fn local_state(layout: &Layout, track: &Track) -> Result<FileState> {
-    inspect_track(layout, track, false)
-}
-
-fn inspect_track(layout: &Layout, track: &Track, invalid_as_modified: bool) -> Result<FileState> {
-    let target = layout.path(&track.path)?;
-    Ok(match (&track.snapshot, entry_metadata(&target)?) {
-        (_, None) => FileState::Missing,
-        _ if track.restored_from.is_some() => FileState::Modified,
-        (Snapshot::File(previous), Some((EntryKind::File, metadata)))
-            if Stamp::from_metadata(&metadata)? == *previous =>
-        {
-            FileState::Clean
-        }
-        (Snapshot::Bundle(previous), Some((EntryKind::Directory, _)))
-            if let Some(manifest) = zip_bundle::manifest_path(&target)?
-                && match zip_bundle::collect(&target, &manifest) {
-                    Err(Error::Invalid(_)) if invalid_as_modified => false,
-                    members => members?.iter().map(|(member, _)| member).eq(previous),
-                } =>
-        {
-            FileState::Clean
-        }
-        _ => FileState::Modified,
-    })
+    inspect_track(layout, track, false, false).map(|(state, _)| state)
 }
 
 pub(super) fn clean_contents(layout: &Layout, track: &Track) -> Result<bool> {
-    Ok(matches!(local_state(layout, track)?, FileState::Clean) && same_contents(layout, track)?)
+    inspect_track(layout, track, false, true).map(|(state, _)| matches!(state, FileState::Clean))
 }
 
-fn same_contents(layout: &Layout, track: &Track) -> Result<bool> {
-    let path = layout.path(&track.path)?;
-    match &track.hashes {
-        ContentHashes::File(hash) => Ok(digest::file(&path)? == *hash),
-        ContentHashes::Bundle(hashes) => {
-            for (member, hash) in hashes {
-                if digest::file(&checked_join(&path, member)?)? != *hash {
-                    return Ok(false);
-                }
+fn inspect_track(
+    layout: &Layout,
+    track: &Track,
+    invalid_as_modified: bool,
+    verify_contents: bool,
+) -> Result<(FileState, Option<(Stamp, Blake3Hash)>)> {
+    let target = layout.path(&track.path)?;
+    match (&track.snapshot, &track.hashes, entry_metadata(&target)?) {
+        (_, _, None) => return Ok((FileState::Missing, None)),
+        _ if track.restored_from.is_some() => return Ok((FileState::Modified, None)),
+        (Snapshot::File(stamp), ContentHashes::File(hash), Some((EntryKind::File, metadata)))
+            if Stamp::from_metadata(&metadata)? == *stamp =>
+        {
+            if let Some(actual) = verify_contents.then(|| digest::file(&target)).transpose()?
+                && &actual != hash
+            {
+                return Ok((FileState::Modified, Some((stamp.clone(), actual))));
             }
-            Ok(true)
+        }
+        (
+            Snapshot::Bundle(previous),
+            ContentHashes::Bundle(hashes),
+            Some((EntryKind::Directory, _)),
+        ) if let Some(manifest) = zip_bundle::manifest_path(&target)? => {
+            let members = match zip_bundle::collect(&target, &manifest) {
+                Err(Error::Invalid(_)) if invalid_as_modified => {
+                    return Ok((FileState::Modified, None));
+                }
+                result => result?,
+            };
+            if !members.iter().map(|(member, _)| member).eq(previous)
+                || verify_contents && !same_bundle_contents(&members, hashes)?
+            {
+                return Ok((FileState::Modified, None));
+            }
+        }
+        _ => return Ok((FileState::Modified, None)),
+    }
+    Ok((FileState::Clean, None))
+}
+
+fn same_bundle_contents(members: &[ScannedMember], hashes: &MemberHashes) -> Result<bool> {
+    for (member, hash) in hashes {
+        let Ok(index) = members.binary_search_by(|(entry, _)| entry.path.cmp(member)) else {
+            return Ok(false);
+        };
+        let source = &members[index].1;
+        zip_bundle::check_source(source, member.depth())?;
+        if digest::file(source)? != *hash {
+            return Ok(false);
         }
     }
+    Ok(true)
 }

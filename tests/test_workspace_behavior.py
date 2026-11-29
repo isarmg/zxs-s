@@ -2060,3 +2060,29 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual(t.cli(t.b, "status")["entries"], unchanged)
         self.assertEqual(list(backups.glob("**/*")), before)
         self.assertEqual(self.checkout(cid, t.b, "--version", 2)["version"], 2)
+
+    def test_directory_commit_reports_stale_empty_folder_without_blocking_tracked_edits(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        source, destination = "/disk1/Docs", "/disk1/DOCS"
+        cid = self.create(source, "note.txt", b"original")["container"]["container_id"]
+        local = t.b / self.checkout(cid)["local"]
+        t.http("PATCH", "/folders", 200, {"from": source, "to": destination})
+
+        local.write_bytes(b"unpublished edit")
+        empty = local.parent / "NewEmpty"
+        empty.mkdir()
+        with ui(t.b, t.config) as action:
+            report = action("commit_directory", directory=source[1:])
+
+        self.assertEqual((report["committed"], report["created_folders"], report["remaining"]), (1, 0, 0))
+        issue, = report["issues"]
+        self.assertEqual(issue["path"], empty.relative_to(t.b).as_posix())
+        self.assertIn(f"folder already exists as {destination}", issue["reason"])
+        self.assertEqual(self.detail(cid)["container"]["folder"], destination)
+        payload, _ = t.http("GET", f"/containers/{cid}/versions/2/payload", 200)
+        self.assertEqual(payload, b"unpublished edit")
+        self.assertFalse((t.data / destination[1:] / empty.name).exists())
+        self.assertFalse((t.data / source[1:]).exists())
+        self.assertTrue(empty.is_dir())
+        self.assertEqual(local.read_bytes(), b"unpublished edit")

@@ -415,19 +415,45 @@ fn ignored_bundle_files_do_not_prevent_moving_the_directory() -> Result<()> {
     let bundle = root.join("disk1/project.zip");
     fs::create_dir_all(&bundle)?;
     fs::write(bundle.join(".zxsignore"), b"*.local\n")?;
+    let filename = "Cafe\u{301}.txt";
+    let member = bundle.join(filename);
+    fs::write(&member, b"tracked")?;
+    let modified = fs::metadata(&member)?.modified()?;
     let workspace = Workspace::open(&root)?;
     let mut track = fixture_track(
         "disk1/project.zip",
         Snapshot::Bundle(required_members(&bundle)?),
     )?;
-    track.hashes = ContentHashes::Bundle(MemberHashes::from([(
-        LocalPath::parse(".zxsignore")?,
-        crate::store::digest::file(&bundle.join(".zxsignore"))?,
-    )]));
+    track.hashes = ContentHashes::Bundle(MemberHashes::from([
+        (
+            LocalPath::parse(".zxsignore")?,
+            crate::store::digest::file(&bundle.join(".zxsignore"))?,
+        ),
+        (
+            LocalPath::parse(filename)?,
+            crate::store::digest::file(&member)?,
+        ),
+    ]));
     workspace.db.save_track(&track, None)?;
     fs::write(bundle.join("draft.local"), b"local data")?;
     let target = LocalPath::parse("disk1/renamed.zip")?;
+    let file = fs::OpenOptions::new().write(true).open(&member)?;
+    fs::write(&member, b"changed")?;
+    file.set_modified(modified)?;
+    assert!(matches!(
+        super::inspect::local_state(&workspace.layout, &track)?,
+        FileState::Clean
+    ));
+    assert!(workspace.relocate(&mut track, &target).is_err());
+    assert_eq!(fs::read(&member)?, b"changed");
+    fs::write(&member, b"tracked")?;
+    file.set_modified(modified)?;
+    drop(file);
     workspace.relocate(&mut track, &target)?;
+    assert_eq!(
+        fs::read(root.join("disk1/renamed.zip").join(filename))?,
+        b"tracked"
+    );
     assert_eq!(
         fs::read(root.join("disk1/renamed.zip/draft.local"))?,
         b"local data"

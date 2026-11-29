@@ -146,7 +146,7 @@ fn missing_folders(
                     .collect();
                 paths.retain(|path| !existing.contains(path.as_str()));
             }
-            Err(Error::Remote { status: 404, .. }) => {}
+            Err(Error::Remote { status, .. }) if [404, 409].contains(&status) => {}
             Err(error) => return Err(error),
         }
     }
