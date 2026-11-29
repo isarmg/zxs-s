@@ -105,6 +105,40 @@ test("a stale workspace deletion asks again before recycling the newer version",
   assert.deepEqual([tracked.path, tracked.state, tracked.version], [folder + "/" + name, "missing", 1]);
 });
 
+test("sync deletion reports a file restored locally while confirmation is open", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror } = fixture;
+  const [original] = fixture.list("/" + folder);
+  const local = join(mirror, folder, original.name);
+  fixture.cli(mirror, "checkout", original.container_id);
+  await rm(local);
+  await fixture.updateOriginal("updated from another workspace");
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const details = [];
+  page.on("request", request => {
+    if (request.url().endsWith("/api") && request.postDataJSON().action === "detail") details.push(request);
+  });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await button("disk0").click();
+  await button("资料").click();
+  await button("同步删除").click();
+  await dialog.getByText(/回收服务器上的 v1/).waitFor();
+
+  await writeFile(local, "restored local contents");
+  await dialog.getByRole("button", { name: "移入回收站", exact: true }).click();
+  await dialog.getByRole("alert").getByText(/仅适用于本地已缺失/).waitFor();
+  await dialog.getByText(/回收服务器上的 v1/).waitFor();
+  assert.equal(details.length, 0);
+  assert.equal(await readFile(local, "utf8"), "restored local contents");
+  assert.equal(fixture.list("/" + folder)[0].latest_version, 2);
+  assert.deepEqual(fixture.cli(mirror, "recycle", "ls").entries, []);
+});
+
 test("a stale sync-delete confirmation cannot recycle a replacement with the same version", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, source } = fixture;

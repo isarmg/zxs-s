@@ -1613,7 +1613,22 @@ test("desktop tag filtering keeps saved tags with and without spaces distinct", 
   const button = name => page.getByRole("button", { name, exact: true });
   const rows = page.locator("#rows tr");
   const filter = page.getByRole("textbox", { name: "按标签筛选" });
+  const search = page.getByRole("searchbox", { name: "搜索文件名" });
+  const focused = control => control.evaluate(node => node === document.activeElement);
   await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").waitFor();
+  await page.keyboard.press("/");
+  assert.ok(await focused(search));
+  await page.keyboard.press("Tab");
+  assert.ok(await focused(filter));
+  await page.keyboard.press("Tab");
+  assert.ok(await focused(button("刷新")));
+  await button("工作区").click();
+  await page.keyboard.press("/");
+  assert.ok(await focused(search));
+  await page.keyboard.press("Tab");
+  assert.ok(await focused(button("刷新")));
+  await button("文件").click();
   await button("disk0").waitFor();
   for (const [label, included, excluded] of [[spacedTag, original.name, other], [tag, other, original.name]]) {
     const listing = page.waitForResponse(result => {
@@ -1629,7 +1644,11 @@ test("desktop tag filtering keeps saved tags with and without spaces distinct", 
   }
   await filter.fill("");
   await button("disk0").waitFor();
-  await page.getByRole("searchbox", { name: "搜索文件名" }).fill(" 原件 ");
+  const form = page.locator("#filters");
+  await form.evaluate(node => node.addEventListener("submit", () => { node.dataset.submitted = "true"; }, { once: true }));
+  await search.fill(" 原件 ");
+  await search.press("Enter");
+  assert.equal(await form.getAttribute("data-submitted"), "true");
   await button(original.name).waitFor();
   assert.equal(await button(other).count(), 0);
 });

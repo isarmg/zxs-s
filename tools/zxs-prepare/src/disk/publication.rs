@@ -101,11 +101,26 @@ impl Disk {
             .iter()
             .map(|name| paths::key(name))
             .collect::<BTreeSet<_>>();
-        if paths::entries(&self.root, true)?.into_iter().any(|entry| {
-            entry.kind != EntryKind::Directory || !remaining.remove(&paths::key(&entry.name))
-        }) || !remaining.is_empty()
-        {
-            return Err(invalid("切换时发现磁盘根目录有变动，请保留原件与暂存"));
+        let changed = || invalid("切换时发现磁盘根目录有变动，请保留原件与暂存");
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| invalid(format!("目录含非 UTF-8 名称 {}", self.root.display())))?;
+            if name == paths::SYSTEM {
+                continue;
+            }
+            #[cfg(not(windows))]
+            let directory = entry.file_type()?.is_dir();
+            #[cfg(windows)]
+            let directory = paths::kind(&entry.metadata()?) == EntryKind::Directory;
+            if !directory || !remaining.remove(&paths::key(&name)) {
+                return Err(changed());
+            }
+        }
+        if !remaining.is_empty() {
+            return Err(changed());
         }
         Ok(())
     }

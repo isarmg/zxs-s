@@ -106,7 +106,7 @@ export function syncDelete(app, entry, expected = entry.version) {
         const args = { path: entry.path, expected_version: expected, expected_container: entry.container_id };
         if (await update(app, "sync_delete", args)) show("原文件容器已移入回收站。");
       } catch (error) {
-        if (error.status !== 409 || !canReport()) throw error;
+        if (error.code !== "remote_conflict" || !canReport()) throw error;
         const detail = await api("detail", { id: entry.container_id }, expectedTarget);
         if (detail.container.latest_version === expected) throw error;
         if (expectedTarget === target && canReport()) syncDelete(app, entry, detail.container.latest_version);
