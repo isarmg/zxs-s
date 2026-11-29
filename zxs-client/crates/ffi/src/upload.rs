@@ -57,7 +57,7 @@ impl CommitFile {
         let mut file = UploadFile::open(&self.file)?;
         let outcome = match self.target {
             Target::New { folder, name, tags } => match FileName::parse(name) {
-                Ok(name) => create(&remote, &mut file, &NewContainer { folder, name, tags }),
+                Ok(name) => create(&remote, &mut file, folder, name, tags),
                 Err(_) => Ok(invalid_name()),
             },
             Target::Version {
@@ -78,7 +78,14 @@ impl CommitFile {
                 }
             }
             Target::Photo(photo) => photo.upload(&remote, &mut file),
-        }?;
+        }
+        .map_err(|error| match error {
+            Error::Remote { status: 404, .. } => Error::Remote {
+                status: 404,
+                message: "目标目录已被移动或删除，请刷新列表并重新选择目录。".into(),
+            },
+            error => error,
+        })?;
         Ok(serde_json::to_value(outcome)?)
     }
 }
@@ -92,9 +99,17 @@ pub(super) fn invalid_name() -> Outcome {
 pub(super) fn create(
     remote: &Remote,
     file: &mut UploadFile,
-    params: &NewContainer,
+    folder: FolderPath,
+    name: FileName,
+    tags: Vec<String>,
 ) -> Result<Outcome> {
-    let result = remote.create(params, file);
+    let params = NewContainer {
+        folder,
+        name,
+        tags,
+        require_folder: true,
+    };
+    let result = remote.create(&params, file);
     finish(file, result, || {
         remote.find_name(&params.folder, &params.name)
     })

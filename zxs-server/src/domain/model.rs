@@ -89,6 +89,8 @@ pub struct NewContainer {
     pub name: FileName,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub require_folder: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

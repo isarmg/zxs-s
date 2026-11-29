@@ -151,6 +151,36 @@ class TransferBehavior(ServerCase):
                 self.assertEqual(self.detail(cid)["versions"], [original["version"]])
                 self.assertEqual(local.read_bytes(), b"unpublished local edit")
 
+    def test_upload_requiring_existing_directory_rechecks_before_publication(self):
+        t = self.zxs
+        source, target = "/disk1/Selected", "/disk1/Moved"
+        cid = self.create(source + "/notes", "existing.txt", b"existing file")["container"]["container_id"]
+        params = {"folder": source + "/notes", "name": "note.txt", "require_folder": True}
+        auth = {"Authorization": f"Bearer {t.token}"}
+        headers = upload_headers(params) | auth | {"Content-Length": "4"}
+        stage = t.data / "disk1/.zxs/staging"
+        with context_connection(t.port) as upload:
+            upload.putrequest("POST", "/containers")
+            for name, value in headers.items():
+                upload.putheader(name, value)
+            upload.endheaders(b"ne")
+            deadline = monotonic() + 5
+            while not any(stage.glob("*/version/note.txt")):
+                self.assertLess(monotonic(), deadline, "upload did not reach staging")
+                sleep(.025)
+
+            t.http("PATCH", "/folders", 200, {"from": source, "to": target})
+            upload.send(b"xt")
+            reply = upload.getresponse()
+            self.assertEqual(reply.status, 404, reply.read())
+
+        self.assertFalse((t.data / "disk1/Selected").exists())
+        self.assertFalse(list(stage.iterdir()))
+        self.assertEqual(self.detail(cid)["container"]["folder"], target + "/notes")
+        saved, _ = t.http("POST", "/containers", 201, b"next", upload_headers(params | {"folder": target + "/notes"}))
+        item = saved["container"]["container_id"]
+        self.assertEqual(t.http("GET", f"/containers/{item}/versions/1/payload", 200)[0], b"next")
+
     def test_cross_disk_move_waits_for_an_accepted_upload(self):
         t = self.zxs
         t.cli(t.a, "login", t.endpoint)

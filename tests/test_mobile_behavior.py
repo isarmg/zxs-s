@@ -97,6 +97,7 @@ class MobileBehavior(ServerCase):
         source = t.root / "selected"
         target = {"connection": self.connection, "file": str(source),
                   "folder": "/disk1/Photos", "name": "ΔΙΑΚΟΠΕΣ.jpg"}
+        t.http("POST", "/folders", 201, {"folder": target["folder"]})
         source.write_bytes(b"first photo")
         first = mobile_photo(self.call, **target)["commit"]["container"]
         source.write_bytes(b"another photo")
@@ -456,6 +457,32 @@ class MobileBehavior(ServerCase):
         self.assertEqual(self.detail(original["container_id"])["container"], moved)
         self.assertEqual(t.http("GET", f"/containers/{original['container_id']}/versions/1/payload", 200)[0], b"existing")
 
+    def test_upload_after_folder_move_requires_selecting_the_current_directory(self):
+        t = self.zxs
+        source = t.root / "selected"
+        for kind, name, contents in (("new", "report.txt", b"mobile document"), ("photo", "camera.png", PHOTO_PNG)):
+            with self.subTest(kind=kind):
+                old = f"/disk1/{kind}"
+                current = f"/disk2/{kind}"
+                t.http("POST", "/folders", 201, {"folder": old})
+                self.assertEqual(self.call("browse", connection=self.connection, folder=old)["folder"], old)
+                source.write_bytes(contents)
+                t.http("PATCH", "/folders", 200, {"from": old, "to": current})
+
+                progress = []
+                request = {"connection": self.connection, "file": str(source), "progress": progress}
+                target = {"kind": kind, "folder": old, "name": name}
+                failed = self.call("commit_file", **request, target=target, status=404)
+                self.assertIn("刷新列表并重新选择目录", failed["error"])
+                self.assertEqual(progress, [])
+                t.http("GET", f"/folders?folder={old}", 404)
+                self.assertEqual(self.listing(folder=current)["containers"], [])
+
+                saved = self.call("commit_file", **request, target=target | {"folder": current})["commit"]
+                self.assertEqual(saved["container"]["folder"], current)
+                cid = saved["container"]["container_id"]
+                self.assertEqual(t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0], contents)
+
     def test_version_preflight_and_cache_progress(self):
         t = self.zxs
         first = self.create("/disk1", "note.txt", b"v1")["container"]
@@ -678,6 +705,7 @@ class MobileBehavior(ServerCase):
         contents = b"photo in the selected folder"
         source.write_bytes(contents)
         target = {"kind": "photo", "name": source.name, "folder": "/disk1/Photos"}
+        t.http("POST", "/folders", 201, {"folder": target["folder"]})
         request = {"connection": self.connection, "file": str(source)}
         first = self.call("commit_file", **request, target=target)["commit"]["container"]
         cid = first["container_id"]

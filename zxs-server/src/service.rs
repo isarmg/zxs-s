@@ -145,12 +145,12 @@ impl State {
 
     fn available(
         &self,
-        folder: &FolderPath,
-        name: &FileName,
+        target: (&FolderPath, &FileName),
         except: Option<&ContainerId>,
+        require_folder: bool,
     ) -> Result<()> {
-        self.store.paths.data_disk(folder)?;
-        self.db.check_container(folder, name, except)
+        self.store.paths.data_disk(target.0)?;
+        self.db.check_container(target, except, require_folder)
     }
 }
 

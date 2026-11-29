@@ -137,6 +137,7 @@ fn collect(dir: &Path, folder: &FolderPath, items: &mut Import) -> Result<()> {
                     folder: folder.clone(),
                     name,
                     tags: Vec::new(),
+                    require_folder: false,
                 },
             ));
         } else {

@@ -343,12 +343,7 @@ fn new_container(
         .or_else(|| original.map(|container| &container.folder))
     {
         Some(folder) => folder.clone(),
-        None => match local.parent() {
-            Some(parent) if !parent.is_root() => {
-                FolderPath::parse(format!("/{}", parent.as_str()))?
-            }
-            _ => FolderPath::root(),
-        },
+        None => local.parent().as_ref().unwrap_or(local).remote_folder()?,
     };
     let name = match (&request.name, original) {
         (Some(name), _) => name.clone(),
@@ -365,5 +360,10 @@ fn new_container(
     } else {
         request.tags.clone()
     };
-    Ok(NewContainer { folder, name, tags })
+    Ok(NewContainer {
+        folder,
+        name,
+        tags,
+        require_folder: false,
+    })
 }

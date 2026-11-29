@@ -266,7 +266,7 @@
 | # | 接口 | 核心语义与状态码 |
 | :-: | :--- | :--- |
 | **1** | `POST /sessions`<br>`DELETE /sessions/current` | Argon2id 校验口令签发永不过期的 256-bit 内存 Bearer Token；主动登出销毁当前内存会话并清除本地保存的密码（重试遇 `401` 视为已登出）。 |
-| **2** | `POST /containers` | `Zxs-Params: { folder, name, tags }`（禁止 `folder == "/"`），流式落目标盘暂存并发布 `v1`；冲突返 `409` 并提示已占用路径的实际拼写。 |
+| **2** | `POST /containers` | `Zxs-Params: { folder, name, tags, require_folder? }`（禁止 `folder == "/"`），流式落目标盘暂存并发布 `v1`。默认允许补齐父目录。`require_folder: true` 时，接收正文前和发布前均要求目标目录存在且拼写一致，缺失返 `404`，冲突返 `409` 并提示实际拼写。 |
 | **3** | `POST /containers/{id}/versions` | `Zxs-Params: { expected_version, expected_path? }`，流式发布 `latest_version + 1`。版本或指定的完整容器路径不匹配，以及上传期间容器移动或改名，均返 `409`。 |
 | **4** | `PATCH /containers/{id}` | JSON `{ folder?, name?, tags? }`（目标禁止 `"/"`）；无实际变化直接返原摘要且保留 `updated_at`；同盘单次 `rename`，跨盘自动预拷切换（盘满返 `507`）。 |
 | **5** | `GET /containers`<br>`GET /containers/{id}` | • 列表分页：`?folder=&recursive=&tag=&q=&cursor=&limit=` 按 `(folder_key, name_key, id)` 升序返 `{ containers, next_cursor }`（`folder` 默认精确筛选，`/` 返空；配 `recursive=true` 含子树；省略则跨全盘检索；查询按 NFC+小写归一化；摘要含 `latest_blake3` 不含 `size`；翻页改名重复 ID 时前端以新项替换旧行）。<br>• 批量核对：`?ids=<id1>,<id2>`（单独使用，最多 100 个，缺项省略）。<br>• 详情：返回容器与升序 `versions`（含各版 `size` 与 `blake3`）。 |
@@ -352,7 +352,7 @@
   * 普通音视频 `open` 返回 `/payload` URL 与当前 Bearer 头（使用提交时媒体类型），直交 iOS `AVPlayer` / Android `VideoView` 原生流播。关闭播放器直接返回原列表，已加载内容可继续浏览。
   * 仅在登录确认口令错误时清除已存凭据；主动退出清除本地凭据并最多用 2 秒尝试一次远端注销；iOS 存 Keychain，Android 存 Keystore AES-256-GCM 并接入 `OnBackInvokedCallback`。
 * **文件、版本与相册上传**：
-  * 数据盘及子目录右下角提供「上传」菜单（上传文件 / 上传照片和视频）；已有文件更多菜单提供「上传新版本」（单选，按容器 ID 与当时版本号提交）；ZIP 整件上传。App 逐项暂存私有临时目录，处理完即释放；单失败项可单独重试（来源失效提示重选）。
+  * 数据盘及子目录右下角提供「上传」菜单（上传文件 / 上传照片和视频）。两类上传都要求当前目录仍存在，目录移动或改名后提示重新选择。已有文件更多菜单提供「上传新版本」（单选，按容器 ID 与当时版本号提交）。ZIP 整件上传。App 逐项暂存私有临时目录，处理完即释放；单失败项可单独重试（来源失效提示重选）。
   * 复用桌面冲突查询与 BLAKE3 认领规则：同内容认领，异内容逐项提示追加（用确认版本号）/ 改名另存 / 跳过；原容器已被回收、源名或另存名不合规时均支持当前批次改名重试；手工另存严格使用输入名。同名冲突回查要求目标目录的拼写与当前服务器一致。
   * **相册上传防重名**：按 `name`、`name (2)`、`name (3)`… 先查同名候选比对 `latest_blake3`（摘要相同须按目录拼写与文件名复查仍匹配才跳过）；需上传时才读子目录避让占用名并取首个空闲名；单项失败不阻断同批其余项。
 

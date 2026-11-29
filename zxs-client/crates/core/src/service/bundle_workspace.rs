@@ -22,12 +22,17 @@ impl Workspace {
         let name = zip_bundle::bundle_name(&FileName::parse(local.name())?)?;
         let target = parent.child(&name)?;
         let key = file_name_key(target.as_str());
-        if remote.find_name(&parent, &name)?.is_some()
-            || remote
-                .children(&parent)?
-                .iter()
-                .any(|child| file_name_key(child.folder.as_str()) == key)
-        {
+        let occupied = match remote.folders(&parent) {
+            Ok(page) => {
+                page.folders
+                    .iter()
+                    .any(|child| file_name_key(child.folder.as_str()) == key)
+                    || remote.find_name(&parent, &name)?.is_some()
+            }
+            Err(Error::Remote { status: 404, .. }) => false,
+            Err(error) => return Err(error),
+        };
+        if occupied {
             return Err(Error::LocalConflict(format!("远端路径 {target} 已被占用")));
         }
         let path = self.layout.path(&local)?;
@@ -115,7 +120,7 @@ pub(super) fn bundle_parent(local: &LocalPath, disk_check: Option<&Remote>) -> R
         .parent()
         .filter(|path| !path.is_root())
         .ok_or_else(|| invalid("目录包须在已登记的数据盘内创建，已忽略 .zxsignore"))?;
-    let folder = FolderPath::parse(format!("/{}", parent.as_str()))?;
+    let folder = parent.remote_folder()?;
     disk_check.map_or(Ok(()), |remote| remote.check_disk(&folder))?;
     Ok(folder)
 }

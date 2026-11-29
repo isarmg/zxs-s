@@ -191,17 +191,6 @@ impl Db {
         })
     }
 
-    pub fn check_container(
-        &self,
-        folder: &FolderPath,
-        name: &FileName,
-        except: Option<&ContainerId>,
-    ) -> Result<()> {
-        let read = self.read()?;
-        let tx = read.unchecked_transaction()?;
-        paths::container_target(&tx, folder, name, except)
-    }
-
     pub fn check_new_folder(&self, folder: &FolderPath) -> Result<()> {
         let read = self.read()?;
         paths::folder_target(&read, folder, None)

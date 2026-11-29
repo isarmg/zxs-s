@@ -42,7 +42,7 @@ impl Workspace {
         if directory.is_root() {
             return Err(invalid("请进入数据盘或子目录再提交"));
         }
-        let folder = remote_folder(&directory)?;
+        let folder = directory.remote_folder()?;
         remote.check_disk(&folder)?;
         match kind(&self.layout.path(&directory)?)? {
             None => return Ok(DirectoryCommitReport::default()),
@@ -126,14 +126,10 @@ impl Workspace {
             return Ok(false);
         }
         let (_, created) = remote.create_folder(&Folder {
-            folder: remote_folder(path)?,
+            folder: path.remote_folder()?,
         })?;
         Ok(created)
     }
-}
-
-fn remote_folder(path: &LocalPath) -> Result<FolderPath> {
-    FolderPath::parse(format!("/{}", path.as_str()))
 }
 
 fn missing_folders(
@@ -144,12 +140,10 @@ fn missing_folders(
     if !paths.is_empty() {
         match remote.descendant_folders(scope) {
             Ok(page) => {
-                let mut existing = BTreeSet::from([scope.as_str().trim_start_matches('/')]);
-                existing.extend(
-                    page.folders
-                        .iter()
-                        .map(|entry| entry.folder.as_str().trim_start_matches('/')),
-                );
+                let existing: BTreeSet<_> = std::iter::once(scope)
+                    .chain(page.folders.iter().map(|entry| &entry.folder))
+                    .map(|folder| folder.as_str().trim_start_matches('/'))
+                    .collect();
                 paths.retain(|path| !existing.contains(path.as_str()));
             }
             Err(Error::Remote { status: 404, .. }) => {}

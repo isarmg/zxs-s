@@ -1,9 +1,7 @@
 use std::collections::BTreeSet;
 
 use serde::Deserialize;
-use zxs_core::{
-    Error, FileName, Filter, FolderPath, NewContainer, Remote, Result, UploadFile, invalid,
-};
+use zxs_core::{FileName, Filter, FolderPath, Remote, Result, UploadFile, invalid};
 
 use super::upload::{self, Outcome};
 
@@ -47,11 +45,7 @@ impl Photo {
             };
             filter.cursor = Some(cursor);
         }
-        let children = match remote.folders(&self.folder) {
-            Ok(page) => page.folders,
-            Err(Error::Remote { status: 404, .. }) => Vec::new(),
-            Err(error) => return Err(error),
-        };
+        let children = remote.folders(&self.folder)?.folders;
         occupied.extend(children.iter().filter_map(|folder| {
             let (_, name) = folder.folder.as_str().rsplit_once('/')?;
             names.index(&FileName::parse(name).ok()?.key())
@@ -59,12 +53,8 @@ impl Photo {
         let mut index = 1;
         loop {
             if !occupied.contains(&index) {
-                let params = NewContainer {
-                    folder: self.folder.clone(),
-                    name: names.candidate(index)?,
-                    tags: Vec::new(),
-                };
-                let outcome = upload::create(remote, file, &params)?;
+                let name = names.candidate(index)?;
+                let outcome = upload::create(remote, file, self.folder.clone(), name, Vec::new())?;
                 if !matches!(outcome, Outcome::Conflict { .. }) {
                     return Ok(outcome);
                 }

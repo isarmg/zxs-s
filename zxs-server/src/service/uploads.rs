@@ -19,7 +19,7 @@ pub struct UploadHeaders {
 }
 
 enum Base {
-    Create,
+    Create(bool),
     Append(VersionNum),
 }
 
@@ -43,7 +43,8 @@ impl State {
         let (container, base, write) = self.read_publication(|| {
             let (container, base, expected_path) = match intent {
                 UploadIntent::Create(params) => {
-                    (self.prepare_new(params.clone())?, Base::Create, None)
+                    let container = self.prepare_new(params.clone())?;
+                    (container, Base::Create(params.require_folder), None)
                 }
                 UploadIntent::Append(id, params) => {
                     let container = self.container(id)?;
@@ -67,7 +68,7 @@ impl State {
             Ok((container, base, write))
         })?;
         let next = match base {
-            Base::Create => VersionNum::FIRST,
+            Base::Create(_) => VersionNum::FIRST,
             Base::Append(_) => container.latest_version.next()?,
         };
         let disk = self.store.paths.data_disk(&container.folder)?;
@@ -103,7 +104,7 @@ impl State {
     }
 
     fn prepare_new(&self, params: NewContainer) -> Result<Container> {
-        self.available(&params.folder, &params.name, None)?;
+        self.available((&params.folder, &params.name), None, params.require_folder)?;
         let created_at = now();
         Ok(Container {
             id: new_container_id()?,
@@ -147,8 +148,8 @@ impl State {
 
     fn publication_target(&self, container: &Container, base: &Base) -> Result<Container> {
         match base {
-            Base::Create => {
-                self.available(&container.folder, &container.name, None)?;
+            Base::Create(require_folder) => {
+                self.available((&container.folder, &container.name), None, *require_folder)?;
                 Ok(container.clone())
             }
             Base::Append(expected) => {

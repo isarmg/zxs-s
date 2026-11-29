@@ -42,7 +42,7 @@ impl State {
         let (previous, mut container, source, target, write) = self.read_publication(|| {
             let previous = self.container(id)?;
             let (container, source, target) = patch_target(&previous, patch)?;
-            self.available(&container.folder, &container.name, Some(id))?;
+            self.available((&container.folder, &container.name), Some(id), false)?;
             let write = self.writes.admit(&tx_id, &[&source, &target])?;
             Ok((previous, container, source, target, write))
         })?;
@@ -65,7 +65,7 @@ impl State {
                 ));
             }
             prepared?;
-            self.available(&container.folder, &container.name, Some(id))?;
+            self.available((&container.folder, &container.name), Some(id), false)?;
             let pending = Pending {
                 tx_id,
                 change: Change::Patch {
@@ -143,7 +143,7 @@ impl State {
         let (entry, mut container, write) = self.read_publication(|| {
             let entry = self.db.recycled(recycle_id)?;
             let container = entry.container.restore(restore);
-            self.available(&container.folder, &container.name, None)?;
+            self.available((&container.folder, &container.name), None, false)?;
             let path = container.folder.child(container.name.as_str())?;
             let write = self.writes.admit(&tx_id, &[&path])?;
             Ok((entry, container, write))
@@ -158,7 +158,7 @@ impl State {
                 })?;
         let published = self.serialize_publication(|| {
             self.db.recycled(recycle_id)?;
-            self.available(&container.folder, &container.name, None)?;
+            self.available((&container.folder, &container.name), None, false)?;
             container.updated_at = now();
             container.latest_blake3 = versions.last().map(|version| version.blake3.clone());
             let pending = Pending {

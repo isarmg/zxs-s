@@ -67,6 +67,8 @@ pub struct NewContainer {
     pub name: FileName,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_folder: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

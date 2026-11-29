@@ -658,6 +658,7 @@ def ffi(t):
     sample = t.root / "例.txt"
     sample.write_bytes(b"original")
     fields = {"connection": connection, "file": str(sample), "name": sample.name, "folder": "/disk1/手机"}
+    t.http("POST", "/folders", 201, {"folder": fields["folder"]})
     progress = []
     entry = mobile_photo(call, progress=progress, **fields)["commit"]["container"]
     assert progress[0] == (0, 0, 8, 0) and progress[-1][:3] == (0, 8, 8) and progress[-1][3] > 0

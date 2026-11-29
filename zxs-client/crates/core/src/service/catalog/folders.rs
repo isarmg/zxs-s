@@ -1,16 +1,8 @@
-use crate::domain::{Container, Error, FileName, Filter, Folder, FolderPath, Result, invalid};
+use crate::domain::{Container, FileName, Filter, FolderPath, Result, invalid};
 
 use crate::transport::Remote;
 
 impl Remote {
-    pub(crate) fn children(&self, path: &FolderPath) -> Result<Vec<Folder>> {
-        match self.folders(path) {
-            Ok(page) => Ok(page.folders),
-            Err(Error::Remote { status: 404, .. }) => Ok(Vec::new()),
-            Err(error) => Err(error),
-        }
-    }
-
     pub(crate) fn check_disk(&self, folder: &FolderPath) -> Result<()> {
         let disk = folder.disk()?;
         let expected = format!("/{disk}");

@@ -2,7 +2,9 @@ use std::{collections::BTreeMap, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Blake3Hash, Container, ContainerId, Error, FileName, Result, VersionNum, invalid};
+use super::{
+    Blake3Hash, Container, ContainerId, Error, FileName, FolderPath, Result, VersionNum, invalid,
+};
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(try_from = "String", into = "String")]
@@ -26,6 +28,10 @@ impl LocalPath {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+    pub(crate) fn remote_folder(&self) -> Result<FolderPath> {
+        let relative = if self.is_root() { "" } else { self.as_str() };
+        FolderPath::parse(format!("/{relative}"))
     }
     pub(crate) fn name(&self) -> &str {
         self.0.rsplit('/').next().unwrap_or_default()

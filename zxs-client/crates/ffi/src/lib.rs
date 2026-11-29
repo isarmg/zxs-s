@@ -137,10 +137,7 @@ pub unsafe extern "C" fn zxs_call_with_transfer(
         }),
         Err(_) => json!({ "ok": false, "status": 500, "error": "unexpected C ABI error" }),
     };
-    serde_json::to_vec(&value)
-        .ok()
-        .and_then(|bytes| CString::new(bytes).ok())
-        .map_or(ptr::null_mut(), CString::into_raw)
+    CString::new(value.to_string()).map_or(ptr::null_mut(), CString::into_raw)
 }
 
 /// Releases a response allocated by `zxs_call_with_transfer`.

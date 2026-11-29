@@ -19,6 +19,23 @@ impl Db {
         require_folder(&*self.read()?, path)
     }
 
+    pub fn check_container(
+        &self,
+        (folder, name): (&FolderPath, &FileName),
+        except: Option<&ContainerId>,
+        existing_folder: bool,
+    ) -> Result<()> {
+        let read = self.read()?;
+        let tx = read.unchecked_transaction()?;
+        let path = folder.child(name.as_str())?;
+        if existing_folder {
+            require_folder(&tx, folder)?;
+        } else {
+            ancestors(&tx, Some(folder.clone()))?;
+        }
+        container_slot(&tx, &path, except)
+    }
+
     pub fn prune_candidates(
         &self,
         keep: NonZeroUsize,
@@ -56,17 +73,6 @@ impl Db {
 pub(super) fn descendants(key: &str) -> (String, String) {
     let trimmed = key.trim_end_matches('/');
     (format!("{trimmed}/"), format!("{trimmed}0"))
-}
-
-pub(super) fn container_target(
-    conn: &Connection,
-    folder: &FolderPath,
-    name: &FileName,
-    except: Option<&ContainerId>,
-) -> Result<()> {
-    let path = folder.child(name.as_str())?;
-    ancestors(conn, Some(folder.clone()))?;
-    container_slot(conn, &path, except)
 }
 
 pub(super) fn container_slot(

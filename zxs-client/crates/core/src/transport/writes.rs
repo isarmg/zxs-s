@@ -197,17 +197,13 @@ impl Remote {
                 request = request.header("content-type", "application/json");
             }
             let request = request
-                .body(())
+                .body(encoded.as_deref().unwrap_or_default())
                 .map_err(|error| invalid(error.to_string()))?;
             let config = self.agent.configure_request(request).timeout_per_read(None);
             let request = config
                 .timeout_recv_body(self.agent.config().timeout_per_read())
                 .build();
-            match &encoded {
-                Some(body) => self.agent.run(request.map(|()| body.as_slice())),
-                None => self.agent.run(request),
-            }
-            .map_err(Into::into)
+            self.agent.run(request).map_err(Into::into)
         })?;
         checked(response)
     }
