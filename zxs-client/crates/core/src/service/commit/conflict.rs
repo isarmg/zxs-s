@@ -37,19 +37,11 @@ impl Workspace {
             let to = matches!(target, Target::New(_)).then(|| request.path.clone());
             return self.pull(job.remote, current.container_id, to);
         }
-        let tracked = current.container_id.clone();
         let conflict_target = match target {
-            Target::Existing(expected) => {
-                let path = current.folder.child(&current.name)?;
-                if current.folder != expected.folder || current.name != expected.name {
-                    return Err(Error::CommitConflict(
-                        format!("服务器上的文件已移至「{path}」，请确认新位置"),
-                        CommitTarget::At { tracked, path },
-                    ));
-                }
-                CommitTarget::At { tracked, path }
-            }
-            Target::New(_) => CommitTarget::SameName { same_name: tracked },
+            Target::Existing(expected) => confirmation(expected, &current)?,
+            Target::New(_) => CommitTarget::SameName {
+                same_name: current.container_id.clone(),
+            },
         };
         let already_present = job.file.matches_digest(&current.latest_blake3)?;
         if matches!(target, Target::New(_)) {
@@ -90,11 +82,29 @@ impl Workspace {
             return Ok(CommitOutcome::Committed(Box::new(commit)));
         }
         if matches!(request.on_conflict, ConflictChoice::Append) {
-            return self.send(job, &Target::Existing(&current));
+            let sent = self.send(job, &Target::Existing(&current));
+            if matches!(sent, Err(Error::Remote { status: 409, .. }))
+                && matches!(request.expected_container, Some(CommitTarget::At { .. }))
+            {
+                confirmation(&current, &job.remote.summary(&current.container_id)?)?;
+            }
+            return sent;
         }
         let message = error.map_or_else(|| "服务器上已有同名文件".into(), |err| err.to_string());
         Err(Error::CommitConflict(message, conflict_target))
     }
+}
+
+fn confirmation(expected: &Container, current: &Container) -> Result<CommitTarget> {
+    let path = current.folder.child(&current.name)?;
+    let tracked = current.container_id.clone();
+    if current.folder != expected.folder || current.name != expected.name {
+        return Err(Error::CommitConflict(
+            format!("服务器上的文件已移至「{path}」，请确认新位置"),
+            CommitTarget::At { tracked, path },
+        ));
+    }
+    Ok(CommitTarget::At { tracked, path })
 }
 
 pub(super) fn moved_error(track: &Track, path: FolderPath) -> Error {
@@ -107,15 +117,14 @@ pub(super) fn moved_error(track: &Track, path: FolderPath) -> Error {
 }
 
 pub(super) fn revision_error(track: &Track, container: &Container) -> Option<Error> {
-    let message = if track.version != container.latest_version {
+    let message = if track.version == container.latest_version {
+        revision_conflict(track.version, track.baseline_hash(), container)
+            .then(|| "远端同号版本内容已变更".into())?
+    } else {
         format!(
             "expected version {}, latest is {}",
             track.version, container.latest_version
         )
-    } else if revision_conflict(track.version, track.baseline_hash(), container) {
-        "远端同号版本内容已变更".into()
-    } else {
-        return None;
     };
     Some(Error::Remote {
         status: 409,

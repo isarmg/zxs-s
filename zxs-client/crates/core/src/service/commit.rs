@@ -152,14 +152,6 @@ impl Workspace {
             prior,
             file: contents.upload(scanned.and_then(|entry| entry.file_digest.clone()))?,
         };
-        if let Some(track) = prior
-            && matches!(track.snapshot, Snapshot::Bundle(_))
-            && matches!(contents.snapshot, Snapshot::File(_))
-        {
-            return Err(Error::LocalConflict(
-                "本地路径原为目录包，请检出后再提交目录".into(),
-            ));
-        }
         let target = match existing {
             Some((_, container)) => {
                 let target = Target::Existing(container);
@@ -210,12 +202,11 @@ impl Workspace {
         local: &LocalPath,
         expected: Option<&CommitTarget>,
     ) -> Result<Option<(Track, Container)>> {
-        let track = match expected {
-            Some(CommitTarget::Tracked(id) | CommitTarget::At { tracked: id, .. }) => {
-                self.track_at(local, Some(id))?
-            }
-            _ => self.db.track(local)?,
+        let expected_id = match expected {
+            Some(CommitTarget::Tracked(id) | CommitTarget::At { tracked: id, .. }) => Some(id),
+            _ => None,
         };
+        let track = self.track_at(local, expected_id)?;
         if matches!(expected, Some(CommitTarget::SameName { .. })) && track.is_some() {
             return Err(invalid("本地追踪对象已更换，请刷新工作区后重试"));
         }
@@ -248,6 +239,11 @@ impl Workspace {
         match kind(path)? {
             Some(EntryKind::File) => {
                 self.check_local_target(local, track.map(|track| &track.container_id))?;
+                if track.is_some_and(|track| matches!(track.snapshot, Snapshot::Bundle(_))) {
+                    return Err(Error::LocalConflict(
+                        "本地路径原为目录包，请检出后再提交目录".into(),
+                    ));
+                }
                 Ok(Contents {
                     path: path.into(),
                     snapshot: Snapshot::File(stamp(path)?),
@@ -355,11 +351,9 @@ fn new_container(
     } else {
         name
     };
-    let tags = if request.tags.is_empty() {
-        original.map_or_else(Vec::new, |c| c.tags.clone())
-    } else {
-        request.tags.clone()
-    };
+    let tags = original
+        .filter(|_| request.tags.is_empty())
+        .map_or_else(|| request.tags.clone(), |entry| entry.tags.clone());
     Ok(NewContainer {
         folder,
         name,

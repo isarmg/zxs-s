@@ -211,7 +211,6 @@ impl Remote {
     /// # Errors
     /// Returns an error if the directory cannot be created.
     pub fn create_folder(&self, folder: &super::Folder) -> Result<(super::Folder, bool)> {
-        folder.folder.require_child()?;
         let response = self.send_change(Method::POST, "/folders", Some(folder))?;
         let created = response.status().as_u16() == 201;
         Ok((decode(response)?, created))
@@ -228,7 +227,6 @@ impl Remote {
         folder: &super::FolderPath,
         recursive: bool,
     ) -> Result<super::Folder> {
-        folder.require_child()?;
         let path = super::folder_url(folder, recursive);
         self.change(Method::DELETE, &path, None::<&()>)
     }
