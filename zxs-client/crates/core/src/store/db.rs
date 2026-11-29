@@ -16,8 +16,13 @@ CREATE TABLE tracks(key TEXT PRIMARY KEY, data TEXT NOT NULL) STRICT;
 CREATE UNIQUE INDEX tracks_container ON tracks(json_extract(data, '$.container_id'));
 CREATE TABLE interrupted_checkout(id TEXT PRIMARY KEY, key TEXT UNIQUE NOT NULL, data TEXT NOT NULL) STRICT;";
 
-fn schema_version(connection: &Connection) -> Result<u32> {
-    Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
+fn index_version(connection: &Connection) -> Result<Option<u32>> {
+    Ok(connection.query_row(
+        "SELECT CASE WHEN user_version = 0 AND NOT EXISTS (SELECT 1 FROM sqlite_schema)
+                 THEN NULL ELSE user_version END FROM pragma_user_version",
+        [],
+        |row| row.get(0),
+    )?)
 }
 
 fn unsupported_index() -> crate::domain::Error {
@@ -41,10 +46,11 @@ impl Db {
             return Ok(None);
         }
         let connection = open_index(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        if schema_version(&connection)? != SCHEMA_VERSION {
-            return Err(unsupported_index());
+        match index_version(&connection)? {
+            Some(SCHEMA_VERSION) => Ok(Some(Self(connection))),
+            None => Ok(None),
+            _ => Err(unsupported_index()),
         }
-        Ok(Some(Self(connection)))
     }
 
     pub fn begin_read(&self) -> Result<rusqlite::Transaction<'_>> {
@@ -53,12 +59,9 @@ impl Db {
 
     pub fn open(path: &Path) -> Result<Self> {
         let connection = open_index(path, OpenFlags::default())?;
-        match schema_version(&connection)? {
-            SCHEMA_VERSION => {}
-            0 if !connection
-                .prepare("SELECT 1 FROM sqlite_schema LIMIT 1")?
-                .exists([])? =>
-            {
+        match index_version(&connection)? {
+            Some(SCHEMA_VERSION) => {}
+            None => {
                 connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
                 let tx = connection.unchecked_transaction()?;
                 tx.execute_batch(SCHEMA)?;
@@ -309,12 +312,43 @@ fn json(data: &impl Serialize) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Db, OpenFlags, SCHEMA, SCHEMA_VERSION, open_index};
+    use crate::{
+        domain::{Error, Result},
+        store::layout::TempDir,
+    };
+
+    #[test]
+    fn an_uncommitted_initial_schema_is_not_an_incompatible_index() -> Result<()> {
+        let temporary = TempDir::create(&std::env::temp_dir().canonicalize()?)?;
+        let index = temporary.child("workspace.sqlite");
+        let writer = open_index(&index, OpenFlags::default())?;
+        writer.execute_batch("PRAGMA journal_mode=WAL;")?;
+        let bootstrap = writer.unchecked_transaction()?;
+        bootstrap.execute_batch(SCHEMA)?;
+        bootstrap.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+
+        assert!(Db::read_only(&index)?.is_none());
+        bootstrap.commit()?;
+        assert!(Db::read_only(&index)?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn an_unversioned_index_with_existing_tables_is_rejected() -> Result<()> {
+        let temporary = TempDir::create(&std::env::temp_dir().canonicalize()?)?;
+        let index = temporary.child("workspace.sqlite");
+        let writer = open_index(&index, OpenFlags::default())?;
+        writer.execute_batch("CREATE TABLE previous(value TEXT);")?;
+
+        assert!(matches!(Db::read_only(&index), Err(Error::Invalid(_))));
+        assert!(matches!(Db::open(&index), Err(Error::Invalid(_))));
+        Ok(())
+    }
+
     #[cfg(windows)]
     #[test]
-    fn opens_long_windows_workspace_index_for_reading_and_writing() -> crate::domain::Result<()> {
-        use super::Db;
-        use crate::store::layout::TempDir;
-
+    fn opens_long_windows_workspace_index_for_reading_and_writing() -> Result<()> {
         let temporary = TempDir::create(&std::env::temp_dir().canonicalize()?)?;
         let segment = "資料".repeat(34);
         let directory = (0..6).fold(temporary.child("workspace"), |path, _| path.join(&segment));

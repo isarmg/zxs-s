@@ -8,6 +8,7 @@ const state = {
   listRequest: 0, detailRequest: 0, checkoutRequest: 0, sessionRequest: 0,
 };
 const app = { state, select, setConnection, load, detail, closeDetail };
+const shell = document.querySelector(".shell");
 let filterTimer;
 
 function setConnection(info, recovering = false) {
@@ -289,7 +290,7 @@ function moveFocus(event) {
 }
 
 function listKeys(event) {
-  if ($("form-dialog").open || event.altKey || event.metaKey || event.ctrlKey) return;
+  if (shell.inert || $("form-dialog").open || event.altKey || event.metaKey || event.ctrlKey) return;
   const inField = event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]");
   if (event.key === "Escape") {
     if (state.selectedFile) { event.preventDefault(); closeDetail(true); return; }
@@ -358,6 +359,10 @@ try {
     history.replaceState(null, "", "/");
   }
   setConnection(await api("session"));
+  shell.inert = false;
   if (!state.server) connect(app);
   await load();
-} catch (error) { report(error.message); }
+} catch (error) {
+  shell.inert = false;
+  report(error.message);
+}

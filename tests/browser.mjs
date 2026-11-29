@@ -271,6 +271,85 @@ test("refresh keeps an active history restore disabled until its download comple
   }
 });
 
+test("desktop actions wait for the session target without waiting for the first file listing", { timeout: 30_000 }, async t => {
+  const { browser, entrance, endpoint } = await startFixture(t);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const navigation = page.locator('button[data-view="workspace"]');
+  const requests = observeApi(page);
+  const session = Promise.withResolvers(), files = Promise.withResolvers();
+  const releaseSession = Promise.withResolvers(), releaseFiles = Promise.withResolvers();
+  await page.route("**/api", async route => {
+    const { action } = route.request().postDataJSON();
+    if (action !== "session" && action !== "list") return route.continue();
+    const response = await route.fetch();
+    if (action === "session") {
+      session.resolve(await response.json());
+      await releaseSession.promise;
+    } else {
+      files.resolve(response.status());
+      await releaseFiles.promise;
+    }
+    await route.fulfill({ response });
+  });
+  try {
+    await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+    const info = await session.promise;
+    assert.equal(info.server, endpoint);
+    assert.ok(info.target);
+    const { x, y, width, height } = await navigation.boundingBox();
+    await page.mouse.click(x + width / 2, y + height / 2);
+    assert.equal(await navigation.getAttribute("aria-current"), null);
+    assert.deepEqual(requests("browse_workspace"), []);
+    await page.keyboard.press("Tab");
+    assert.ok(await page.evaluate(() => !document.activeElement.closest(".shell")));
+
+    releaseSession.resolve();
+    assert.equal(await files.promise, 200);
+    const browse = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === "browse_workspace");
+    await button("工作区").click();
+    const response = await browse;
+    assert.equal(response.status(), 200);
+    assert.equal(await response.request().headerValue("x-zxs-target"), info.target);
+    await button("disk0").waitFor();
+    const remote = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === "list");
+    releaseFiles.resolve();
+    await (await remote).finished();
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal(await navigation.getAttribute("aria-current"), "page");
+    assert.equal(await page.locator("#crumbs [aria-current=location]").textContent(), "mirror");
+    assert.deepEqual(requests("browse_workspace"), [{ action: "browse_workspace", directory: "." }]);
+    assert.ok(await page.getByRole("dialog").isHidden());
+  } finally {
+    releaseSession.resolve();
+    releaseFiles.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
+test("desktop can refresh after the initial session read fails", { timeout: 30_000 }, async t => {
+  const { browser, entrance, endpoint } = await startFixture(t);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  let rejected = false;
+  await page.route("**/api", route => {
+    if (rejected || route.request().postDataJSON().action !== "session") return route.continue();
+    rejected = true;
+    return route.fulfill({ status: 502, json: { message: "fixture initial session unavailable" } });
+  });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("alert").getByText("fixture initial session unavailable").waitFor();
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await page.locator("#rows").getByRole("button", { name: "disk0", exact: true }).waitFor();
+  assert.equal(await page.locator("#server").textContent(), endpoint);
+  assert.ok(await dialog.isHidden());
+});
+
 test("desktop removes page titles and shows only version history in file details", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, source } = fixture;
