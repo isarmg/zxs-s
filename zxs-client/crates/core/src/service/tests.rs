@@ -378,6 +378,34 @@ fn recorded_snapshot_keeps_new_local_edits_dirty() -> Result<()> {
 }
 
 #[test]
+fn case_only_parent_moves_require_the_new_directory_spelling() -> Result<()> {
+    let temporary = TempDir::create(&std::env::temp_dir())?;
+    let root = temporary.child("workspace");
+    let old_folder = root.join("disk1/docs");
+    let new_folder = root.join("disk1/Docs");
+    fs::create_dir_all(&old_folder)?;
+    fs::write(old_folder.join("note"), b"tracked")?;
+    fs::write(old_folder.join("local"), b"private")?;
+    let workspace = Workspace::open(&root)?;
+    let old = LocalPath::parse("disk1/docs/note")?;
+    let revised = LocalPath::parse("disk1/Docs/note")?;
+    assert!(workspace.layout.mirror_destination(&old, &revised).is_err());
+    assert_eq!(fs::read(old_folder.join("local"))?, b"private");
+    assert_eq!(fs::read(old_folder.join("note"))?, b"tracked");
+
+    let transit = root.join("disk1/temporary");
+    fs::rename(&old_folder, &transit)?;
+    fs::rename(transit, &new_folder)?;
+    let resolved = workspace.layout.mirror_destination(&old, &revised)?;
+    assert_eq!(fs::read(&resolved)?, b"tracked");
+    assert_eq!(
+        resolved.parent(),
+        Some(workspace.layout.root.join("disk1/Docs").as_path())
+    );
+    Ok(())
+}
+
+#[test]
 fn tracked_paths_detect_case_insensitive_overlap() -> Result<()> {
     let temporary = TempDir::create(&std::env::temp_dir())?;
     let root = temporary.child("workspace");

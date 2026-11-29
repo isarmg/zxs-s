@@ -20,7 +20,7 @@ impl Workspace {
         self.require_outside_bundle(target.parent().as_ref())?;
         self.check_local_target(target, Some(&track.container_id))?;
         let case_only = track.path.eq_ignore_case(target);
-        let destination = self.layout.checkout_path(target, !case_only)?;
+        let destination = self.layout.mirror_destination(&track.path, target)?;
         if !case_only && kind(&destination)?.is_some() {
             return Err(Error::LocalConflict(format!(
                 "本地目标路径已存在 {}",

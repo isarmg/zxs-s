@@ -80,6 +80,14 @@ impl Layout {
         join_spelling(&self.root, path, path.as_str(), folder_depth)
     }
 
+    pub fn mirror_destination(&self, current: &LocalPath, target: &LocalPath) -> Result<PathBuf> {
+        if current.eq_ignore_case(target) {
+            join_spelling(&self.root, target, current.as_str(), target.depth() - 1)
+        } else {
+            self.checkout_path(target, true)
+        }
+    }
+
     pub fn staged(&self) -> Result<TempDir> {
         TempDir::create(&self.system)
     }

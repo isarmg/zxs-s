@@ -306,7 +306,7 @@ impl Workspace {
             }
             case_rename = moved.filter(|target| track.path.eq_ignore_case(target));
             if let Some(target) = &case_rename {
-                let path = self.layout.checkout_path(target, false)?;
+                let path = self.layout.mirror_destination(&track.path, target)?;
                 if path.try_exists()? && !same_existing_path(&path, &self.layout.path(&track.path)?)
                 {
                     return Err(Error::LocalConflict(format!(

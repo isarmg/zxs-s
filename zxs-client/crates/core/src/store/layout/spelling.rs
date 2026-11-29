@@ -36,10 +36,13 @@ pub(super) fn join_spelling(
         let directory = path.clone();
         let same_spelling = |name: &str| name.nfc().eq(part.chars());
         path.push(part);
-        if part != raw
-            && let Some(actual) = find_name(&directory, part, same_spelling)?
-        {
-            path = actual;
+        if part != raw {
+            if let Some(actual) = find_name(&directory, part, same_spelling)? {
+                path = actual;
+            } else if depth < folder_depth && path.try_exists()? {
+                // An insensitive lookup can succeed under the old directory spelling.
+                return Err(case_conflict(&directory.join(raw), &path));
+            }
         }
         let file_type = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata.file_type(),
@@ -58,11 +61,7 @@ pub(super) fn join_spelling(
                         .and_then(|name| name.to_str())
                         .is_some_and(|name| !same_spelling(name))
                 {
-                    return Err(Error::LocalConflict(format!(
-                        "本地路径「{}」与目标「{}」的大小写不一致",
-                        actual.display(),
-                        path.display()
-                    )));
+                    return Err(case_conflict(&actual, &path));
                 }
                 path = actual;
                 fs::symlink_metadata(&path)?.file_type()
@@ -75,6 +74,14 @@ pub(super) fn join_spelling(
         }
     }
     Ok(path)
+}
+
+fn case_conflict(actual: &Path, target: &Path) -> Error {
+    Error::LocalConflict(format!(
+        "本地路径「{}」与目标「{}」的大小写不一致",
+        actual.display(),
+        target.display()
+    ))
 }
 
 fn find_name(
