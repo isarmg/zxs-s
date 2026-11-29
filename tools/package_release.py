@@ -2,13 +2,16 @@
 """Package the native release binaries for a single zxs-s target."""
 
 import argparse
+import gzip
 import os
 from pathlib import Path
+import shutil
+import stat
 import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
 import tomllib
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -81,15 +84,32 @@ def package(target, product):
             newline="\n",
         )
         files.append((metadata, metadata.name))
-        if target == WINDOWS:
-            with ZipFile(archive, "w", ZIP_DEFLATED) as compressed:
-                for file, name in files:
-                    compressed.write(file, f"{stem}/{name}")
-        else:
-            with tarfile.open(archive, "w:gz") as compressed:
-                for file, name in files:
-                    compressed.add(file, f"{stem}/{name}")
+        members = [(file, f"{stem}/{name}", 0o755 if file == program else 0o644)
+                   for file, name in files]
+        write_archive(archive, members, target == WINDOWS)
     print(archive.name)
+
+
+def write_archive(archive, members, windows):
+    if windows:
+        with ZipFile(archive, "w") as compressed:
+            for path, name, mode in members:
+                entry = ZipInfo(name)
+                entry.create_system = 3
+                entry.external_attr = (stat.S_IFREG | mode) << 16
+                entry.compress_type = ZIP_DEFLATED
+                entry.file_size = path.stat().st_size
+                with path.open("rb") as source, compressed.open(entry, "w") as destination:
+                    shutil.copyfileobj(source, destination)
+    else:
+        with (archive.open("wb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gzip_stream,
+              tarfile.open(fileobj=gzip_stream, mode="w") as compressed):
+            for path, name, mode in members:
+                entry = tarfile.TarInfo(name)
+                entry.mode = mode
+                entry.size = path.stat().st_size
+                with path.open("rb") as source:
+                    compressed.addfile(entry, source)
 
 
 if __name__ == "__main__":
