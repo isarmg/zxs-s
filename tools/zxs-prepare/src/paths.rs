@@ -1,7 +1,9 @@
+#[cfg(feature = "full")]
+use std::io::BufReader;
 use std::{
     borrow::Cow,
     fs::{self, File, Metadata},
-    io::{self, BufReader, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -11,6 +13,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::{Result, invalid};
 
 pub const SYSTEM: &str = ".zxs";
+#[cfg(feature = "full")]
 pub const BUFFER: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -23,6 +26,7 @@ pub enum EntryKind {
 
 pub struct Entry {
     pub name: String,
+    #[cfg(any(feature = "full", windows))]
     pub path: PathBuf,
     pub kind: EntryKind,
     pub bytes: u64,
@@ -52,6 +56,7 @@ pub fn entries(directory: &Path, skip_system: bool) -> Result<Vec<Entry>> {
         let metadata = fs::symlink_metadata(&path).map_err(|error| path_error(&path, &error))?;
         entries.push(Entry {
             name,
+            #[cfg(any(feature = "full", windows))]
             path,
             kind: kind(&metadata),
             bytes: metadata.len(),
@@ -202,6 +207,7 @@ pub fn sync_dir(directory: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "full")]
 pub fn mark_readonly(file: &File) -> Result<()> {
     #[cfg(unix)]
     let permissions = {
@@ -227,10 +233,23 @@ pub fn rename_new(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn write_json(path: &Path, data: &impl Serialize) -> Result<()> {
+    write_bytes(path, &serde_json::to_vec(data)?)
+}
+
+pub fn write_bytes(path: &Path, data: &[u8]) -> Result<()> {
+    let mut file = File::create_new(path)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+#[cfg(feature = "full")]
 pub fn buffer_capacity(size: u64) -> usize {
     usize::try_from(size).unwrap_or(BUFFER).clamp(8192, BUFFER)
 }
 
+#[cfg(feature = "full")]
 pub fn copy_file(source: &Entry, mut output: impl Write) -> Result<()> {
     let path = &source.path;
     let before = fs::symlink_metadata(path)?;

@@ -1,10 +1,10 @@
 mod publication;
-#[cfg(test)]
+#[cfg(all(test, feature = "full"))]
 mod tests;
 
+#[cfg(feature = "full")]
+use std::{collections::BTreeSet, ffi::OsStr};
 use std::{
-    collections::BTreeSet,
-    ffi::OsStr,
     fs::{self, File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
 };
@@ -12,8 +12,10 @@ use std::{
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "full")]
+use crate::build;
 use crate::{
-    Result, build, invalid,
+    Result, identifier, invalid,
     paths::{self, EntryKind, SYSTEM},
 };
 
@@ -136,13 +138,14 @@ pub fn init(path: &Path, kind: DiskKind) -> Result<Report> {
     clean_stage(&disk.stage())?;
     disk.commit(Pending {
         kind,
-        disk_id: build::identifier(None)?,
+        disk_id: identifier(None)?,
         originals: Vec::new(),
         published: Vec::new(),
         containers: 0,
     })
 }
 
+#[cfg(feature = "full")]
 pub fn prepare(path: &Path, mount_name: Option<&str>, bundle: &[String]) -> Result<Report> {
     let disk = Disk::read(path)?;
     let mount = mount_name
@@ -180,7 +183,7 @@ pub fn prepare(path: &Path, mount_name: Option<&str>, bundle: &[String]) -> Resu
     };
     disk.commit(Pending {
         kind: DiskKind::Data,
-        disk_id: build::identifier(None)?,
+        disk_id: identifier(None)?,
         originals: tree.originals,
         published: tree.published,
         containers: tree.containers,
@@ -303,6 +306,7 @@ impl Disk {
     }
 }
 
+#[cfg(feature = "full")]
 fn check_names(root: &Path, expected: &[String]) -> Result<()> {
     let mut names = fs::read_dir(root)?
         .map(|entry| entry.map(|entry| entry.file_name()))

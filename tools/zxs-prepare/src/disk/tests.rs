@@ -8,14 +8,13 @@ use serde_json::Value;
 use zip::ZipArchive;
 
 use super::{Disk, DiskKind, Pending, Status, init, prepare, resume, scan};
-use crate::{Result, build, bundle, invalid, paths};
+use crate::{Result, build, bundle, identifier, invalid, paths};
 
 struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Result<Self> {
-        let path =
-            std::env::temp_dir().join(format!("zxs-prepare-test-{}", build::identifier(None)?));
+        let path = std::env::temp_dir().join(format!("zxs-prepare-test-{}", identifier(None)?));
         fs::create_dir(&path)?;
         Ok(Self(path))
     }
@@ -339,12 +338,12 @@ fn resume_finishes_a_partially_published_disk() -> Result<()> {
         let tree = build::stage(root, &disk.stage(), "disk1", &[])?;
         let record = Pending {
             kind: DiskKind::Data,
-            disk_id: build::identifier(None)?,
+            disk_id: identifier(None)?,
             originals: tree.originals,
             published: tree.published,
             containers: tree.containers,
         };
-        build::write_json(&disk.pending(), &record)?;
+        paths::write_json(&disk.pending(), &record)?;
         for attempt in [
             scan(&photos, "").map(|_| ()),
             prepare(&photos, None, &["b.txt".into()]).map(|_| ()),
@@ -388,7 +387,7 @@ fn resume_cleans_a_published_disk_after_server_changes() -> Result<()> {
     let report = prepare(root, None, &[])?;
     let disk = Disk::read(root)?;
     fs::create_dir(disk.stage())?;
-    build::write_json(
+    paths::write_json(
         &disk.pending(),
         &Pending {
             kind: DiskKind::Data,

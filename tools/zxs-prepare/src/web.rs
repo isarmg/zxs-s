@@ -7,7 +7,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
-use crate::{Result, build, disk, invalid};
+use crate::{Result, disk, identifier, invalid};
 
 const PAGE: &str = include_str!("../web/index.html");
 const CSS: &str = include_str!("../web/style.css");
@@ -29,7 +29,7 @@ pub fn run() -> Result<()> {
     let local = Local {
         host: server.server_addr().to_string(),
         origin: format!("http://{}", server.server_addr()),
-        key: build::identifier(None)?,
+        key: identifier(None)?,
     };
     let url = format!("{}/#{}", local.origin, local.key);
     println!("{url}");

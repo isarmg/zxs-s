@@ -9,8 +9,8 @@ use std::{
 use serde::Serialize;
 
 use crate::{
-    Result, bundle, invalid,
-    paths::{self, BUFFER, Entry, EntryKind, SYSTEM},
+    Result, bundle, identifier, invalid,
+    paths::{self, BUFFER, Entry, EntryKind, SYSTEM, write_json},
 };
 
 pub struct Tree {
@@ -267,32 +267,4 @@ impl Write for Payload {
     fn flush(&mut self) -> io::Result<()> {
         self.output.flush()
     }
-}
-
-pub fn write_json(path: &Path, data: &impl Serialize) -> Result<()> {
-    write_bytes(path, &serde_json::to_vec(data)?)
-}
-
-pub fn write_bytes(path: &Path, data: &[u8]) -> Result<()> {
-    let mut file = File::create_new(path)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    Ok(())
-}
-
-pub fn identifier(time: Option<std::time::Duration>) -> Result<String> {
-    use std::fmt::Write as _;
-
-    let mut bytes = [0_u8; 16];
-    getrandom::fill(&mut bytes).map_err(|error| invalid(error.to_string()))?;
-    if let Some(time) = time {
-        bytes[..6].copy_from_slice(&time.as_millis().to_be_bytes()[10..]);
-        bytes[6] = (bytes[6] & 0x0f) | 0x70;
-        bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    }
-    let mut id = String::with_capacity(32);
-    for byte in bytes {
-        write!(&mut id, "{byte:02x}")?;
-    }
-    Ok(id)
 }

@@ -7,7 +7,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Result, build, invalid,
+    Result, invalid,
     paths::{self, EntryKind},
 };
 
@@ -27,7 +27,7 @@ impl Disk {
         if paths::exists(&scratch)? {
             fs::remove_file(&scratch)?;
         }
-        build::write_json(&scratch, &pending)?;
+        paths::write_json(&scratch, &pending)?;
         paths::rename_new(&scratch, &self.pending())?;
         self.finish(pending)
     }
@@ -49,7 +49,7 @@ impl Disk {
             if paths::exists(&scratch)? {
                 fs::remove_file(&scratch)?;
             }
-            build::write_bytes(&scratch, identity.as_bytes())?;
+            paths::write_bytes(&scratch, identity.as_bytes())?;
             paths::rename_new(&scratch, &marker)?;
         } else if fs::read_to_string(&marker)? != identity {
             return Err(invalid("盘身份与准备记录不一致"));
