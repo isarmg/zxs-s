@@ -269,7 +269,6 @@ a5695f57ea0c221e0e8b7d784ff774c35e88c3d3270353646a925880bb3492cc  vendor/blake3-
 a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499  vendor/blake3-1.8.7/LICENSE_CC0
 37eb920117b5b75d2079862e1de630b892c5b0428abe6190eaf55778b0630826  vendor/blake3-1.8.7/README.md
 9ec9b359db417071b525a459a191b810e3dd79b9708ae66be4085b2efd2ba7d9  vendor/blake3-1.8.7/build.rs
-71c88750b9972deacea7d28da5c4de15e5db6b616290d5d6433ed825498257d6  vendor/blake3-1.8.7/c/.gitignore
 73bea639287160d3ccecb78c44d3aea915a922a0cae3794cf0dcd26c3be47dcf  vendor/blake3-1.8.7/c/README.md
 b118ddf7cf9e6e5ef3fded72dcb1acf9dfdc4ea923cbe4605900ad6ee9afe1af  vendor/blake3-1.8.7/c/blake3.c
 81bbb11ad1909341565dce4914cc0e5c29718eca27e6950b28f9226a91aaf8c5  vendor/blake3-1.8.7/c/blake3.h
@@ -811,9 +810,7 @@ a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2  vendor/equival
 bbcbb8419f9bb01a51d3d5e808fe35651d423014992a72be3e7acd518485f190  vendor/equivalent-1.0.3/README.md
 7d70bce18582aea798c22795b8ca283552daa4fda16d00c4090377767ab1c432  vendor/equivalent-1.0.3/src/lib.rs
 77a1b37ed0e28f8e705589d853a60a1130b5ace5227c1dee722c7ead5bf57f99  vendor/errno-0.3.14/.cargo-checksum.json
-afbf9d0f3560b0fd7795e81c42a0a79ee6b6fc67e064f77826aee642cad28d91  vendor/errno-0.3.14/.cargo-ok
 27df27e26defb9e10fa3f2f00e800657237bae0c33dc00c38fbd1c4d4ed47fdd  vendor/errno-0.3.14/.cargo_vcs_info.json
-f9b1ca6ae27d1c18215265024629a8960c31379f206d9ed20f64e0b2dcf79805  vendor/errno-0.3.14/.gitignore
 8e2bbd60d570bdf1f36df193608f7d1b982b644a9e9e40f90a9ab33d7a67039c  vendor/errno-0.3.14/CHANGELOG.md
 a25f16ccaa127602fc0cc9d1c80186619a0b8f42331a27b6f04b6bfa4aa29de2  vendor/errno-0.3.14/Cargo.toml
 d6bf736fd0ecec39ee8ace1ad1c3e514e82fe22779d2c13eea0875960fe7037e  vendor/errno-0.3.14/Cargo.toml.orig
@@ -1380,6 +1377,7 @@ d151a67d4bbb1a5a300d084d210d6cd238d833a6d4bd5d958ae7469a9deccb36  vendor/libsqli
 8e353165d424514aaf979cddbc8c05f779948900ae1b90f34e2b12114521452e  vendor/libsqlite3-sys-0.35.0/bindgen-bindings/bindgen_3.14.0.rs
 cbc03ec6295b8186265baca6c5cc6b1337a0368c27f46d03a1cff24f2bb079df  vendor/libsqlite3-sys-0.35.0/bindgen-bindings/bindgen_3.14.0_ext.rs
 5f1984827787b3e4777d89fb6626a4a0a3889fac875443cd074ebe5141ed7259  vendor/libsqlite3-sys-0.35.0/build.rs
+ea4fcb309f14a22065e1ea45362d494d320012249ed865fe9c7c0946db754131  vendor/libsqlite3-sys-0.35.0/sqlcipher/LICENSE
 7a1cb091cafc1955886b723bd4cf88fdcf3f1868004a1e9de0621f3746a2471e  vendor/libsqlite3-sys-0.35.0/sqlite3/bindgen_bundled_version.rs
 513dab9012ef362dec769810ce97fb2160982300cf018438a24083f14508e4c9  vendor/libsqlite3-sys-0.35.0/sqlite3/bindgen_bundled_version_ext.rs
 c9a0b6829b81d5f1b78392181f09744c818117a725667411d517b98149fcd3be  vendor/libsqlite3-sys-0.35.0/sqlite3/sqlite3.c
@@ -1393,7 +1391,6 @@ c554c2afcef26fb107fdb867beb499f670e4aa628b0bcfbdeec709e48fd61157  vendor/libsqli
 b78f576f7eeabf316e183d476b0f16344b6897680b4df47628d3ce38c0aa979a  vendor/libsqlite3-sys-0.35.0/wrapper.h
 fa7a53fea99318ee29d75e6d5fab4d7ed26e9599803268e6a24396265f2a6f3a  vendor/libsqlite3-sys-0.35.0/wrapper_ext.h
 8d94c600f1f33be318ff616cafc6d907d0122c6dfee30f70a101357dc98fe71f  vendor/linux-raw-sys-0.12.1/.cargo-checksum.json
-afbf9d0f3560b0fd7795e81c42a0a79ee6b6fc67e064f77826aee642cad28d91  vendor/linux-raw-sys-0.12.1/.cargo-ok
 0f0336b3256fb3cdc36d5fa37e55aa842697370c810f32ee08f242daa989a26c  vendor/linux-raw-sys-0.12.1/.cargo_vcs_info.json
 ccd9e538ce44713a2486cc8e4c01b8c8b846d1ccff15de728d8d6fa9a7f846cd  vendor/linux-raw-sys-0.12.1/CODE_OF_CONDUCT.md
 3290ae0fbc9ddb77d2239121d710f0bb9d31b3b4744e6d97fe01e652b4c1870b  vendor/linux-raw-sys-0.12.1/COPYRIGHT
@@ -1561,9 +1558,6 @@ fdb7986b31141627408b51381607f66ef4b69dd81b080c2f6489da267e96b2ba  vendor/quote-1
 ff92bed461f50338dd703a9ba9aee496a425957873df1d91192776e4bdf5dda7  vendor/r-efi-5.3.0/AUTHORS
 dba000c0173b09b1e3b69afa42a715b5ab64355e6502ce6d9d1767c7845cf402  vendor/r-efi-5.3.0/Cargo.toml
 57b6d9b9a1b6524f6b4dcc1dd24970ac03e6959786a6cfedaec9ba52878b4d3e  vendor/r-efi-5.3.0/Cargo.toml.orig
-b445cfadd750b564ba8ef072754a4eed5aa127f12faa6e5b15a35b748d28b6fb  vendor/r-efi-5.3.0/Makefile
-a8924309f9b5d8cf035b12ee47d4afe99c3ca57ea60061239263ac0b0e2161ba  vendor/r-efi-5.3.0/NEWS.md
-420f65fec3ba2e89d49da51b222d2881d26959037a7b7d3794143db4bd4627b1  vendor/r-efi-5.3.0/README.md
 415044b611d34069295696ae9925064cf196e5af0fd37c8b9040c0ca5ff325f4  vendor/rayon-1.12.0/.cargo-checksum.json
 42c572ec636a8257d2f1017b0d83d234c2835b5ba7ca40375eeddd311ae071f9  vendor/rayon-1.12.0/.cargo_vcs_info.json
 bcc6eda50025991d8db6ccaaad2e26477072a359762451a4e55a7e700ad0e42d  vendor/rayon-1.12.0/Cargo.toml
@@ -1888,7 +1882,6 @@ fa2a93e787425233db03a4f276030e17cc7cd20dcd15731482dd2ccbb2fe60b1  vendor/rusqlit
 5bf2edf9e9faf25ca25a89732dadef9edaedd30b76806d69b7020e59ed1840a5  vendor/rusqlite-0.37.0/src/vtab/vtablog.rs
 3f5649d7b9f80468999b80d4d0e747c6f4f1bba80ade792689eeb4359dc1834a  vendor/rusqlite-0.37.0/test.csv
 32b3807a5aa34c9c6ac43b6ef94105dc910c958a20d1f6523328f0e72560721d  vendor/rustix-1.1.5/.cargo-checksum.json
-afbf9d0f3560b0fd7795e81c42a0a79ee6b6fc67e064f77826aee642cad28d91  vendor/rustix-1.1.5/.cargo-ok
 d766d6d4817f42bf7f7b9bcee48065d461050af04e1042a6b56d67eba21c6eeb  vendor/rustix-1.1.5/.cargo_vcs_info.json
 cb41541f3476ea8d2f1755e7fd14fb06b97c7e591b8cdf8571bd2c62d345af0a  vendor/rustix-1.1.5/CHANGES.md
 f210602311e3f74b32f46237fd55f4ce36d798e85e3db1432ec667f63a7ffc44  vendor/rustix-1.1.5/CODE_OF_CONDUCT.md
@@ -2518,7 +2511,6 @@ f1ee3a06ded63843209120d2d9bf94ae113bc781be91daedce7f5ce9e537a6a1  vendor/tiny_ht
 da8df83642ea20c65673f25cfc5b22826c89b87c308e10d7176f50a449205b89  vendor/tiny_http-0.12.0/src/util/task_pool.rs
 f0b211b0bf1c3df5d2d864fddd655dace10368ad16f8268b211dad2a0cc5e371  vendor/tinyvec-1.13.3/.cargo-checksum.json
 c8e96a9b5d44cd228ef3ac8533a4481849209d7199751a7aa53761731a00120e  vendor/tinyvec-1.13.3/.cargo_vcs_info.json
-2ebe6cb6f5289849dce5a8a6cdd77e06b1385302c862982f8e181c4782d19214  vendor/tinyvec-1.13.3/.gitignore
 431976069fdb12e129521aa4c5c09d225d80a84afe678130d41bdd51ec361688  vendor/tinyvec-1.13.3/Cargo.toml
 3a8edf3281a2f43377f06a757c7dab231779e2dc1544ca2baeac905577463b8c  vendor/tinyvec-1.13.3/Cargo.toml.orig
 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30  vendor/tinyvec-1.13.3/LICENSE-APACHE.md
@@ -2611,7 +2603,6 @@ f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1  vendor/unicode
 88cc4f427e7335cda9549cf07e3068a78c53f54804ae3057f184295872eb40a4  vendor/unicode-ident-1.0.27/src/tables.rs
 2d26bb6d76440719bacea94a343da87eb044a0867bbb6ce1d951edc9cb80dbc9  vendor/unicode-normalization-0.1.25/.cargo-checksum.json
 bf9b7dd295116a60116a858fbd160193e17aaa0db74bf8500e691a632015ec93  vendor/unicode-normalization-0.1.25/.cargo_vcs_info.json
-b2e67ce99bec6186eede939ac3867a2e6a508adbac43ebe021ba17e2fd0df49a  vendor/unicode-normalization-0.1.25/.gitignore
 a7b41b8c3a730ae331409fc96b45a0baded22923150a8f30cf2d6a9aa37fe30a  vendor/unicode-normalization-0.1.25/.travis.yml
 23860c2a7b5d96b21569afedf033469bab9fe14a1b24a35068b8641c578ce24d  vendor/unicode-normalization-0.1.25/COPYRIGHT
 5b133b15dd596c7deaae9c09f6049e643c4371f23aff58cb7a72f2b13134b5c5  vendor/unicode-normalization-0.1.25/Cargo.toml
@@ -2798,7 +2789,6 @@ aa14745493958ffab15632d9fd1298f404029e88919a364c54f323cbb1a7c959  vendor/wasip2-
 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2  vendor/wasip2-1.0.4+wasi-0.2.12/LICENSE-APACHE
 268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5  vendor/wasip2-1.0.4+wasi-0.2.12/LICENSE-Apache-2.0_WITH_LLVM-exception
 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3  vendor/wasip2-1.0.4+wasi-0.2.12/LICENSE-MIT
-a1728680d45922d434e910078fccbea1ef436af46e1c85c67a1c65925aa08d9e  vendor/wasip2-1.0.4+wasi-0.2.12/README.md
 14b4978d480f8c6bbd812ed158f60aa1492ec12055d80ef98982350081c40547  vendor/winapi-util-0.1.11/.cargo-checksum.json
 140946cfffbe55e0d12174361f24c6636c1b91dbbdf45d56e918bdc26f87ab59  vendor/winapi-util-0.1.11/.cargo_vcs_info.json
 01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f  vendor/winapi-util-0.1.11/COPYING
@@ -2845,7 +2835,6 @@ dc6dc2370aff279ba02c6ea4a33fd9c4af0e0b6b05b68f923702461486840888  vendor/windows
 07f6eba3b6ce73a2e5d02dcbee07ec3ff12777d2e2d9b564f168fcdb0f19cae5  vendor/windows-sys-0.61.2/src/core/mod.rs
 9acd610ba306d81afa172fbcd5b617baabe7b74441dafa22e143fcee64497c7d  vendor/windows-sys-0.61.2/src/lib.rs
 372a85760ae8cbf1efa6a0cf34fb51081de22da96f61d3c11d288b6552b6a2e5  vendor/winsafe-0.0.19/.cargo-checksum.json
-afbf9d0f3560b0fd7795e81c42a0a79ee6b6fc67e064f77826aee642cad28d91  vendor/winsafe-0.0.19/.cargo-ok
 0ade38e93733231a64ee65b02f4badfd548f0def7979f534cb8e93209fbf8fe0  vendor/winsafe-0.0.19/.cargo_vcs_info.json
 b4f7686d1aa1010a6306568b4df90ae87ce45c72338be639c5f36c5db880fafc  vendor/winsafe-0.0.19/Cargo.toml
 6589f8f3e12373dee8dbd915b0807193dd7021caedc028ed46f4ae5684886cba  vendor/winsafe-0.0.19/Cargo.toml.orig
@@ -3023,8 +3012,6 @@ bb7fe08cf7f552712e29c7373c058d5fe74d650f954c2462e523e40fee273f9f  vendor/wit-bin
 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2  vendor/wit-bindgen-0.57.1/LICENSE-APACHE
 268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5  vendor/wit-bindgen-0.57.1/LICENSE-Apache-2.0_WITH_LLVM-exception
 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3  vendor/wit-bindgen-0.57.1/LICENSE-MIT
-4473d64adb6b173923f3acfd525b81aab1912dc0bc625a3643c132d7a8be3079  vendor/wit-bindgen-0.57.1/README.md
-99b4276049457d3ea1d304277d66b0ff1abba0b9b1f5d60a5e25bdd3fd897a91  vendor/wit-bindgen-0.57.1/build.rs
 b96cf38e4c9e7633fb743ac262bb23bcd35c60de6ec0bc53faf75a98d0ea6de2  vendor/zip-8.6.0/.cargo-checksum.json
 d62bbef336ed130b5308e02ec8fd86536c73d4f284ecaf119ccd9791f93a1730  vendor/zip-8.6.0/.cargo_vcs_info.json
 38cfb3b906308ed5837524dd830548b6654e8d1fc602c642145a22da003e68b7  vendor/zip-8.6.0/.pre-commit-config.yaml

@@ -17,6 +17,7 @@ UPSTREAM_ONLY = (
 )
 INCLUDE = re.compile(r'\binclude(?:_str|_bytes)?!\s*\(\s*"([^"]+)"')
 NOTICE = re.compile(r'^(licenses?|notices?|copyright|copying|unlicense|authors)([._-]|$)', re.I)
+MANIFEST_FILES = {".cargo-checksum.json", ".cargo_vcs_info.json", "Cargo.toml", "Cargo.toml.orig"}
 WINDOWS_MODULE = re.compile(r'#\[cfg\(feature = "([^"]+)"\)\]\s*pub mod (\w+);')
 LIBC_ROOTS = {"new", "unix", "windows"}
 LIBC_NEW = {"common", "glibc", "linux_uapi", "musl", "apple", "ucrt"}
@@ -49,6 +50,20 @@ def resolved_features(root, vendor):
     return features
 
 
+def locked_packages(*workspaces):
+    packages = {}
+    for workspace in workspaces:
+        lock = tomllib.loads((workspace / "Cargo.lock").read_text(encoding="utf-8"))
+        for package in lock["package"]:
+            if "checksum" not in package:
+                continue
+            key = (package["name"], package["version"])
+            value = package["checksum"]
+            if packages.setdefault(key, value) != value:
+                raise ValueError(f"conflicting checksums for {key[0]} {key[1]}")
+    return {(*key, value) for key, value in packages.items()}
+
+
 def except_dirs(path, keep):
     return {p for p in path.glob("*") if p.is_dir() and p.name not in keep}
 
@@ -57,9 +72,7 @@ def removals(package, name, features, *, desktop):
     if features is None:
         # Cargo still resolves these manifests from the all-platform lockfile.
         # Retain build targets at the manifest level and all attribution files.
-        return {package / item for item in (*UPSTREAM_ONLY, "src", "wit", "bindings")} | {
-            p for p in package.glob("*.wasm")
-        }
+        return {p for p in package.iterdir() if p.name not in MANIFEST_FILES}
 
     required = set()
     for rust in package.rglob("*.rs"):
@@ -70,7 +83,8 @@ def removals(package, name, features, *, desktop):
             if path.is_relative_to(package):
                 required.add(path)
 
-    drop = set()
+    drop = {path for name in (".cargo-ok", ".gitignore") for path in package.rglob(name)
+            if path not in required}
     for item in UPSTREAM_ONLY:
         path = package / item
         if any(p.is_relative_to(path) for p in required):

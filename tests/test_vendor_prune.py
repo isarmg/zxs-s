@@ -48,3 +48,38 @@ class VendorPrune(unittest.TestCase):
                 (package / "tests" / "unused.rs").touch()
                 with self.assertRaisesRegex(SystemExit, "unpruned vendor path"):
                     vendor_prune.trim(root, vendor, check=True)
+
+    def test_inactive_package_only_retains_metadata_and_attribution(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory) / "zxs-server"
+            vendor = root / "vendor"
+            package = vendor / "inactive-1.0.0"
+            (package / "src").mkdir(parents=True)
+            (package / "Cargo.toml").write_text(
+                '[package]\nname = "inactive"\nversion = "1.0.0"\n', encoding="utf-8",
+            )
+            for name in (".cargo-checksum.json", "README.md", "LICENSE", "src/lib.rs", "src/NOTICE"):
+                (package / name).touch()
+
+            with patch.object(vendor_prune, "resolved_features", return_value={}):
+                vendor_prune.trim(root, vendor)
+                self.assertEqual(
+                    {p.relative_to(package).as_posix() for p in package.rglob("*") if p.is_file()},
+                    {"Cargo.toml", ".cargo-checksum.json", "LICENSE", "src/NOTICE"},
+                )
+                vendor_prune.trim(root, vendor, check=True)
+
+    def test_inventory_includes_dependencies_unique_to_the_preparation_tool(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspaces = [root / "client", root / "prepare"]
+            for workspace, name in zip(workspaces, ["desktop", "disk"], strict=True):
+                workspace.mkdir()
+                (workspace / "Cargo.lock").write_text(
+                    f'[[package]]\nname = "{name}"\nversion = "1.0.0"\nchecksum = "{name}-hash"\n',
+                    encoding="utf-8",
+                )
+            self.assertEqual(
+                vendor_prune.locked_packages(*workspaces),
+                {("desktop", "1.0.0", "desktop-hash"), ("disk", "1.0.0", "disk-hash")},
+            )

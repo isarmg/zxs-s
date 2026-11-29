@@ -66,7 +66,7 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 
 ### 2. 依赖校验、测试与发行标签
 
-- **依赖同步**：需 Python 3.11+。运行各自目录下的 `python3 tools/sync_vendor.py --check` 校验离线依赖和平台裁剪。裁剪按 Cargo 解析出的目标和功能进行：服务端只保留 Linux amd64 / arm64，客户端的清单也覆盖磁盘准备工具。升级依赖时先更新相关 `Cargo.lock`，再运行对应的 `tools/sync_vendor.py`。
+- **依赖同步**：需 Python 3.11+。运行各自目录下的 `python3 tools/sync_vendor.py --check` 校验离线依赖和平台裁剪。裁剪按 Cargo 解析出的目标和功能进行：服务端只保留 Linux amd64 / arm64，客户端的清单也覆盖磁盘准备工具。锁文件中的非目标平台依赖仅保留离线解析和许可证所需的文件。升级依赖时先更新相关 `Cargo.lock`，再运行对应的 `tools/sync_vendor.py`。
 - **测试执行**：根目录运行 `python3 tests/run.py`（支持 `--suite rust|integration|desktop|browser`），详见 [测试说明](../tests/README.md)。CI 对全部工程强制执行 `cargo clippy --all-targets --all-features -- -D clippy::pedantic -D warnings`。
 - **发行标签**：标签须与对应 `Cargo.toml` 版本一致。`v*` 联合发布 3 个桌面客户端包、Linux x86_64 服务端包和单独的 Linux x86_64 磁盘准备工具包。`client-v*` 发布 3 个桌面客户端包。`prepare-v*` 发布三平台磁盘准备工具包。桌面客户端、服务端与准备工具的归档内含 `BUILD.txt`，记录版本、提交与编译器信息。
 

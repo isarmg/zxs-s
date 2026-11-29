@@ -1,4 +1,4 @@
-# Upstream registry packages from Cargo.lock.
+# Upstream registry packages from the client and preparation tool lockfiles.
 
 [[package]]
 name = "aho-corasick"
