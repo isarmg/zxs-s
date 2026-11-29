@@ -80,6 +80,10 @@ impl Layout {
         join_spelling(&self.root, path, path.as_str(), folder_depth)
     }
 
+    pub fn require_directory_spelling(&self, directory: &Path) -> Result<()> {
+        spelling::require_directory_spelling(&self.root, directory)
+    }
+
     pub fn mirror_destination(&self, current: &LocalPath, target: &LocalPath) -> Result<PathBuf> {
         if current.eq_ignore_case(target) {
             join_spelling(&self.root, target, current.as_str(), target.depth() - 1)

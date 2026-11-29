@@ -14,10 +14,8 @@ pub async fn send(
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let (version, file) = {
-        let state = Arc::clone(&state);
-        blocking(move || state.open_payload(&id, number)).await?
-    };
+    let lookup = Arc::clone(&state);
+    let (version, file) = blocking(move || lookup.open_payload(&id, number)).await?;
     let etag = format!("\"{}\"", version.blake3);
     let mut response = Response::new(Body::empty());
     set(&mut response, header::ETAG, &etag)?;
@@ -25,7 +23,14 @@ pub async fn send(
     set(&mut response, header::CACHE_CONTROL, "private, no-store")?;
     set(&mut response, header::REFERRER_POLICY, "no-referrer")?;
     set(&mut response, header::X_CONTENT_TYPE_OPTIONS, "nosniff")?;
-    let Ok(span) = range(&headers, version.size) else {
+    let if_range = headers.get(header::IF_RANGE);
+    let partial = method == Method::GET && if_range.is_none_or(|value| value == etag.as_str());
+    let span = if partial {
+        range(&headers, version.size)
+    } else {
+        Ok(None)
+    };
+    let Ok(span) = span else {
         *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
         set(
             &mut response,
@@ -45,17 +50,14 @@ pub async fn send(
     } else {
         (0, version.size)
     };
-    set(
-        &mut response,
-        header::CONTENT_TYPE,
-        "application/octet-stream",
-    )?;
-    set(&mut response, header::CONTENT_LENGTH, &length.to_string())?;
-    set(
-        &mut response,
-        header::CONTENT_DISPOSITION,
-        &disposition(&version.name_at_commit),
-    )?;
+    let disposition = disposition(&version.name_at_commit);
+    for (name, value) in [
+        (header::CONTENT_TYPE, "application/octet-stream"),
+        (header::CONTENT_LENGTH, &length.to_string()),
+        (header::CONTENT_DISPOSITION, &disposition),
+    ] {
+        set(&mut response, name, value)?;
+    }
     if method == Method::GET && length > 0 {
         let permit = state.transfer(Some(length)).await?;
         *response.body_mut() = super::stream::download(file, start, length, permit);

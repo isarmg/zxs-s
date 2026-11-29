@@ -3,8 +3,8 @@ use std::{collections::BTreeSet, path::Path};
 use serde::Serialize;
 
 use super::{
-    CommitRequest, ConflictChoice, EntryKind, Error, FolderPath, LocalPath, Remote, Result,
-    Workspace, invalid, kind,
+    CommitOutcome, CommitRequest, ConflictChoice, EntryKind, Error, FolderPath, LocalPath, Remote,
+    Result, Workspace, invalid, kind,
 };
 use crate::domain::{Folder, Status, file_name_key};
 use crate::service::browse::{DirectoryScan, ScanPurpose, pending_commit};
@@ -79,9 +79,10 @@ impl Workspace {
                     "multiple canonical spellings of {}",
                     path.name()
                 ))),
-                (_, Some(entry)) => self
-                    .submit_scanned_file(remote, entry)
-                    .map(|()| result.committed += 1),
+                (_, Some(entry)) => self.submit_scanned_file(remote, entry).map(|links| {
+                    result.committed += 1;
+                    result.symlink_warnings.extend(links);
+                }),
                 (_, None) => self
                     .submit_empty_folder(remote, path)
                     .map(|created| result.created_folders += usize::from(created)),
@@ -105,8 +106,8 @@ impl Workspace {
         Ok(result)
     }
 
-    fn submit_scanned_file(&self, remote: &Remote, entry: &Status) -> Result<()> {
-        self.commit_entry(
+    fn submit_scanned_file(&self, remote: &Remote, entry: &Status) -> Result<Vec<String>> {
+        let result = self.commit_entry(
             remote,
             &CommitRequest {
                 path: Path::new(entry.path.as_str()).into(),
@@ -118,7 +119,12 @@ impl Workspace {
             },
             Some(entry),
         )?;
-        Ok(())
+        Ok(match result {
+            CommitOutcome::Committed {
+                symlink_warnings, ..
+            } => symlink_warnings,
+            CommitOutcome::Pulled(_) => Vec::new(),
+        })
     }
 
     fn submit_empty_folder(&self, remote: &Remote, path: &LocalPath) -> Result<bool> {

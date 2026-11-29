@@ -39,7 +39,12 @@ pub struct CommitRequest {
 #[derive(Serialize)]
 #[serde(tag = "outcome", content = "data", rename_all = "snake_case")]
 pub enum CommitOutcome {
-    Committed(Box<Commit>),
+    Committed {
+        #[serde(flatten)]
+        commit: Box<Commit>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        symlink_warnings: Vec<String>,
+    },
     Pulled(super::CheckoutResult),
 }
 
@@ -52,6 +57,7 @@ struct Contents {
     path: PathBuf,
     snapshot: Snapshot,
     members: MemberHashes,
+    symlink_warnings: Vec<String>,
     _stage: Option<TempDir>,
 }
 
@@ -242,6 +248,7 @@ impl Workspace {
                     path: path.into(),
                     snapshot: Snapshot::File(stamp(path)?),
                     members: MemberHashes::new(),
+                    symlink_warnings: Vec::new(),
                     _stage: None,
                 })
             }
@@ -253,15 +260,20 @@ impl Workspace {
                 self.check_bundle_directory(local, track)?;
                 let manifest = zip_bundle::manifest_path(path)?
                     .ok_or_else(|| invalid("a bundle requires a root .zxsignore file"))?;
-                let members = zip_bundle::collect(path, &manifest)?;
+                let scanned = zip_bundle::collect_for_commit(path, &manifest)?;
                 let stage = self.layout.staged()?;
                 let archive = stage.child("bundle.zip");
-                let hashes = zip_bundle::pack(&members, &archive)?;
-                let members = members.into_iter().map(|(member, _)| member).collect();
+                let hashes = zip_bundle::pack(&scanned.members, &archive, scanned.manifest_hash)?;
+                let members = scanned
+                    .members
+                    .into_iter()
+                    .map(|(member, _)| member)
+                    .collect();
                 Ok(Contents {
                     path: archive,
                     snapshot: Snapshot::Bundle(members),
                     members: hashes,
+                    symlink_warnings: self.link_warnings(&scanned.links),
                     _stage: Some(stage),
                 })
             }
@@ -325,7 +337,10 @@ impl Workspace {
             },
         };
         self.db.save_track(&track, None)?;
-        Ok(CommitOutcome::Committed(Box::new(commit)))
+        Ok(CommitOutcome::Committed {
+            commit: Box::new(commit),
+            symlink_warnings: job.contents.symlink_warnings.clone(),
+        })
     }
 }
 

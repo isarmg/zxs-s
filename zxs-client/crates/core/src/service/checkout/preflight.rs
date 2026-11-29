@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::store::layout::check_unique_name;
+use crate::store::layout::{check_unique_name, parent};
 
 use super::{
     Checkout, CheckoutRequest, EntryKind, Error, Install, LocalPath, Result, Revision, Selection,
@@ -58,6 +58,9 @@ impl Workspace {
             zip_bundle::require_bundle_suffix(target.container.name.as_str())?;
         }
         let path = self.layout.checkout_path(&local, true)?;
+        if prior.is_none_or(|track| track.path != local) {
+            self.layout.require_directory_spelling(parent(&path)?)?;
+        }
         self.check_local_target(&local, Some(&target.container.container_id))?;
         let source = prior
             .map(|track| self.layout.path(&track.path))

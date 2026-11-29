@@ -249,7 +249,7 @@ impl Workspace {
         }))
     }
 
-    fn link_warnings(&self, links: &[std::path::PathBuf]) -> Vec<String> {
+    pub(super) fn link_warnings(&self, links: &[std::path::PathBuf]) -> Vec<String> {
         links
             .iter()
             .map(|path| bundle::relative_display(&self.layout.root, path))

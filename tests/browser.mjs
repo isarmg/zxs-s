@@ -147,22 +147,89 @@ test("a successful upload completes while its progress responses are delayed", {
   }
 });
 
+test("workspace refresh cannot reopen the submit button for an active upload", { timeout: 30_000 }, async t => {
+  const uploading = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let hold = false;
+  const fixture = await startFixture(t, { async observeServer(request) {
+    if (hold && request.method === "POST" && request.url === "/containers") {
+      uploading.resolve();
+      await release.promise;
+    }
+  } });
+  const { page, submit, name } = await openDraft(fixture);
+  try {
+    hold = true;
+    await submit.click();
+    await uploading.promise;
+    assert.ok(await submit.isDisabled());
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
+    await page.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
+    assert.ok(await submit.isDisabled());
+    release.resolve();
+    await page.locator("#notice").getByText("已提交 v1。", { exact: true }).waitFor();
+    assert.equal(await readFile(join(fixture.data, fixture.folder, name, "v000001", name), "utf8"), "local draft");
+    assert.ok(await page.getByRole("dialog").isHidden());
+  } finally {
+    release.resolve();
+  }
+});
+
+test("a saved draft keeps its success receipt when the follow-up browse fails", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { page, submit, name } = await openDraft(fixture);
+  let rejected = false;
+  await page.route("**/api", route => {
+    if (rejected || route.request().postDataJSON().action !== "browse_workspace") return route.continue();
+    rejected = true;
+    return route.fulfill({ status: 502, json: { message: "fixture follow-up browse unavailable" } });
+  });
+  await submit.click();
+  await page.locator("#notice").getByText("已提交 v1。", { exact: true }).waitFor();
+  assert.ok(rejected);
+  assert.ok(await page.getByRole("dialog").isHidden());
+  assert.equal(await readFile(join(fixture.data, fixture.folder, name, "v000001", name), "utf8"), "local draft");
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await submit.waitFor({ state: "detached" });
+});
+
+async function openDraft({ browser, entrance, mirror, folder }) {
+  const name = "本地草稿.txt";
+  await rm(join(mirror, folder, ".zxsignore"));
+  await writeFile(join(mirror, folder, name), "local draft");
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  await page.goto(entrance.href);
+  await button("工作区").click();
+  await row("disk0").click();
+  await row("资料").click();
+  const submit = page.getByRole("row").filter({ has: button(name) })
+    .getByRole("button", { name: "提交", exact: true });
+  await submit.waitFor();
+  return { page, submit, name };
+}
+
 test("refresh keeps an active history restore disabled until its download completes", { timeout: 30_000 }, async t => {
   const downloading = Promise.withResolvers();
   const release = Promise.withResolvers();
   let downloads = 0;
-  const { browser, entrance, folder, mirror } = await startFixture(t, { async observeServer(request) {
+  const fixture = await startFixture(t, { async observeServer(request) {
     if (request.method !== "GET" || !request.url.endsWith("/payload")) return;
     ++downloads;
     downloading.resolve();
     await release.promise;
   } });
+  const { browser, entrance, folder, mirror, source } = fixture;
   const name = "原件.txt";
   await rm(join(mirror, folder, ".zxsignore"));
   const page = await browser.newPage();
   page.setDefaultTimeout(8_000);
   const button = name => page.getByRole("button", { name, exact: true });
-  const restore = fileDetails(page, name).getByRole("button", { name: "恢复到工作区", exact: true });
+  const detailsPanel = fileDetails(page, name);
+  const restore = detailsPanel.locator(".version").filter({ has: page.getByText("v1", { exact: true }) })
+    .getByRole("button", { name: "恢复到工作区", exact: true });
   const requests = observeApi(page);
 
   try {
@@ -185,10 +252,16 @@ test("refresh keeps an active history restore disabled until its download comple
     assert.equal(requests("list").length, lists + 1);
     assert.equal(requests("detail").length, details);
 
+    await writeFile(join(source, folder, name), "new version from another client");
+    await fixture.cliAsync(source, "commit", folder + "/" + name);
+    await button("刷新").click();
+    await detailsPanel.getByText("v2", { exact: true }).waitFor();
+    assert.ok(await restore.isDisabled(), "refresh re-enables a restore already in progress");
+
     release.resolve();
     assert.equal((await completed).status(), 200);
     await page.locator("#notice").getByText(/已恢复 v1 到工作区/).waitFor();
-    assert.ok(await restore.isEnabled());
+    await restore.locator("xpath=self::button[not(@disabled)]").waitFor();
     assert.equal(requests("checkout").length, 1);
     assert.equal(downloads, 1);
     assert.equal(await readFile(join(mirror, folder, name), "utf8"), "published content");
@@ -3078,23 +3151,12 @@ test("a late bundle initialization cannot notify a different workspace", { timeo
 });
 
 test("a late bundle refresh error leaves a newer workspace form alone", { timeout: 30_000 }, async t => {
-  let holdUpload = false;
-  const uploading = Promise.withResolvers();
-  const finishUpload = Promise.withResolvers();
-  const fixture = await startFixture(t, { async observeServer(request) {
-    if (holdUpload && request.method === "POST" && request.url === "/containers") {
-      uploading.resolve();
-      await finishUpload.promise;
-    }
-  } });
-  const { browser, entrance, mirror, root } = fixture;
+  const { browser, entrance, mirror, root } = await startFixture(t);
   const name = "等待新建目录包";
   const directory = `disk0/${name}`;
-  const upload = "disk0/上传中.txt";
   const draft = join(root, "我的工作区草稿");
   await mkdir(join(mirror, directory));
   await writeFile(join(mirror, directory, "成员.txt"), "packed member");
-  await writeFile(join(mirror, upload), "independent upload");
   const page = await browser.newPage();
   page.setDefaultTimeout(8_000);
   const button = name => page.getByRole("button", { name, exact: true });
@@ -3106,7 +3168,6 @@ test("a late bundle refresh error leaves a newer workspace form alone", { timeou
   await button("成员.txt").waitFor();
 
   const { response, release } = await holdApiResponse(page, request => request.action === "init_bundle");
-  let commit;
   try {
     await button("创建 .zxsignore").click();
     assert.equal(await response, 200);
@@ -3114,27 +3175,23 @@ test("a late bundle refresh error leaves a newer workspace form alone", { timeou
     await button("选择工作区").click();
     const field = dialog.getByRole("textbox", { name: "工作区目录" });
     await field.fill(draft);
-    holdUpload = true;
-    commit = fixture.cliAsync(mirror, "commit", upload);
-    await uploading.promise;
-
+    await page.route("**/api", route => {
+      const request = route.request().postDataJSON();
+      if (request.action !== "browse_workspace" || request.directory !== directory + ".zip") return route.fallback();
+      return route.fulfill({ status: 502, json: { message: "fixture follow-up browse unavailable" } });
+    });
     const browse = page.waitForResponse(reply => reply.url().endsWith("/api") &&
       reply.request().postDataJSON().directory === directory + ".zip");
     release();
-    assert.equal((await browse).status(), 409);
+    assert.equal((await browse).status(), 502);
     await page.waitForFunction(() => !document.getElementById("init-bundle").hasAttribute("aria-busy"));
     assert.equal(await dialog.getByRole("heading").textContent(), "选择工作区");
     assert.equal(await field.inputValue(), draft);
     assert.equal(await page.locator("#notice p").textContent(), "已创建 .zxsignore。");
     assert.ok(await dialog.getByRole("alert").isHidden());
-
-    finishUpload.resolve();
-    assert.equal((await commit).data.container.name, "上传中.txt");
   } finally {
     release();
-    finishUpload.resolve();
     await page.unrouteAll({ behavior: "wait" });
-    await commit?.catch(() => {});
   }
 });
 

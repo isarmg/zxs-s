@@ -49,7 +49,9 @@ export function icon(name, large = false) {
   return svg;
 }
 
-export function action(text, job, { variant = "ghost", glyph, iconOnly = false, inDialog = false } = {}) {
+const pending = new Set();
+
+export function action(text, job, { variant = "ghost", glyph, iconOnly = false, inDialog = false, busyKey } = {}) {
   const node = create("button", iconOnly ? null : text, variant + (iconOnly ? " icon-button" : ""));
   node.type = "button";
   if (glyph) node.prepend(icon(glyph));
@@ -57,20 +59,37 @@ export function action(text, job, { variant = "ghost", glyph, iconOnly = false, 
     node.title = text;
     node.setAttribute("aria-label", text);
   }
+  if (busyKey) {
+    node.dataset.busyKey = busyKey;
+    if (pending.has(busyKey)) setBusy(node, true);
+  }
   node.addEventListener("click", () => busy(node, job, inDialog));
   return node;
 }
 
+function setBusy(node, flag, key) {
+  const buttons = key ? document.querySelectorAll(`button[data-busy-key="${CSS.escape(key)}"]`) : [];
+  for (const button of [node, ...buttons]) {
+    button.disabled = flag;
+    if (flag) button.setAttribute("aria-busy", "true");
+    else button.removeAttribute("aria-busy");
+  }
+}
+
 export async function busy(node, job, inDialog = false) {
-  if (node.disabled) return;
+  const key = node.dataset.busyKey;
+  if (node.disabled || pending.has(key)) return;
   const version = dialogVersion;
-  node.disabled = true;
-  node.setAttribute("aria-busy", "true");
+  if (key) pending.add(key);
+  setBusy(node, true, key);
   try { await job(); }
   catch (error) {
     if (!inDialog || $("form-dialog").open) report(error.message, version);
   }
-  finally { node.removeAttribute("aria-busy"); node.disabled = false; }
+  finally {
+    pending.delete(key);
+    setBusy(node, false, key);
+  }
 }
 
 const pad = value => String(value).padStart(2, "0");

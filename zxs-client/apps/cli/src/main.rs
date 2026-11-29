@@ -11,8 +11,8 @@ use clap::Parser;
 use commands::{Cli, Command, RecycleCommand};
 use serde::Serialize;
 use zxs_core::{
-    Catalog, FileState, Filter, Folder, FolderMove, METADATA_LIMIT, Patch, Profile, RecycleFilter,
-    Remote, Restore, Result, Workspace, configured_workspace, invalid,
+    Catalog, CommitOutcome, FileState, Filter, Folder, FolderMove, METADATA_LIMIT, Patch, Profile,
+    RecycleFilter, Remote, Restore, Result, Workspace, configured_workspace, invalid,
 };
 
 fn main() -> ExitCode {
@@ -115,7 +115,16 @@ fn execute_remote(root: &std::path::Path, remote: &Remote, command: Command) -> 
             ..Filter::default()
         })?),
         Command::Checkout(args) => emit(Workspace::open(root)?.checkout(remote, args.into())?),
-        Command::Commit(args) => emit(Workspace::open(root)?.commit(remote, &args.into())?),
+        Command::Commit(args) => {
+            let result = Workspace::open(root)?.commit(remote, &args.into())?;
+            if let CommitOutcome::Committed {
+                symlink_warnings, ..
+            } = &result
+            {
+                warn_skipped_links(symlink_warnings);
+            }
+            emit(result)
+        }
         Command::Mkdir { folder } => emit(remote.create_folder(&Folder { folder })?.0),
         Command::MvFolder { from, to } => {
             let (moved, report) = Workspace::move_folder(root, remote, &FolderMove { from, to })?;
@@ -192,13 +201,17 @@ fn emit_status(workspace: &Workspace) -> Result<()> {
             );
         }
     }
-    for path in &statuses.symlink_warnings {
-        eprintln!("zxs-cli: 已跳过符号链接 {path}");
-    }
+    warn_skipped_links(&statuses.symlink_warnings);
     if statuses.truncated {
         eprintln!("zxs-cli: 已显示前 1000 条新增项。请整理剩余文件或初始化目录工作区");
     }
     emit(statuses)
+}
+
+fn warn_skipped_links(links: &[String]) {
+    for path in links {
+        eprintln!("zxs-cli: 已跳过符号链接 {path}");
+    }
 }
 
 fn emit(data: impl Serialize) -> Result<()> {

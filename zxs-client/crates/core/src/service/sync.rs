@@ -259,7 +259,9 @@ impl Workspace {
             return Err(Error::LocalConflict("服务器文件夹与本地追踪项同名".into()));
         }
         self.require_outside_bundle(Some(local))?;
-        fs::create_dir_all(self.layout.checkout_path(local, true)?).map_err(Into::into)
+        let path = self.layout.checkout_path(local, true)?;
+        self.layout.require_directory_spelling(&path)?;
+        fs::create_dir_all(path).map_err(Into::into)
     }
 
     pub(super) fn require_outside_bundle(&self, path: Option<&LocalPath>) -> Result<()> {

@@ -64,7 +64,7 @@ async function update(app, action, args) {
     if (origin.target === target) throw error;
   });
   if (origin.target === target && !result?.password_rejected && (action !== "checkout" || app.state.view === "workspace")) {
-    await app.load(false, action === "restore" ? null : origin.dialog);
+    await app.load(false, null);
   }
   return origin.target === target ? result : undefined;
 }
@@ -309,14 +309,14 @@ export async function submitDirectory(app, directory) {
 
 export async function initBundle(app) {
   const { folder } = app.state;
-  const origin = { target, dialog: getDialogVersion() };
+  const origin = target;
   const { path } = await api("init_bundle", { path: folder });
-  if (target !== origin.target || app.state.view !== "workspace") return;
+  if (target !== origin || app.state.view !== "workspace") return;
   const current = app.state.folder;
   await (current === folder || current.startsWith(folder + "/")
-    ? app.select("workspace", path + current.slice(folder.length), origin.dialog, { preserveSearch: true })
-    : app.load(false, origin.dialog));
-  if (target === origin.target) show("已创建 .zxsignore。");
+    ? app.select("workspace", path + current.slice(folder.length), null, { preserveSearch: true })
+    : app.load(false, null));
+  if (target === origin) show("已创建 .zxsignore。");
 }
 
 export function submitLocal(app, path, expectedContainer = null) {
@@ -333,7 +333,9 @@ async function commit(app, request) {
     } else {
       const target = result.data.container;
       const path = request.choice === "stop" ? "" : " 到 " + target.folder + "/" + target.name;
-      show("已提交 v" + result.data.version.version + path + "。");
+      const links = result.data.symlink_warnings;
+      const warnings = links?.length ? "已跳过符号链接 " + links.join("、") + "。" : "";
+      show("已提交 v" + result.data.version.version + path + "。" + warnings);
     }
   } catch (error) {
     if (origin.target !== target) return;

@@ -15,8 +15,10 @@ pub(super) enum Prepared<'a> {
 
 pub(super) fn recover(store: &Store, db: &Db, rebuild: bool, indexed: bool) -> Result<()> {
     let pending = store.pending_changes()?;
-    // Make directories and renames left by the interrupted process durable before replay.
+    // The journal may be on a separate filesystem from the data and recycle disks.
     if !pending.is_empty() {
+        File::open(store.paths.inflight())?.sync_all()?;
+        // Make directories and renames left by the interrupted process durable before replay.
         for (kind, disks) in [
             (DiskKind::Data, &store.paths.data_disks),
             (DiskKind::Recycle, &store.paths.recycle_disks),

@@ -111,7 +111,8 @@ class ServerBehavior(ServerCase):
             ("GET", None, 200, body, None, "10"),
             ("HEAD", None, 200, b"", None, "10"),
             ("GET", "bytes=2-4", 206, b"234", "bytes 2-4/10", "3"),
-            ("HEAD", "bytes=7-99", 206, b"", "bytes 7-9/10", "3"),
+            ("HEAD", "bytes=7-99", 200, b"", None, "10"),
+            ("HEAD", "bytes=10-", 200, b"", None, "10"),
             ("GET", "bytes=-3", 206, b"789", "bytes 7-9/10", "3"),
             ("GET", "bytes=0-0,2-2", 416, b"", "bytes */10", None),
             ("GET", "bytes=10-", 416, b"", "bytes */10", None),
@@ -130,6 +131,18 @@ class ServerBehavior(ServerCase):
                     self.assertEqual(reply["Content-Type"], "application/octet-stream")
                     self.assertEqual(reply["Content-Length"], length)
                     self.assertTrue(unquote(reply["Content-Disposition"]).endswith("原件 1.txt"))
+        etag = f'"{commit["version"]["blake3"]}"'
+        for validator, status, expected, span in [
+            (etag, 206, b"234", "bytes 2-4/10"),
+            ('"earlier-representation"', 200, body, None),
+            (f"W/{etag}", 200, body, None),
+            ("Sun, 06 Nov 1994 08:49:37 GMT", 200, body, None),
+        ]:
+            with self.subTest(if_range=validator):
+                found, reply = t.http("GET", path, status,
+                                      headers={"Range": "bytes=2-4", "If-Range": validator})
+                self.assertEqual(found, expected)
+                self.assertEqual(reply.get("Content-Range"), span)
         t.http("PATCH", container, 200, {"folder": "/disk1/Archive/Reports", "name": "current.pdf"})
         self.append(cid, 1, b"second version")
         found, headers = t.http("GET", path, 206, headers={"Range": "bytes=2-4"})
@@ -1002,6 +1015,39 @@ class ServerBehavior(ServerCase):
 
         self.assertIn("Index rebuilt", t.offline("rebuild-index"))
         self.assertFalse(staging.exists())
+
+    @skipUnless(tracing_available(), "working strace is required for journal replay failure injection")
+    def test_restart_syncs_system_journal_before_replaying_move(self):
+        t = self.zxs
+        original = self.create("/disk1/Source", "work.txt", b"protected")["container"]
+        t.stop()
+        tx = "a" * 32
+        source = t.path(original).parent
+        target = t.data / "disk2/Target"
+        staged = t.data / "disk2/.zxs/staging" / tx / "tree"
+        detached = t.data / "disk1/.zxs/purging" / tx
+        copytree(source, staged)
+        inflight = t.data / ".zxs/inflight"
+        journal = inflight / (tx + ".json")
+        journal.write_text(json.dumps({"tx_id": tx, "change": {
+            "action": "MoveFolder", "from": "/disk1/Source", "to": "/disk2/Target", "staged": True,
+        }}))
+
+        trace = t.root / "replay-sync.trace"
+        t.local("strace", ["-f", "-y", "-e", "trace=fsync", "-P", inflight,
+                           "-e", "inject=fsync:error=EIO:when=1", "-o", trace,
+                           SERVER, "--data-dir", t.data, "rebuild-index"], expected=1)
+        self.assertTrue(any(f"<{inflight}>" in line and "EIO" in line
+                            for line in trace.read_text().splitlines()))
+        self.assertTrue(journal.is_file())
+        original_file = "work.txt/v000001/work.txt"
+        self.assertEqual((source / original_file).read_bytes(), b"protected")
+        self.assertEqual((staged / original_file).read_bytes(), b"protected")
+        self.assertFalse(detached.exists() or target.exists())
+
+        self.assertIn("Index rebuilt", t.offline("rebuild-index"))
+        self.assertEqual((target / original_file).read_bytes(), b"protected")
+        self.assertFalse(any(path.exists() for path in (journal, staged, detached, source)))
 
     def test_restart_discards_copy_without_a_journal(self):
         t = self.zxs

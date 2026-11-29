@@ -668,6 +668,42 @@ class WorkspaceBehavior(ServerCase):
                 self.assertEqual(self.checkout(cid)["version"], 2)
                 self.assertEqual(local.read_bytes(), latest)
 
+    @skipUnless(os.name == "posix", "symbolic links required")
+    def test_commit_reports_only_nonignored_links_inside_directory_bundles(self):
+        t = self.zxs
+        t.cli(t.a, "login", t.endpoint)
+        for name in ("direct.zip", "batch.zip"):
+            root = t.a / "disk1" / name
+            nested = root / "docs"
+            nested.mkdir(parents=True)
+            (root / ".zxsignore").write_bytes(b"*.local\nignored/\n")
+            (nested / "notes.txt").write_bytes(b"notes")
+            (nested / "shortcut").symlink_to("notes.txt")
+            (nested / "quiet.local").symlink_to("notes.txt")
+            ignored = root / "ignored"
+            ignored.mkdir()
+            (ignored / "extra-link").symlink_to("../docs/notes.txt")
+            expected = f"disk1/{name}/docs/shortcut"
+            if name == "direct.zip":
+                result = subprocess.run([CLIENT, "--workspace", t.a, "commit", root], env=t.env,
+                                        capture_output=True, encoding="utf-8", timeout=20, check=True)
+                recorded = json.loads(result.stdout)["data"]
+                self.assertEqual(recorded["symlink_warnings"], [expected])
+                self.assertIn(expected, result.stderr)
+                cid = recorded["container"]["container_id"]
+            else:
+                with ui(t.a, t.config) as action:
+                    result = action("commit_directory", directory="disk1")
+                self.assertEqual((result["committed"], result["issues"]), (1, []))
+                self.assertEqual(result["symlink_warnings"], [expected])
+                cid = next(container["container_id"] for container in self.listing(folder="/disk1")["containers"]
+                           if container["name"] == name)
+
+            payload, _ = t.http("GET", f"/containers/{cid}/versions/1/payload", 200)
+            with ZipFile(BytesIO(payload)) as archive:
+                self.assertEqual(archive.namelist(), [".zxsignore", "docs/", "docs/notes.txt"])
+            self.assertTrue((nested / "shortcut").is_symlink())
+
     def test_bundle_preserves_literal_manifest_and_ignores_decomposed_names(self):
         t = self.zxs
         t.cli(t.a, "login", t.endpoint)

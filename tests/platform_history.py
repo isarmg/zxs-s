@@ -145,10 +145,37 @@ def main():
             check_initial_bundle(cli, workspace, server)
             assert not server.writes, server.writes
             check_portable_pack(cli, workspace, server)
+            check_checkout_parent_spelling(cli, workspace, server)
         finally:
             server.shutdown()
             worker.join()
     print("Native desktop history restore, relocation, rename and bundle checkout/update passed")
+
+
+def check_checkout_parent_spelling(cli, workspace, server):
+    cid = "6" * 32
+    server.container = CONTAINER | {"container_id": cid, "folder": "/disk0/Reports/notes"}
+    server.versions, server.payloads = VERSIONS, PAYLOADS
+    disk = workspace / "disk0"
+    parent = disk / "reports"
+    parent.mkdir()
+    (parent / "local.txt").write_bytes(b"keep this directory")
+    cli("checkout", cid, expected=3)
+    assert not (parent / "notes").exists()
+    assert (parent / "local.txt").read_bytes() == b"keep this directory"
+    assert all(entry["container_id"] != cid for entry in cli("status")["entries"])
+    parent.rename(disk / "saved-local-folder").rename(disk / "Reports")
+    installed = cli("checkout", cid)
+    assert installed["local"] == f"disk0/Reports/notes/{NAME}"
+    assert (workspace / installed["local"]).read_bytes() == PAYLOADS[1]
+
+    cid = "5" * 32
+    parent = disk / "Cafe\u0301"
+    parent.mkdir()
+    server.container = CONTAINER | {"container_id": cid, "folder": "/disk0/Café"}
+    installed = cli("checkout", cid)
+    assert installed["local"] == f"disk0/Café/{NAME}"
+    assert (parent / NAME).read_bytes() == PAYLOADS[1]
 
 
 def bundle_bytes(members):

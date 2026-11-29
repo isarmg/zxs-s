@@ -102,9 +102,40 @@ pub fn collect(root: &Path, manifest: &Path) -> Result<Vec<ScannedMember>> {
     inventory(root, &Rules::from_bytes(&read_small(manifest)?)?)
 }
 
+pub(crate) struct ScannedBundle {
+    pub members: Vec<ScannedMember>,
+    pub links: Vec<PathBuf>,
+    pub manifest_hash: blake3::Hash,
+}
+
+pub(crate) fn collect_for_commit(root: &Path, manifest: &Path) -> Result<ScannedBundle> {
+    let mut links = Vec::new();
+    let rules = Rules::from_bytes(&read_small(manifest)?)?;
+    let members = inventory_with_links(root, &rules, Some(&mut links))?;
+    Ok(ScannedBundle {
+        members,
+        links,
+        manifest_hash: rules.1,
+    })
+}
+
 pub(super) fn inventory(root: &Path, rules: &Rules) -> Result<Vec<ScannedMember>> {
+    inventory_with_links(root, rules, None)
+}
+
+fn inventory_with_links(
+    root: &Path,
+    rules: &Rules,
+    mut skipped_links: Option<&mut Vec<PathBuf>>,
+) -> Result<Vec<ScannedMember>> {
     let mut members = Vec::new();
-    scan(root, &LocalPath::parse(".")?, rules, &mut members)?;
+    scan(
+        root,
+        &LocalPath::parse(".")?,
+        rules,
+        &mut members,
+        &mut skipped_links,
+    )?;
     members.sort_unstable_by(|left, right| left.0.path.cmp(&right.0.path));
     let mut keys = HashSet::new();
     if members
@@ -123,6 +154,7 @@ fn scan(
     current: &LocalPath,
     rules: &Rules,
     members: &mut Vec<ScannedMember>,
+    skipped_links: &mut Option<&mut Vec<PathBuf>>,
 ) -> Result<()> {
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
@@ -131,7 +163,15 @@ fn scan(
             .into_string()
             .map_err(|_| invalid("bundle path is not UTF-8"))?;
         let file_type = entry.file_type()?;
-        if file_type.is_symlink() || name.eq_ignore_ascii_case(WORKSPACE_DIR) {
+        if name.eq_ignore_ascii_case(WORKSPACE_DIR) {
+            continue;
+        }
+        if file_type.is_symlink() {
+            if let Some(links) = skipped_links
+                && !raw_ignored(rules, current, &name, false)
+            {
+                links.push(entry.path());
+            }
             continue;
         }
         let name = if current.is_root()
@@ -159,7 +199,7 @@ fn scan(
         let source = entry.path();
         let kind = if file_type.is_dir() {
             check_source(&source, relative.depth())?;
-            scan(&source, &relative, rules, members)?;
+            scan(&source, &relative, rules, members, skipped_links)?;
             EntryKind::Directory
         } else if file_type.is_file() {
             EntryKind::File

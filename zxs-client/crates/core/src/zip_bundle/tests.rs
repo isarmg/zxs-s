@@ -51,8 +51,8 @@ fn bundle_is_deterministic_and_honors_only_the_manifest() -> Result<()> {
     );
     let first = stage.child("first.zip");
     let second = stage.child("second.zip");
-    pack(&members, &first)?;
-    pack(&members, &second)?;
+    pack(&members, &first, blake3::hash(rules))?;
+    pack(&members, &second, blake3::hash(rules))?;
     assert_eq!(fs::read(&first)?, fs::read(second)?);
     let mut archive = ZipArchive::new(File::open(first)?)?;
     for index in 0..archive.len() {
@@ -92,7 +92,7 @@ fn pack_requires_a_regular_manifest_with_the_canonical_name() -> Result<()> {
         let mut entries = members.clone();
         entries.extend(entry);
         assert!(matches!(
-            pack(&entries, &stage.child(archive)),
+            pack(&entries, &stage.child(archive), blake3::hash(b"private.local\n")),
             Err(Error::Invalid(message)) if message.contains("regular root file named .zxsignore")
         ));
     }
@@ -116,7 +116,7 @@ fn pack_rejects_over_budget_before_writing_an_archive() -> Result<()> {
         .size = u64::MAX;
     let destination = stage.child("rejected.zip");
     assert!(
-        matches!(pack(&members, &destination), Err(Error::Invalid(message)) if message.contains("解压体积"))
+        matches!(pack(&members, &destination, blake3::hash(b"#")), Err(Error::Invalid(message)) if message.contains("解压体积"))
     );
     assert!(!destination.exists());
     assert!(super::SizeBudget::new(200_000).is_ok());
@@ -124,6 +124,26 @@ fn pack_rejects_over_budget_before_writing_an_archive() -> Result<()> {
     let mut exact = super::SizeBudget { limit: 2, used: 0 };
     exact.include(2)?;
     assert!(exact.include(1).is_err());
+    Ok(())
+}
+
+#[test]
+fn pack_checks_that_the_manifest_matches_the_scan() -> Result<()> {
+    let stage = TempDir::create(&std::env::temp_dir())?;
+    let root = stage.child("source");
+    fs::create_dir(&root)?;
+    let manifest = root.join(".zxsignore");
+    fs::write(&manifest, b"# selected rules\n")?;
+    let scanned = super::collect_for_commit(&root, &manifest)?;
+    assert!(matches!(
+        pack(&scanned.members, &stage.child("mismatch.zip"), blake3::hash(b"# other rules\n")),
+        Err(Error::LocalConflict(message)) if message.contains(".zxsignore")
+    ));
+    pack(
+        &scanned.members,
+        &stage.child("matched.zip"),
+        scanned.manifest_hash,
+    )?;
     Ok(())
 }
 
@@ -137,7 +157,7 @@ fn bundle_uses_the_canonical_manifest_entry_for_a_host_alias() -> Result<()> {
     if manifest_path(&root)?.is_some() {
         let members = required_members(&root)?;
         let destination = stage.child("bundle.zip");
-        pack(&members, &destination)?;
+        pack(&members, &destination, blake3::hash(b"*.tmp\n"))?;
         let mut archive = ZipArchive::new(File::open(destination)?)?;
         assert_eq!(archive.len(), 1);
         assert_eq!(archive.by_index(0)?.name(), ".zxsignore");
@@ -171,7 +191,7 @@ fn pack_uses_observed_spelling_and_still_checks_source_ancestors() -> Result<()>
     }
 
     let archive = stage.child("packed.zip");
-    pack(&members, &archive)?;
+    pack(&members, &archive, blake3::hash(b""))?;
     let mut archive = ZipArchive::new(File::open(archive)?)?;
     let mut contents = Vec::new();
     archive
@@ -184,8 +204,10 @@ fn pack_uses_observed_spelling_and_still_checks_source_ancestors() -> Result<()>
         let relocated = stage.child("outside");
         fs::rename(&folder, &relocated)?;
         std::os::unix::fs::symlink(relocated, &folder)?;
-        assert!(matches!(pack(&members, &stage.child("rejected.zip")),
-            Err(Error::SymbolicLink(path)) if path == folder));
+        assert!(
+            matches!(pack(&members, &stage.child("rejected.zip"), blake3::hash(b"")),
+            Err(Error::SymbolicLink(path)) if path == folder)
+        );
     }
     Ok(())
 }
@@ -308,7 +330,8 @@ fn incremental_checkout_keeps_locally_ignored_files() -> Result<()> {
     fs::write(remote.join("new.local"), b"newly included member")?;
     fs::write(remote.join("keep.txt"), b"new version")?;
     let archive = stage.child("incoming.zip");
-    pack(&required_members(&remote)?, &archive)?;
+    let scanned = super::collect_for_commit(&remote, &remote.join(".zxsignore"))?;
+    pack(&scanned.members, &archive, scanned.manifest_hash)?;
     let mut bundle = Bundle::open(&archive)?.ok_or_else(|| invalid("expected a test bundle"))?;
 
     let expanded = stage.child("expanded");
@@ -348,7 +371,8 @@ fn case_only_member_renames_distinguish_aliases_from_separate_entries() -> Resul
     }
     let previous = required_snapshot(&local)?;
     let archive = stage.child("incoming.zip");
-    pack(&required_members(&remote)?, &archive)?;
+    let scanned = super::collect_for_commit(&remote, &remote.join(".zxsignore"))?;
+    pack(&scanned.members, &archive, scanned.manifest_hash)?;
     let mut bundle = Bundle::open(&archive)?.ok_or_else(|| invalid("expected a test bundle"))?;
 
     for (index, (old, new)) in changes.iter().enumerate() {

@@ -21,6 +21,26 @@ pub fn checked_join(root: &Path, relative: &LocalPath) -> Result<PathBuf> {
     join_spelling(root, relative, relative.as_str(), 0)
 }
 
+pub(super) fn require_directory_spelling(root: &Path, directory: &Path) -> Result<()> {
+    if cfg!(any(windows, target_os = "macos")) {
+        for requested in directory.ancestors().take_while(|path| *path != root) {
+            let Some(actual) = super::if_present(requested.canonicalize())? else {
+                continue;
+            };
+            if actual == requested {
+                return Ok(());
+            }
+            let actual_part = actual.strip_prefix(root).ok().and_then(Path::to_str);
+            let requested_part = requested.strip_prefix(root).ok().and_then(Path::to_str);
+            return match actual_part.zip(requested_part) {
+                Some((left, right)) if left.nfc().eq(right.nfc()) => Ok(()),
+                _ => Err(case_conflict(&actual, requested)),
+            };
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn join_spelling(
     root: &Path,
     relative: &LocalPath,

@@ -90,7 +90,7 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 | `PATCH /containers/{id}` | JSON 可选 `folder`、`name`、`tags` → 返回更新后的容器摘要。 |
 | `GET /containers` | 支持 `folder`、`recursive`、`tag`、`q`、`cursor`、`limit` 分页查询（含 `latest_blake3`）；或单独传逗号分隔 `ids` 批量查询最多 100 项。 |
 | `GET /containers/{id}` | 返回 `container` 与升序排列的 `versions` 列表（含每版 `size` 与 `blake3`）。 |
-| `GET` \| `HEAD /containers/{id}/versions/{version}/payload` | 读取完整原件或单区间 `Range`，统一使用 `application/octet-stream`，附强 BLAKE3 `ETag`（非法区间返 `416`）。 |
+| `GET` \| `HEAD /containers/{id}/versions/{version}/payload` | `HEAD` 返回完整原件的头部，忽略 `Range`；`GET` 支持单区间（非法区间返 `416`）。成功响应为 `application/octet-stream` 并附强 BLAKE3 `ETag`；`If-Range` 不匹配时返回完整原件。 |
 | `DELETE /containers/{id}` | 移入回收站（可选 `expected_version`）→ 返回 `{recycle, recycle_disk, container}`。 |
 | `GET /recycle` | 支持 `cursor`、`limit`，返回当前在线回收盘上的 `entries` 与 `next_cursor`。 |
 | `POST /recycle/{id}/restore` | JSON 必填 `folder`、可选 `name` → 返回还原后的容器摘要。 |

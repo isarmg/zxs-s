@@ -13,7 +13,7 @@ use super::{
     rules::{ScannedMember, check_source},
 };
 use crate::{
-    domain::{BUFFER, Blake3Hash, Error, MemberHashes, Result, Stamp, invalid},
+    domain::{BUFFER, Blake3Hash, Error, METADATA_LIMIT, MemberHashes, Result, Stamp, invalid},
     store::{digest, layout::IGNORE_FILE},
 };
 
@@ -26,7 +26,11 @@ static PACKERS: LazyLock<std::result::Result<rayon::ThreadPool, rayon::ThreadPoo
         rayon::ThreadPoolBuilder::new().num_threads(threads).build()
     });
 
-pub fn pack(members: &[ScannedMember], destination: &Path) -> Result<MemberHashes> {
+pub fn pack(
+    members: &[ScannedMember],
+    destination: &Path,
+    manifest_hash: blake3::Hash,
+) -> Result<MemberHashes> {
     let mut budget = SizeBudget::new(members.len())?;
     for (member, _) in members {
         if let Some(stamp) = &member.stamp {
@@ -38,12 +42,23 @@ pub fn pack(members: &[ScannedMember], destination: &Path) -> Result<MemberHashe
         .iter()
         .find(|(member, _)| member.path.as_str() == IGNORE_FILE && member.stamp.is_some())
         .ok_or_else(missing_manifest)?;
+    if manifest
+        .0
+        .stamp
+        .as_ref()
+        .is_some_and(|stamp| stamp.size > METADATA_LIMIT as u64)
+    {
+        return Err(changed(&manifest.1));
+    }
     let output = OpenOptions::new()
         .create_new(true)
         .write(true)
         .open(destination)?;
     let mut writer = ZipWriter::new(output);
     let hash = write_member(&mut writer, manifest, 64 * 1024)?.ok_or_else(missing_manifest)?;
+    if hash.as_str() != manifest_hash.to_hex().as_str() {
+        return Err(changed(&manifest.1));
+    }
     let mut hashes = MemberHashes::from([(manifest.0.path.clone(), hash)]);
     let mut batch = Vec::new();
     let mut bytes = 0;
