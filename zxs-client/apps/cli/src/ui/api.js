@@ -342,7 +342,8 @@ async function commit(app, request, isOpen) {
   } catch (error) {
     if (origin.target !== target) return;
     if (error.code !== "commit_conflict" || !["stop", "append"].includes(request.choice) || isOpen?.() === false) throw error;
-    if (request.choice === "stop" ? canReportDialog(origin.dialog) : origin.dialog === getDialogVersion()) {
+    if (request.choice === "append" && origin.dialog !== getDialogVersion()) throw error;
+    if (canReportDialog(origin.dialog)) {
       conflict(app, { ...request, expected_container: error.expected_container }, error.message);
     }
   }

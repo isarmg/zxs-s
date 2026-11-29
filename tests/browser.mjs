@@ -3735,6 +3735,78 @@ test("an old bundle toolbar confirmation cannot submit a replacement at the same
   assert.equal(await readFile(join(local, member), "utf8"), "new unpublished edit");
 });
 
+async function checkDismissedBundleConflict(t, { switchServer = false, alreadyTracked = false } = {}) {
+  const fixture = await startFixture(t);
+  const second = switchServer ? await startFixture(t) : null;
+  const { browser, entrance, source, mirror } = fixture;
+  const name = "同名目录.zip";
+  const relative = "disk0/" + name;
+  const member = "内容.txt";
+  for (const [workspace, contents] of [[source, "published bundle"], [mirror, "local bundle draft"]]) {
+    const directory = join(workspace, relative);
+    await mkdir(directory);
+    await writeFile(join(directory, ".zxsignore"), "");
+    await writeFile(join(directory, member), contents);
+  }
+  const { data: { container } } = fixture.cli(source, "commit", relative);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const append = dialog.getByRole("button", { name: "追加到最新版", exact: true });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await button("disk0").click();
+  await button(name).click();
+  await button("提交目录包").click();
+  await dialog.getByRole("button", { name: "提交", exact: true }).click();
+  await dialog.getByRole("heading", { name: "提交冲突", exact: true }).waitFor();
+  if (alreadyTracked) {
+    fixture.cli(mirror, "checkout", container.container_id, "--to", "disk0/其他本地目录.zip");
+  } else {
+    fixture.cli(source, "patch", container.container_id, "--name", "已移动目录.zip");
+  }
+  const { response, release } = await holdApiResponse(page,
+    request => request.action === "commit" && request.choice === "append",
+    async reply => ({ status: reply.status(), body: await reply.json() }));
+  try {
+    const trigger = await append.elementHandle();
+    await append.click();
+    const { status, body } = await response;
+    assert.equal(status, alreadyTracked ? 409 : 400);
+    if (alreadyTracked) assert.equal(body.code, "commit_conflict");
+    assert.match(body.message, alreadyTracked ? /已在工作区追踪/ : /同名文件已变化/);
+    assert.equal(fixture.list("/disk0").find(file => file.container_id === container.container_id).latest_version, 1);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    if (second) {
+      fixture.cli(mirror, "login", second.endpoint);
+      await button("刷新").click();
+      await page.locator("#server").getByText(second.endpoint, { exact: true }).waitFor();
+    } else {
+      await button("文件").click();
+      await button("disk0").waitFor();
+    }
+    release();
+    await page.waitForFunction(node => !node.hasAttribute("aria-busy"), trigger);
+    assert.ok(await dialog.isHidden());
+    const notice = page.locator("#notice");
+    if (second) assert.ok(await notice.isHidden());
+    else await notice.getByText("提交冲突失败：" + body.message, { exact: true }).waitFor();
+    assert.equal(await readFile(join(mirror, relative, member), "utf8"), "local bundle draft");
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+}
+
+test("a dismissed same-name bundle confirmation reports a late failure after navigation", { timeout: 30_000 },
+  t => checkDismissedBundleConflict(t));
+test("a late same-name bundle confirmation does not report against a newly selected server", { timeout: 30_000 },
+  t => checkDismissedBundleConflict(t, { switchServer: true }));
+test("a dismissed bundle conflict reports the newly tracked destination after navigation", { timeout: 30_000 },
+  t => checkDismissedBundleConflict(t, { alreadyTracked: true }));
+
 test("closing a pending bundle submission reports the conflict without reopening a dialog", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, source, mirror } = fixture;

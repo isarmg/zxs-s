@@ -86,8 +86,16 @@ pub fn plan_bundle(
         } else {
             prior
         };
-        let mut removal = plan(path, prior, &expanded.members, (&rules, incoming), retry)?;
-        if backup_directories && !local_bundle {
+        let backup_additions = backup_directories && !local_bundle;
+        let mut removal = plan(
+            path,
+            prior,
+            &expanded.members,
+            (&rules, incoming),
+            retry,
+            backup_additions,
+        )?;
+        if backup_additions {
             let first_added = removal.directories.len();
             let tracked: HashSet<_> = prior.iter().map(|member| &member.path).collect();
             let mut replacements = HashMap::<_, Vec<_>>::new();
@@ -99,11 +107,13 @@ pub fn plan_bundle(
             'local: for (member, source) in super::rules::inventory(path, &rules)? {
                 let name = member.path;
                 if tracked.contains(&name)
-                    || expanded.members.contains_key(&name)
                     || incoming.ignores(&name, member.kind == EntryKind::Directory)
+                    || (expanded.members.contains_key(&name)
+                        && removal.new_type_replacements.get(&name) != Some(&member.kind))
                 {
                     continue;
                 }
+                removal.new_type_replacements.remove(&name);
                 match member.kind {
                     EntryKind::File => {
                         // Keep the on-disk spelling, not a second name for the same file.
@@ -118,6 +128,9 @@ pub fn plan_bundle(
                     }
                     EntryKind::Directory => removal.directories.push(name),
                 }
+            }
+            if let Some((missing, _)) = removal.new_type_replacements.first_key_value() {
+                return Err(collision(&checked_join(path, missing)?));
             }
             check_new_directory_aliases(path, &removal, first_added, &expanded.members)?;
         }
@@ -157,6 +170,7 @@ struct Removal {
     files: Vec<LocalPath>,
     directories: Vec<LocalPath>,
     replacement_directories: Vec<LocalPath>,
+    new_type_replacements: BTreeMap<LocalPath, EntryKind>,
 }
 
 fn check_new_directory_aliases(
@@ -195,6 +209,7 @@ fn plan(
     next: &BTreeMap<LocalPath, EntryKind>,
     (local, incoming): (&Rules, &Rules),
     retry: bool,
+    backup_additions: bool,
 ) -> Result<Removal> {
     let mut removal = Removal::default();
     let mut removable = HashMap::new();
@@ -257,6 +272,9 @@ fn plan(
             (Some(EntryKind::Directory), None) if *desired == EntryKind::Directory => {}
             (Some(EntryKind::File), None) if retry && *desired == EntryKind::File => {
                 removal.files.push(path.clone());
+            }
+            (Some(actual), None) if backup_additions => {
+                removal.new_type_replacements.insert(path.clone(), actual);
             }
             (Some(_), None) => return Err(collision(&target)),
         }

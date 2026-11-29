@@ -577,6 +577,47 @@ class WorkspaceBehavior(ServerCase):
         row, = t.cli(t.b, "status")["entries"]
         self.assertEqual((row["container_id"], row["state"], row["version"]), (cid, "clean", 2))
 
+    def test_bundle_pull_backs_up_new_local_drafts_of_a_different_type(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        rules = "*.local\n"
+        for local_directory in (False, True):
+            with self.subTest(local_directory=local_directory):
+                name = f"later-draft-{local_directory}.zip"
+                once = bundle_bytes(rules, {"guide.txt": "original"})
+                cid = self.create("/disk1", name, once)["container"]["container_id"]
+                root = t.b / self.checkout(cid)["local"]
+                target = root / "report.txt"
+                if local_directory:
+                    target.mkdir()
+                    draft = target / "draft.txt"
+                    private = target / "keep.local"
+                    private.write_text("protected", encoding="utf-8")
+                    latest = {"report.txt": "upstream new file"}
+                else:
+                    draft = target
+                    latest = {"report.txt/final.txt": "upstream new directory"}
+                draft.write_text("unsubmitted notes", encoding="utf-8")
+                self.append(cid, 1, bundle_bytes(rules, latest | {"guide.txt": "original"}))
+
+                t.cli(t.b, "checkout", cid, expected=3)
+                self.assertEqual(draft.read_text(), "unsubmitted notes")
+                if local_directory:
+                    before = self.failure(t.b, "commit", root, "--on-conflict", "pull")
+                    self.assertIn("本地存在未纳入目录包的内容", before)
+                    self.assertEqual(draft.read_text(), "unsubmitted notes")
+                    self.assertEqual(private.read_text(), "protected")
+                    private.rename(t.root / "kept-private-file")
+
+                pulled = t.cli(t.b, "commit", root, "--on-conflict", "pull")
+                self.assertEqual((pulled["outcome"], pulled["data"]["version"]), ("pulled", 2))
+                backup = Path(pulled["data"]["backup"])
+                self.assertEqual((backup / draft.relative_to(root)).read_text(), "unsubmitted notes")
+                for local, contents in latest.items():
+                    self.assertEqual((root / local).read_text(), contents)
+                row = next(item for item in t.cli(t.b, "status")["entries"] if item["container_id"] == cid)
+                self.assertEqual((row["state"], row["version"]), ("clean", 2))
+
     def test_bundle_case_rename_does_not_leave_an_ignored_directory_under_an_alias(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

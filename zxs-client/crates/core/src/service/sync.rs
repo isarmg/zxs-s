@@ -131,6 +131,18 @@ impl Workspace {
                     .take()
                     .is_some_and(|path| retry_folder(path, &mut report))
                 {
+                    // A blocked checkout does not invalidate the server's inventory.
+                    let tracked = self.db.track_for_container(&entry.container_id);
+                    if let Err(error) = tracked.and_then(|track| match track {
+                        Some(track)
+                            if track.remote_missing && track.endpoint == remote.endpoint() =>
+                        {
+                            self.db.remote_missing(&track.path, false)
+                        }
+                        _ => Ok(()),
+                    }) {
+                        report.record_sync(entry.folder.as_str().into(), Err(error));
+                    }
                     return;
                 }
                 blocked.remove(&entry.folder);

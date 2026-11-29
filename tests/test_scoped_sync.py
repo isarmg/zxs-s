@@ -67,6 +67,78 @@ class ScopedSync(ServerCase):
         self.assertEqual((t.b / local).read_bytes(), b"keep")
         self.assertEqual((t.b / "disk1/selected/new.txt").read_bytes(), b"new")
 
+    def test_directory_sync_retry_records_a_restored_file_in_a_blocked_folder(self):
+        t = self.zxs
+        scope, destination = "/disk2", "/disk2/selected"
+        cid = self.create("/disk1/source", "report.txt", b"original bytes")["container"]["container_id"]
+        self.create("/disk2/ready", "working.txt", b"independent update")
+        fail_later_page = False
+        failures = []
+
+        def forward(request, _response, _data):
+            if not fail_later_page or not request.path.startswith("/containers?folder="):
+                return True
+            if "&cursor=" in request.path:
+                failures.append(request.path)
+                status, body = 502, {"message": "fixture inventory page unavailable"}
+            else:
+                status, body = 200, t.http("GET", request.path + "&limit=1", 200)[0]
+            content = json.dumps(body).encode()
+            request.send_response(status)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(content)))
+            request.end_headers()
+            request.wfile.write(content)
+            return False
+
+        with proxy_requests(t.port, forward) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            old_path = t.cli(t.b, "checkout", cid)["local"]
+            original = t.b / old_path
+            recycled, _ = t.http("DELETE", f"/containers/{cid}", 200)
+            self.assertEqual(t.cli(t.b, "sync")["remote_missing"], [old_path])
+            rid = recycled["recycle"]["recycle_id"]
+            restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": destination})
+            self.assertEqual(restored["container_id"], cid)
+            blocker = t.b / destination[1:]
+            blocker.parent.mkdir()
+            blocker.write_bytes(b"unrelated local file")
+
+            def tracked():
+                row, = (row for row in t.cli(t.b, "status")["entries"] if row["container_id"] == cid)
+                return row["path"], row["remote_missing"]
+
+            fail_later_page = True
+            report = t.cli(t.b, "sync", "--folder", scope, expected=1)
+            self.assertEqual(len(failures), 1)
+            self.assertEqual((report["updated"], report["inventory_incomplete"], report["remote_missing"]),
+                             (1, True, []))
+            self.assertEqual(tracked(), (old_path, True))
+            self.assertEqual((t.b / "disk2/ready/working.txt").read_bytes(), b"independent update")
+
+            fail_later_page = False
+            # Seeing the same ID via another endpoint does not rebind a blocked checkout.
+            t.cli(t.b, "login", t.endpoint)
+            t.cli(t.b, "sync", "--folder", scope, expected=1)
+            self.assertEqual(tracked(), (old_path, True))
+
+            t.cli(t.b, "login", endpoint)
+            report = t.cli(t.b, "sync", "--folder", scope, expected=1)
+            self.assertEqual((report["updated"], report["current"], report["inventory_incomplete"]),
+                             (0, 1, False))
+            self.assertEqual([issue["path"] for issue in report["issues"]], [destination[1:]])
+            self.assertEqual(tracked(), (old_path, False))
+            self.assertEqual((original.read_bytes(), blocker.read_bytes()),
+                             (b"original bytes", b"unrelated local file"))
+
+            blocker.unlink()
+            report = t.cli(t.b, "sync", "--folder", scope)
+            self.assertEqual((report["updated"], report["current"], report["issues"]), (1, 1, []))
+            new_path = f"{destination[1:]}/report.txt"
+            self.assertEqual(tracked(), (new_path, False))
+            self.assertFalse(original.exists())
+            self.assertEqual((t.b / new_path).read_bytes(), b"original bytes")
+
     def test_directory_sync_does_not_replay_a_deferred_old_path_after_rename(self):
         t = self.zxs
         folder = "/disk1/selected"

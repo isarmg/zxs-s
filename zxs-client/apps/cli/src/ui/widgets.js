@@ -80,11 +80,13 @@ export async function busy(node, job, inDialog = false) {
   const key = node.dataset.busyKey;
   if (node.disabled || pending.has(key)) return;
   const version = dialogVersion;
+  const title = inDialog ? $("dialog-title").textContent : null;
   if (key) pending.add(key);
   setBusy(node, true, key);
   try { await job(); }
   catch (error) {
-    if (!inDialog || $("form-dialog").open) report(error.message, version);
+    if (inDialog) reportDialogFailure(title, error.message, version);
+    else report(error.message, version);
   }
   finally {
     pending.delete(key);
@@ -135,6 +137,11 @@ function inlineError(message) {
   const notice = $("dialog-error");
   notice.replaceChildren(icon("error"), create("p", message));
   notice.hidden = !message;
+}
+
+function reportDialogFailure(title, message, version) {
+  if (version === dialogVersion && $("form-dialog").open) inlineError(message);
+  else if (dismissedDialogVersion === version) show(title + "失败：" + message, true);
 }
 
 export function report(message, version = dialogVersion) {
@@ -190,8 +197,7 @@ export function dialog(title, fields, { label, submit, danger = false, warning, 
       await submit(form, isOpen);
       close();
     } catch (error) {
-      if (isOpen()) inlineError(error.message);
-      else if (dismissedDialogVersion === version) show(title + "失败：" + error.message, true);
+      reportDialogFailure(title, error.message, version);
     } finally {
       if (isOpen()) {
         submitButton.disabled = false;
