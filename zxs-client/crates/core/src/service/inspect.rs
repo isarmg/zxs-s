@@ -78,8 +78,8 @@ pub(super) fn local_state(layout: &Layout, track: &Track) -> Result<FileState> {
     inspect_track(layout, track, false, false).map(|(state, _)| state)
 }
 
-pub(super) fn clean_contents(layout: &Layout, track: &Track) -> Result<bool> {
-    inspect_track(layout, track, false, true).map(|(state, _)| matches!(state, FileState::Clean))
+pub(super) fn verified_state(layout: &Layout, track: &Track) -> Result<FileState> {
+    inspect_track(layout, track, false, true).map(|(state, _)| state)
 }
 
 fn inspect_track(

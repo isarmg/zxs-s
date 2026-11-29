@@ -234,11 +234,16 @@ export function renderList(app, page, append) {
     : layout === "recycle" ? recycleRows(app, page)
     : layout === "bundle" ? localRows(app, page.entries, localSearch) : workspaceRows(app, page.entries);
   const body = $("rows");
+  const focused = view === "recycle" ? body.querySelector(".file-link:focus") : null;
   if (append) {
     const incoming = new Set(rows.map(row => row.dataset.rowKey));
     for (const row of Array.from(body.rows)) if (incoming.has(row.dataset.rowKey)) row.remove();
     body.append(...rows);
   } else body.replaceChildren(...rows);
+  if (focused && !focused.isConnected) {
+    const key = focused.closest("tr").dataset.rowKey;
+    rows.find(row => row.dataset.rowKey === key)?.querySelector(".file-link").focus({ preventScroll: true });
+  }
   $("next").hidden = !cursor;
   $("count").textContent = (cursor ? "已加载 " : "") + body.rows.length + " 项";
   $("empty").hidden = body.rows.length > 0;

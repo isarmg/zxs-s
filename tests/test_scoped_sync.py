@@ -355,6 +355,70 @@ class ScopedSync(ServerCase):
         self.assertEqual(paths["draft"].read_bytes(), b"new unpublished draft")
         self.assertFalse((t.b / after[1:]).exists())
 
+    def test_sync_moved_folder_reports_missing_sources_and_preserves_drafts(self):
+        t = self.zxs
+        t.cli(t.a, "login", t.endpoint)
+        source, destination = "/disk1/source", "/disk2/destination"
+        cases = (
+            ("clean-move.txt", "clean", False),
+            ("clean-update.txt", "clean", True),
+            ("draft-move.txt", "draft", False),
+            ("draft-update.txt", "draft", True),
+            ("missing-move.txt", "missing", False),
+            ("missing-update.txt", "missing", True),
+            ("independent.txt", "clean", True),
+        )
+        files = {}
+        for name, state, update in cases:
+            before = "/disk1/independent" if name == "independent.txt" else source + "/notes"
+            after = before if name == "independent.txt" else destination + "/notes"
+            initial = f"v1 {name}".encode()
+            latest = f"v2 {name}".encode() if update else initial
+            cid = self.create(before, name, initial)["container"]["container_id"]
+            old, new = f"{before[1:]}/{name}", f"{after[1:]}/{name}"
+            draft = f"editor draft {name}".encode()
+            files[cid] = (old, new, latest, state, draft)
+            for workspace in (t.b, t.c):
+                self.assertEqual(t.cli(workspace, "checkout", cid)["local"], old)
+                local = workspace / old
+                if state == "draft":
+                    local.write_bytes(draft)
+                elif state == "missing":
+                    local.unlink()
+            if update:
+                self.append(cid, 1, latest)
+
+        t.cli(t.a, "mv-folder", source, destination)
+        for workspace, flags in ((t.b, ()), (t.c, ("--folder", "/"))):
+            with self.subTest(flags=flags):
+                report = t.cli(workspace, "sync", *flags, expected=1)
+                self.assertEqual((report["updated"], report["current"], report["local_changes"],
+                                  report["remote_missing"], report["inventory_incomplete"]),
+                                 (3, 0, 0, [], False))
+                issue_text = {"draft": "内容已改变，请先提交或备份再移动",
+                              "missing": "本地原路径缺失，请恢复原路径或重新检出"}
+                self.assertCountEqual([(issue["path"], issue["reason"]) for issue in report["issues"]],
+                                      [(old, issue_text[state]) for old, _, _, state, _ in files.values()
+                                       if state in issue_text])
+
+                for cid, (old, new, latest, state, draft) in files.items():
+                    if state in issue_text:
+                        self.assertFalse((workspace / new).exists())
+                        if state == "draft":
+                            self.assertEqual((workspace / old).read_bytes(), draft)
+                            checkout = t.cli(workspace, "checkout", cid, "--backup")
+                            self.assertEqual(Path(checkout["backup"]).read_bytes(), draft)
+                        else:
+                            self.assertFalse((workspace / old).exists())
+                            checkout = t.cli(workspace, "checkout", cid)
+                        self.assertEqual(checkout["local"], new)
+                    if old != new:
+                        self.assertFalse((workspace / old).exists())
+                    self.assertEqual((workspace / new).read_bytes(), latest)
+
+                retry = t.cli(workspace, "sync", *flags)
+                self.assertEqual((retry["updated"], retry["current"], retry["issues"]), (0, len(cases), []))
+
     def test_manifest_scan_error_does_not_discard_completed_sync_updates(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

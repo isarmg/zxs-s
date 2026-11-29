@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use super::{Container, Error, LocalPath, Result, Track, Workspace, inspect::clean_contents};
+use super::{
+    Container, Error, FileState, LocalPath, Result, Track, Workspace, inspect::verified_state,
+};
 use crate::store::layout::{Layout, kind, move_new, same_existing_path};
 
 impl Workspace {
@@ -27,11 +29,7 @@ impl Workspace {
                 destination.display()
             )));
         }
-        if !clean_contents(&self.layout, track)? {
-            return Err(Error::LocalConflict(
-                "内容已改变，请先提交或备份再移动".into(),
-            ));
-        }
+        require_move_clean(&verified_state(&self.layout, track)?)?;
         let source = self.layout.path(&track.path)?;
         let aliased = case_only
             && source.file_name() == destination.file_name()
@@ -49,6 +47,15 @@ impl Workspace {
         }
         Ok(())
     }
+}
+
+pub(super) fn require_move_clean(state: &FileState) -> Result<()> {
+    let message = match state {
+        FileState::Clean => return Ok(()),
+        FileState::Missing => "本地原路径缺失，请恢复原路径或重新检出",
+        _ => "内容已改变，请先提交或备份再移动",
+    };
+    Err(Error::LocalConflict(message.into()))
 }
 
 fn move_path(layout: &Layout, from: &Path, to: &Path, case_only: bool) -> Result<()> {

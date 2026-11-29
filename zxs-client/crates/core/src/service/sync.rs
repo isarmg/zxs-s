@@ -8,7 +8,8 @@ use serde::Serialize;
 
 use super::{
     Checkout, CheckoutRequest, Container, Error, FileState, FolderPath, LocalPath, Remote, Result,
-    Track, Workspace, browse::has_manifest, checkout::Selection, local_state, zip_bundle,
+    Track, Workspace, browse::has_manifest, checkout::Selection, local_state,
+    relocate::require_move_clean, zip_bundle,
 };
 use crate::{
     domain::{ContainerId, Filter, Snapshot},
@@ -323,12 +324,10 @@ impl Workspace {
                 self.relocate(track, target)?;
                 return Ok(SyncResult::Updated);
             }
-            if !matches!(local_state(&self.layout, track)?, FileState::Clean) {
-                if moved.is_some() {
-                    return Err(Error::LocalConflict(
-                        "内容已改变，请先提交或备份再移动".into(),
-                    ));
-                }
+            let state = local_state(&self.layout, track)?;
+            if moved.is_some() {
+                require_move_clean(&state)?;
+            } else if !matches!(state, FileState::Clean) {
                 return Ok(SyncResult::LocalChange);
             }
             if current {

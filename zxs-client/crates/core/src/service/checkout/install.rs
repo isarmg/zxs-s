@@ -210,12 +210,12 @@ impl Workspace {
             }
         });
         if let Some(track) = previous {
-            let clean = if expected_file.is_some() {
-                matches!(inspect::local_state(&self.layout, track)?, FileState::Clean)
+            let state = if expected_file.is_some() {
+                inspect::local_state(&self.layout, track)?
             } else {
-                inspect::clean_contents(&self.layout, track)?
+                inspect::verified_state(&self.layout, track)?
             };
-            if !clean {
+            if !matches!(state, FileState::Clean) {
                 return Err(Error::CheckoutConflict);
             }
         }

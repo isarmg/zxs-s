@@ -2547,6 +2547,127 @@ test("refresh on a newly connected server does not inherit the retired refresh",
 test("pagination on a newly connected server does not inherit the retired request", { timeout: 30_000 },
   t => checkListControlsAfterSwitch(t, true));
 
+async function filteredBrowseFixture(t) {
+  const fixture = await startFixture(t, { observeServer(request) {
+    const url = new URL(request.url, "http://localhost");
+    if (request.method === "GET" && url.pathname === "/containers" && url.searchParams.has("q")) {
+      url.searchParams.set("limit", "1");
+      request.url = url.pathname + url.search;
+    }
+  } });
+  const { browser, entrance, folder, source } = fixture;
+  const common = "a-team-report.txt";
+  const oldPage = "b-team-only.txt";
+  const newPage = "b-report-only.txt";
+  for (const name of [common, oldPage, newPage]) {
+    const path = folder + "/" + name;
+    await writeFile(join(source, path), name);
+    await fixture.cliAsync(source, "commit", path);
+  }
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const query = page.getByRole("searchbox", { name: "搜索文件名" });
+  const searchList = (q, append) => ({ action, filter }) =>
+    action === "list" && filter.q === q && Boolean(filter.cursor) === append;
+  const waitForApi = matches => page.waitForResponse(reply =>
+    reply.url().endsWith("/api") && matches(reply.request().postDataJSON()));
+  const search = async q => {
+    const result = waitForApi(searchList(q, false));
+    await query.fill(q);
+    assert.equal((await result).status(), 200);
+    await row(common).waitFor();
+    await page.waitForFunction(() => !document.getElementById("table").hasAttribute("aria-busy"));
+  };
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").waitFor();
+  await search("team");
+  return { fixture, page, button, row, common, oldPage, newPage, query, search, searchList, waitForApi };
+}
+
+async function checkRetiredFilteredBrowse(t, append, status = 200) {
+  const { fixture, page, button, row, common, oldPage, newPage, query, search, searchList, waitForApi } =
+    await filteredBrowseFixture(t);
+  const control = button(append ? "加载下一页" : "刷新");
+  await row(common).click();
+  await fileDetails(page, common).waitFor();
+  const matches = searchList("team", append);
+  const retired = await holdApiResponse(page, matches);
+  let current;
+  try {
+    if (status === 502) await fixture.stopServer();
+    await control.click();
+    assert.equal(await retired.response, status);
+    assert.ok(await control.isDisabled());
+    if (status === 502) await fixture.restart();
+
+    await search("report");
+    assert.ok(await control.isEnabled());
+    assert.equal(await row(common).getAttribute("aria-current"), "true");
+    assert.ok(await fileDetails(page, common).isVisible());
+    current = await holdApiResponse(page, searchList("report", append));
+    await control.click();
+    assert.equal(await current.response, 200);
+    const oldReply = waitForApi(matches);
+    retired.release();
+    await (await oldReply).json();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await control.getAttribute("aria-busy"), "true");
+    assert.equal(await row(oldPage).count(), 0);
+    assert.ok(await page.getByRole("dialog").isHidden());
+
+    current.release();
+    if (append) await row(newPage).waitFor();
+    await page.waitForFunction(id => !document.getElementById(id).disabled, append ? "next" : "refresh");
+    assert.ok(await fileDetails(page, common).isVisible());
+    assert.equal(await query.inputValue(), "report");
+    assert.equal(await page.locator("#server").textContent(), fixture.endpoint);
+  } finally {
+    retired.release();
+    current?.release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+}
+
+test("changing search releases the retired refresh without unlocking its replacement", { timeout: 30_000 },
+  t => checkRetiredFilteredBrowse(t, false));
+test("changing search releases the retired next page without unlocking its replacement", { timeout: 30_000 },
+  t => checkRetiredFilteredBrowse(t, true));
+test("changing search after a server restart does not inherit the failed next page", { timeout: 30_000 },
+  t => checkRetiredFilteredBrowse(t, true, 502));
+
+test("a late refresh session check keeps the newer search page and selection", { timeout: 30_000 }, async t => {
+  const { fixture, page, button, row, newPage, query, search, searchList, waitForApi } = await filteredBrowseFixture(t);
+  const requests = observeApi(page);
+  const session = ({ action }) => action === "session";
+  const retired = await holdApiResponse(page, session, result => result.json());
+  try {
+    await button("刷新").click();
+    assert.equal((await retired.response).server, fixture.endpoint);
+    await search("report");
+    await button("加载下一页").click();
+    await row(newPage).click();
+    await fileDetails(page, newPage).waitFor();
+    const reads = () => requests("list").filter(searchList("report", false)).length;
+    const count = reads();
+
+    const oldReply = waitForApi(session);
+    retired.release();
+    await (await oldReply).json();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.waitForFunction(() => !document.getElementById("refresh").disabled);
+    assert.equal(reads(), count);
+    assert.equal(await query.inputValue(), "report");
+    assert.equal(await row(newPage).getAttribute("aria-current"), "true");
+    assert.ok(await fileDetails(page, newPage).isVisible());
+    assert.ok(await page.getByRole("dialog").isHidden());
+  } finally {
+    retired.release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("cancelling login after a password reset leaves the account disconnected", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const page = await fixture.browser.newPage();

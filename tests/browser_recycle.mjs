@@ -357,6 +357,83 @@ test("the recycle view restores history and confirms single and bulk purge", { t
   assert.equal(fixture.list("/disk0/已还原")[0].container_id, original.container_id);
 });
 
+for (const [mutation, keepRow] of [["restore", true], ["recycle", true], ["recycle", false]]) {
+  const control = keepRow ? "a remaining recycle row" : "the refresh button";
+  test(`a delayed ${mutation} leaves keyboard focus on ${control}`, { timeout: 30_000 }, async t => {
+    const fixture = await startFixture(t);
+    const { browser, entrance, folder, source } = fixture;
+    const [file] = fixture.list("/" + folder);
+    const restoring = mutation === "restore";
+    for (const name of ["存档一.txt", "存档二.txt", "存档三.txt"]) {
+      const path = folder + "/" + name;
+      await writeFile(join(source, path), name);
+      const { data: { container } } = fixture.cli(source, "commit", path);
+      fixture.cli(source, "recycle", "move", container.container_id);
+    }
+    if (restoring) fixture.cli(source, "recycle", "move", file.container_id);
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8_000);
+    const button = name => page.getByRole("button", { name, exact: true });
+    const row = name => page.getByRole("row").filter({ has: button(name) });
+    const dialog = page.getByRole("dialog");
+    const labels = page.locator("#rows .file-link");
+    const focused = locator => locator.evaluate(node => node === document.activeElement);
+    const label = restoring ? "还原" : "移入回收站";
+    await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+    if (restoring) await button("回收站").click();
+    else {
+      await button("disk0").click();
+      await button("资料").click();
+    }
+    await row(file.name).getByRole("button", { name: label, exact: true }).click();
+    if (restoring) await dialog.getByRole("textbox", { name: "目标目录" }).fill("/" + folder);
+
+    const accepted = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const requests = [];
+    await page.route("**/api", async route => {
+      if (route.request().postDataJSON().action !== mutation) return route.continue();
+      requests.push(route.request().postDataJSON());
+      const response = await route.fetch();
+      accepted.resolve(response.status());
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    try {
+      await dialog.getByRole("button", { name: label, exact: true }).click();
+      assert.equal(await accepted.promise, 200);
+      await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+      if (!restoring) await button("回收站").click();
+      await button("存档一.txt").waitFor();
+      const names = await labels.evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label")));
+      const remaining = names.filter(name => name !== file.name);
+      assert.equal(remaining.length, 3);
+      const current = remaining[1];
+      const toolbar = button("刷新");
+      await toolbar.focus();
+      if (keepRow) {
+        for (let i = 0; i <= names.indexOf(current); i++) await page.keyboard.press("ArrowDown");
+        assert.ok(await focused(button(current)));
+      }
+
+      release.resolve();
+      await page.locator("#notice").getByText(restoring ? "文件已还原。" : "已移入回收站。", { exact: true }).waitFor();
+      assert.equal(await row(file.name).count(), restoring ? 0 : 1);
+      assert.ok(await focused(keepRow ? button(current) : toolbar));
+      if (keepRow) {
+        const updated = await labels.evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label")));
+        await page.keyboard.press("ArrowDown");
+        assert.ok(await focused(button(updated[updated.indexOf(current) + 1])));
+      }
+      assert.equal(requests.length, 1);
+    } finally {
+      release.resolve();
+      await page.unrouteAll({ behavior: "wait" });
+    }
+  });
+}
+
 for (const action of ["restore", "purge"]) {
   test(`a stale recycle ${action} refreshes the list and keeps its dialog warning`, { timeout: 30_000 }, async t => {
     const fixture = await startFixture(t);
@@ -586,6 +663,82 @@ test("a successful restore notice survives password rejection during the list re
 test("a dismissed successful restore keeps its result through password rejection during refresh", { timeout: 30_000 },
   t => checkRestoreNoticeAfterSessionLoss(t, true));
 
+
+for (const [switchWorkspace, title] of [
+  [false, "an accepted recycle keeps its result when the same workspace reconnects"],
+  [true, "a late recycle receipt does not notify a deliberately selected workspace"],
+]) test(title, { timeout: 30_000 }, async t => {
+  let fixture;
+  let expireOnRefresh = false;
+  fixture = await startFixture(t, { async observeServer(request) {
+    if (expireOnRefresh && request.method === "GET" && request.url.split("?")[0] === "/containers") {
+      expireOnRefresh = false;
+      await fixture.restart("changed-after-recycle");
+    }
+  } });
+  const { browser, entrance, folder, source, data, root } = fixture;
+  const { containers: [file] } = await fixture.cliAsync(source, "ls", "/" + folder);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const form = page.locator("#dialog-form");
+  const isAction = (request, action) => request.url().endsWith("/api") && request.postDataJSON()?.action === action;
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await page.getByRole("row").filter({ has: button(file.name) }).getByRole("button", { name: "移入回收站", exact: true }).click();
+  await form.evaluate(element => {
+    const submit = element.onsubmit;
+    element.onsubmit = event => { element.completedRecycle = submit(event); };
+  });
+  const accepted = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let attempts = 0;
+  await page.route("**/api", async route => {
+    if (!isAction(route.request(), "recycle")) return route.continue();
+    attempts++;
+    const response = await route.fetch();
+    accepted.resolve({ status: response.status(), body: await response.json() });
+    await release.promise;
+    await route.fulfill({ response });
+  });
+  try {
+    await dialog.getByRole("button", { name: "移入回收站", exact: true }).click();
+    const { status, body } = await accepted.promise;
+    assert.deepEqual([status, body.container.container_id], [200, file.container_id]);
+    await assert.rejects(readFile(join(data, folder, file.name, "v000001", file.name), "utf8"), { code: "ENOENT" });
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    let reloaded;
+    if (switchWorkspace) {
+      const workspace = join(root, "其他工作区");
+      await mkdir(workspace);
+      await button("工作区").click();
+      await button("选择工作区").click();
+      await dialog.getByRole("textbox", { name: "工作区目录", exact: true }).fill(workspace);
+      await dialog.getByRole("button", { name: "保存", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+      await page.locator("#crumbs").getByRole("button", { name: basename(workspace), exact: true }).waitFor();
+    } else {
+      reloaded = page.waitForResponse(reply => isAction(reply.request(), "list"));
+      expireOnRefresh = true;
+    }
+    release.resolve();
+    if (reloaded) {
+      assert.equal((await reloaded).status(), 401);
+      await dialog.getByRole("heading", { name: "连接服务器", exact: true }).waitFor();
+    }
+    await form.evaluate(element => element.completedRecycle);
+    assert.equal(attempts, 1);
+    const notice = page.locator("#notice");
+    if (switchWorkspace) assert.ok(await notice.isHidden());
+    else assert.equal(await notice.textContent(), "已移入回收站。");
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
 
 test("a retired view cannot reset a newer session at the same server address", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);

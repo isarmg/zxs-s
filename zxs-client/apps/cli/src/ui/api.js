@@ -65,13 +65,13 @@ async function update(app, action, args, shouldRefresh = () => true) {
     }
     if (origin === target) throw error;
   });
-  const changesPath = action === "restore" || action === "move_folder" || (action === "patch" && changesFilePath(args.patch));
-  const acknowledgedPathChange = changesPath && result && origin === target;
+  const acknowledged = result && origin === target &&
+    (["recycle", "restore", "move_folder"].includes(action) || (action === "patch" && changesFilePath(args.patch)));
   if (origin === target && !result?.password_rejected &&
       (action !== "checkout" || app.state.view === "workspace") && shouldRefresh(result)) {
     await app.load(false, null);
   }
-  return origin === target || (acknowledgedPathChange && target?.recoveredFrom === origin) ? result : undefined;
+  return origin === target || (acknowledged && target?.recoveredFrom === origin) ? result : undefined;
 }
 
 export function recoverAfterReport(result, origin = target) {

@@ -10,6 +10,7 @@ const state = {
 const app = { state, select, setConnection, load, detail, closeDetail };
 const shell = document.querySelector(".shell");
 let filterTimer;
+let filterVersion = 0;
 
 function setConnection(info, recovering = false) {
   const changed = setTarget(info.target, recovering && !info.server && info.workspace === state.workspace);
@@ -157,11 +158,13 @@ async function recoverConnection(current) {
 
 async function refresh(checkSession = true, version = getDialogVersion(), options) {
   const target = getTarget();
+  const filter = filterVersion;
   const request = checkSession ? ++state.sessionRequest : null;
   const session = checkSession ? await api("session") : null;
   if (target !== getTarget() || (request !== null && request !== state.sessionRequest)) return;
   const { view, workspace, folder, selectedFile, detailRequest } = state;
   if (session && setConnection(session)) return select(view, view === "workspace" && session.workspace === workspace ? folder : undefined);
+  if (filter !== filterVersion) return;
   if (await load(false, version, options) && selectedFile && detailRequest === state.detailRequest &&
       !$("details").querySelector("button[aria-busy=true]")) {
     await detail(selectedFile.container_id, false, false, version);
@@ -170,7 +173,13 @@ async function refresh(checkSession = true, version = getDialogVersion(), option
 
 function browseBusy(node, job) {
   const target = getTarget();
-  return busy(node, job, false, () => getTarget() === target);
+  const filter = filterVersion;
+  return busy(node, job, false, () => getTarget() === target && filter === filterVersion);
+}
+
+function retireFilterBrowse() {
+  ++filterVersion;
+  resetBusy($("refresh"), $("next"));
 }
 
 function resetPagination() {
@@ -303,6 +312,7 @@ function listKeys(event) {
     if (state.view !== "recycle" && ($("search").value || $("filters").elements.tag.value)) {
       event.preventDefault();
       $("filters").reset();
+      retireFilterBrowse();
       load();
     }
     return;
@@ -327,9 +337,11 @@ for (const node of document.querySelectorAll("[data-icon]")) node.prepend(icon(n
 for (const nav of document.querySelectorAll("button[data-view]")) nav.addEventListener("click", () => select(nav.dataset.view));
 $("filters").addEventListener("submit", event => {
   event.preventDefault();
+  retireFilterBrowse();
   load();
 });
 $("filters").addEventListener("input", () => {
+  retireFilterBrowse();
   ++state.listRequest;
   resetPagination();
   if (state.view === "workspace") renderFileActions();
