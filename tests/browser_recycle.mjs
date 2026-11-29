@@ -522,7 +522,7 @@ test("recycle confirmation distinguishes same-name files on different disks", { 
   assert.deepEqual(fixture.cli(source, "recycle", "ls").entries.map(entry => entry.container.container_id), [first.container_id]);
 });
 
-test("a successful restore notice survives password rejection during the list refresh", { timeout: 30_000 }, async t => {
+async function checkRestoreNoticeAfterSessionLoss(t, dismissed) {
   let fixture;
   let expireOnRefresh = false;
   fixture = await startFixture(t, { async observeServer(request) {
@@ -549,15 +549,110 @@ test("a successful restore notice survives password rejection during the list re
   const reloaded = page.waitForResponse(reply => isAction(reply.request(), "recycle_list"));
   let attempts = 0;
   page.on("request", request => { if (isAction(request, "restore")) attempts += 1; });
-  expireOnRefresh = true;
-  await dialog.getByRole("button", { name: "还原", exact: true }).click();
-  assert.equal((await restored).status(), 200);
-  assert.equal((await reloaded).status(), 401);
-  await dialog.getByRole("heading", { name: "连接服务器", exact: true }).waitFor();
-  await page.locator("#notice").getByText("文件已还原。", { exact: true }).waitFor();
-  assert.equal(attempts, 1);
-  assert.equal(await readFile(join(data, destination, file.name, "v000001", file.name), "utf8"), "published content");
-});
+  const accepted = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  if (dismissed) {
+    await page.route("**/api", async route => {
+      if (!isAction(route.request(), "restore")) return route.continue();
+      const response = await route.fetch();
+      accepted.resolve(response.status());
+      await release.promise;
+      await route.fulfill({ response });
+    });
+  }
+  try {
+    expireOnRefresh = true;
+    await dialog.getByRole("button", { name: "还原", exact: true }).click();
+    if (dismissed) {
+      assert.equal(await accepted.promise, 200);
+      await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+      release.resolve();
+    }
+    assert.equal((await restored).status(), 200);
+    assert.equal((await reloaded).status(), 401);
+    await dialog.getByRole("heading", { name: "连接服务器", exact: true }).waitFor();
+    assert.equal(attempts, 1);
+    assert.equal(await readFile(join(data, destination, file.name, "v000001", file.name), "utf8"), "published content");
+    await page.locator("#notice").getByText("文件已还原。", { exact: true }).waitFor();
+  } finally {
+    release.resolve();
+    if (dismissed) await page.unrouteAll({ behavior: "wait" });
+  }
+}
+
+test("a successful restore notice survives password rejection during the list refresh", { timeout: 30_000 },
+  t => checkRestoreNoticeAfterSessionLoss(t, false));
+test("a dismissed successful restore keeps its result through password rejection during refresh", { timeout: 30_000 },
+  t => checkRestoreNoticeAfterSessionLoss(t, true));
+
+
+async function checkRestoreAfterExplicitContextChange(t, change) {
+  const fixture = await startFixture(t);
+  const second = change === "return" ? await startFixture(t) : null;
+  const { browser, entrance, folder, source, data } = fixture;
+  const [file] = fixture.list("/" + folder);
+  fixture.cli(source, "recycle", "move", file.container_id);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const form = page.locator("#dialog-form");
+  const accepts = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("回收站").click();
+  await button("还原").click();
+  await dialog.getByRole("textbox", { name: "目标目录" }).fill("/disk0/已还原");
+  await form.evaluate(element => {
+    const submit = element.onsubmit;
+    element.onsubmit = event => { element.pendingRestore = submit(event); };
+  });
+  await page.route("**/api", async route => {
+    if (route.request().postDataJSON().action !== "restore") return route.continue();
+    const response = await route.fetch();
+    accepts.resolve(response.status());
+    await release.promise;
+    await route.fulfill({ response });
+  });
+  try {
+    await dialog.getByRole("button", { name: "还原", exact: true }).click();
+    assert.equal(await accepts.promise, 200);
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    if (change === "workspace") {
+      const next = join(fixture.root, "第二个工作区");
+      await mkdir(next);
+      await button("工作区").click();
+      await button("选择工作区").click();
+      await dialog.getByRole("textbox", { name: "工作区目录" }).fill(next);
+      await dialog.getByRole("button", { name: "保存", exact: true }).click();
+      await button("第二个工作区").waitFor();
+    } else {
+      const endpoints = second ? [second.endpoint, fixture.endpoint] : [null];
+      for (const endpoint of endpoints) {
+        if (endpoint) fixture.cli(source, "login", endpoint);
+        else fixture.cli(source, "logout");
+        await button("刷新").click();
+        await page.locator("#server").getByText(endpoint || "尚未连接", { exact: true }).waitFor();
+        await page.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
+      }
+    }
+    release.resolve();
+    await form.evaluate(element => element.pendingRestore);
+    assert.ok(await page.locator("#notice").isHidden());
+    assert.equal(await readFile(join(data, "disk0/已还原", file.name, "v000001", file.name), "utf8"), "published content");
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+}
+
+for (const [change, title] of [
+  ["logout", "a late restore does not report after a deliberate logout"],
+  ["workspace", "a late restore does not report in a new workspace"],
+  ["return", "a late restore does not report after switching servers and returning"],
+]) test(title, { timeout: 30_000 }, t => checkRestoreAfterExplicitContextChange(t, change));
 
 test("a successful restore keeps its result when the directory viewed during restore moves", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t, { secondDisk: true });
@@ -632,6 +727,104 @@ test("a successful restore keeps its result when the directory viewed during res
     await page.unrouteAll({ behavior: "wait" });
   }
 });
+
+async function checkPurgeReceipt(t, scenario) {
+  const fixture = await startFixture(t);
+  const second = scenario === "new-target" ? await startFixture(t) : null;
+  const { browser, entrance, folder, source } = fixture;
+  const name = "待清理.txt";
+  const relative = folder + "/" + name;
+  await writeFile(join(source, relative), "discarded fixture contents");
+  const { data: { container } } = fixture.cli(source, "commit", relative);
+  const { recycle } = fixture.cli(source, "recycle", "move", container.container_id);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const form = page.locator("#dialog-form");
+  const bulk = scenario === "refresh" || scenario === "empty";
+  const label = bulk ? "清空回收站" : "彻底删除";
+  const count = scenario === "empty" ? 0 : 1;
+  const isAction = (request, action) => request.url().endsWith("/api") && request.postDataJSON()?.action === action;
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("回收站").click();
+  await button(name).waitFor();
+  await button(label).click();
+  if (!count) fixture.cli(source, "recycle", "purge", recycle.recycle_id);
+  await form.evaluate(element => {
+    const submit = element.onsubmit;
+    element.onsubmit = event => { element.completedSubmit = submit(event); };
+  });
+
+  const purged = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route("**/api", async route => {
+    if (!isAction(route.request(), "purge")) return route.continue();
+    const response = await route.fetch();
+    purged.resolve({ status: response.status(), body: await response.json(), request: route.request().postDataJSON() });
+    await release.promise;
+    await route.fulfill({ response });
+  });
+  try {
+    await dialog.getByRole("button", { name: label, exact: true }).click();
+    const { status, body, request } = await purged.promise;
+    assert.deepEqual([status, body.purged, request.id], [200, count, bulk ? null : recycle.recycle_id]);
+    assert.deepEqual(fixture.cli(source, "recycle", "ls").entries, []);
+    if (!bulk) await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    let stale;
+    const draft = join(fixture.root, "尚未保存的工作区");
+    const directory = dialog.getByRole("textbox", { name: "工作区目录" });
+    if (scenario === "moved") {
+      await button("文件").click();
+      await button("disk0").click();
+      await button("资料").click();
+      await button("原件.txt").waitFor();
+      fixture.cli(source, "mv-folder", "/" + folder, "/disk0/已移走");
+      stale = page.waitForResponse(reply => isAction(reply.request(), "list") && reply.status() === 404);
+    } else if (scenario === "refresh") {
+      await page.route("**/api", route => isAction(route.request(), "recycle_list")
+        ? route.fulfill({ status: 502, json: { message: "fixture follow-up list unavailable" } }) : route.fallback());
+      stale = page.waitForResponse(reply => isAction(reply.request(), "recycle_list") && reply.status() === 502);
+    } else if (second) {
+      fixture.cli(source, "login", second.endpoint);
+      await button("刷新").click();
+      await page.locator("#server").getByText(second.endpoint, { exact: true }).waitFor();
+    } else if (!bulk) {
+      await button("工作区").click();
+      await button("选择工作区").click();
+      await directory.fill(draft);
+    }
+    release.resolve();
+    await stale;
+    await form.evaluate(element => element.completedSubmit);
+    if (scenario === "moved") {
+      await page.locator("#crumbs [aria-current=location]").getByText("根目录", { exact: true }).waitFor();
+      await button("disk0").waitFor();
+    } else if (scenario === "refresh") assert.ok(await button(name).isVisible());
+    const notice = page.locator("#notice");
+    if (scenario === "new-dialog") {
+      assert.equal(await dialog.getByRole("heading").textContent(), "选择工作区");
+      assert.equal(await directory.inputValue(), draft);
+    } else await dialog.waitFor({ state: "hidden" });
+    if (second || scenario === "new-dialog") assert.ok(await notice.isHidden());
+    else await notice.getByText(`已彻底删除 ${count} 项。`, { exact: true }).waitFor();
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  if (scenario === "refresh") {
+    await button("刷新").click();
+    await page.getByText("回收站为空。", { exact: true }).waitFor();
+  }
+}
+
+for (const [scenario, title] of [
+  ["moved", "closing a pending purge retains its result after the viewed folder moves"],
+  ["refresh", "purge all keeps its result when refreshing the recycle list fails"],
+  ["empty", "purge all reports zero after the archive was cleared elsewhere"],
+  ["new-target", "a late purge receipt does not report against a new server"],
+  ["new-dialog", "a late purge receipt leaves a newer confirmation alone"],
+]) test(title, { timeout: 30_000 }, t => checkPurgeReceipt(t, scenario));
 
 test("an empty trailing recycle page leaves the remaining entries clearable", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);

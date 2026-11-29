@@ -1413,6 +1413,53 @@ class ServerBehavior(ServerCase):
         self.assertEqual(self.listing()["containers"], [live])
         self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [entry])
 
+    def test_verify_and_rebuild_reject_a_stale_disk_with_another_container_at_the_same_path(self):
+        t = self.zxs
+        folder, name = "/disk2/docs", "note.txt"
+        previous = self.create(folder, name, b"previous occupant")["container"]
+        previous_id = previous["container_id"]
+        self.append(previous_id, 1, b"previous update")
+        t.stop()
+        disk = t.data / "disk2"
+        snapshot = t.root / "older-disk2"
+        copytree(disk, snapshot)
+        t.start()
+        t.login_session()
+
+        t.http("PATCH", f"/containers/{previous_id}", 200,
+               {"folder": "/disk1/Archive", "name": "earlier.txt"})
+        current = self.create("/disk1/docs", "working.txt", b"current occupant")["container"]
+        current_id = current["container_id"]
+        latest = self.append(current_id, 1, b"current update")["version"]
+        archived = t.http("DELETE", f"/containers/{current_id}", 200)[0]
+        t.stop()
+        (t.data / "disk1").rename(t.root / "offline-disk1")
+        t.start()
+        t.login_session()
+        rid = archived["recycle"]["recycle_id"]
+        restored = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": folder, "name": name})[0]
+        self.assertEqual(restored["container_id"], current_id)
+        t.stop()
+        self.assertIn("Verified 2 versions", t.offline("verify"))
+        self.assertIn("Index rebuilt", t.offline("rebuild-index"))
+
+        present_disk = disk.rename(t.root / "current-disk2")
+        snapshot.rename(disk)
+        index = t.data / ".zxs/index.sqlite"
+        previous_index = index.read_bytes()
+        for command in ("verify", "rebuild-index"):
+            with self.subTest(command=command):
+                t.local(SERVER, ["--data-dir", t.data, command], expected=1)
+                self.assertEqual(index.read_bytes(), previous_index)
+
+        disk.rename(snapshot)
+        present_disk.rename(disk)
+        t.start()
+        t.login_session()
+        self.assertEqual(self.detail(current_id)["versions"][-1], latest)
+        self.assertEqual(t.http("GET", f"/containers/{current_id}/versions/2/payload", 200)[0],
+                         b"current update")
+
     def wait_for(self, available, problem):
         deadline = monotonic() + 5
         while monotonic() < deadline:

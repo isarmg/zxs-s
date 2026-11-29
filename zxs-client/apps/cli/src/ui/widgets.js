@@ -155,6 +155,7 @@ let dialogVersion = 0;
 let dismissedDialogVersion;
 export const getDialogVersion = () => dialogVersion;
 export const canReportDialog = version => version === dialogVersion || !$("form-dialog").open;
+export const canReportOwnDialog = version => version === dialogVersion || version === dismissedDialogVersion;
 export function closeDialog() {
   ++dialogVersion;
   dismissedDialogVersion = undefined;

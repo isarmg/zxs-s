@@ -1678,6 +1678,76 @@ class WorkspaceBehavior(ServerCase):
         row, = t.cli(t.b, "status")["entries"]
         self.assertEqual((row["container_id"], row["state"]), (cid, "clean"))
 
+    @skipUnless(os.name == "posix", "requires POSIX directory permissions")
+    def test_same_name_bundle_retry_uses_the_saved_rules_until_installation(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        original_rules = b"private.txt\n*.local\n"
+        for unignore in (False, True):
+            with self.subTest(unignore=unignore):
+                name = f"interrupted-rules-{unignore}.zip"
+                rules = (b"*.local\n" if unignore else original_rules) + b"# updated rules\n"
+                members = {"!readonly/keep.txt": "existing", "!readonly/new.txt": "new", "report.txt": "remote"}
+                if unignore:
+                    members["private.txt"] = "published"
+                cid = self.create("/disk1", name, bundle_bytes(rules, members))["container"]["container_id"]
+                root = t.b / "disk1" / name
+                blocked = root / "!readonly"
+                blocked.mkdir(parents=True)
+                (blocked / "keep.txt").write_bytes(b"existing")
+                manifest = root / ".zxsignore"
+                manifest.write_bytes(original_rules)
+                (root / "report.txt").write_bytes(b"original draft")
+                private_always = root / "kept.local"
+                private_always.write_bytes(b"ignored in both versions")
+
+                blocked.chmod(0o555)
+                try:
+                    if os.access(blocked, os.W_OK):
+                        self.skipTest("can write to a read-only directory")
+                    t.cli(t.b, "commit", root, "--on-conflict", "pull", expected=3)
+                finally:
+                    blocked.chmod(0o755)
+                self.assertFalse(manifest.exists())
+                def state():
+                    return next(row for row in t.cli(t.b, "status")["entries"] if row["container_id"] == cid)
+
+                interrupted = state()
+                self.assertEqual(interrupted["state"], "interrupted")
+                backup = Path(interrupted["backup"])
+                slots = set(backup.parent.iterdir())
+                self.assertEqual((backup / ".zxsignore").read_bytes(), original_rules)
+
+                draft = root / "new-draft.txt"
+                draft.write_bytes(b"unrelated edit during interruption")
+                protected = root / "private.txt"
+                protected.write_bytes(b"new ignored local file")
+                preserved = protected
+                if unignore:
+                    conflict = self.failure(t.b, "checkout", cid, "--backup")
+                    self.assertIn("新忽略规则将纳入本地文件：private.txt", conflict)
+                    self.assertEqual(protected.read_bytes(), b"new ignored local file")
+                    self.assertTrue(draft.is_file())
+                    self.assertFalse(manifest.exists())
+                    self.assertFalse((backup / draft.name).exists())
+                    self.assertFalse((blocked / "new.txt").exists())
+                    preserved = protected.rename(t.root / "saved-private.txt")
+
+                recovered = t.cli(t.b, "checkout", cid, "--backup")
+                self.assertEqual(Path(recovered["backup"]), backup)
+                self.assertEqual(set(backup.parent.iterdir()), slots)
+                self.assertEqual((backup / "report.txt").read_bytes(), b"original draft")
+                self.assertEqual((backup / draft.name).read_bytes(), b"unrelated edit during interruption")
+                self.assertFalse(draft.exists())
+                self.assertFalse((backup / "private.txt").exists())
+                self.assertEqual(preserved.read_bytes(), b"new ignored local file")
+                if unignore:
+                    self.assertEqual(protected.read_bytes(), b"published")
+                self.assertEqual(private_always.read_bytes(), b"ignored in both versions")
+                self.assertEqual(manifest.read_bytes(), rules)
+                self.assertEqual((blocked / "new.txt").read_bytes(), b"new")
+                self.assertEqual(state()["state"], "clean")
+
     def test_sync_updates_clean_file_and_retains_other_local_edit(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

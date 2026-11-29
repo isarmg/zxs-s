@@ -365,7 +365,7 @@ fn incremental_checkout_keeps_locally_ignored_files() -> Result<()> {
     let mut bundle = Bundle::open(&archive)?.ok_or_else(|| invalid("expected a test bundle"))?;
 
     let expanded = stage.child("expanded");
-    let plan = plan_bundle(&local, &expanded, &mut bundle, Some(&previous), false)?;
+    let plan = plan_bundle(&local, &expanded, &mut bundle, Some(&previous), false, None)?;
     finish_bundle(&local, &plan, Some((&stage, Some(&stage.child("backup")))))?;
     assert_eq!(
         fs::read(local.join("notes.local"))?,
@@ -417,7 +417,7 @@ fn case_only_member_renames_distinguish_aliases_from_separate_entries() -> Resul
         assert!(!same_existing_path(&source, &target));
         let rejected = stage.child(&format!("rejected-{index}"));
         assert!(matches!(
-            plan_bundle(&local, &rejected, &mut bundle, Some(&previous), true),
+            plan_bundle(&local, &rejected, &mut bundle, Some(&previous), true, None),
             Err(Error::LocalConflict(_))
         ));
         assert_eq!(fs::read(source)?, b"old contents");
@@ -429,7 +429,7 @@ fn case_only_member_renames_distinguish_aliases_from_separate_entries() -> Resul
     }
 
     let expanded = stage.child("expanded");
-    let plan = plan_bundle(&local, &expanded, &mut bundle, Some(&previous), false)?;
+    let plan = plan_bundle(&local, &expanded, &mut bundle, Some(&previous), false, None)?;
     finish_bundle(&local, &plan, Some((&stage, Some(&stage.child("backup")))))?;
     let members = required_members(&local)?;
     for (old, new) in changes {
@@ -472,6 +472,7 @@ fn backup_preserves_one_source_for_an_untracked_case_alias() -> Result<()> {
         &mut bundle,
         Some(&previous),
         true,
+        None,
     )?;
     assert!(plan.files[&LocalPath::parse("Report.txt")?].old.is_some());
     assert!(plan.files[&LocalPath::parse("report.txt")?].old.is_none());
@@ -526,7 +527,8 @@ fn backup_checks_a_new_directory_alias_before_moving_local_members() -> Result<(
             &stage.child("rejected"),
             &mut bundle,
             Some(&previous),
-            true
+            true,
+            None,
         ),
         Err(Error::LocalConflict(_))
     ));
@@ -542,6 +544,7 @@ fn backup_checks_a_new_directory_alias_before_moving_local_members() -> Result<(
         &mut bundle,
         Some(&previous),
         true,
+        None,
     )?;
     let backup = stage.child("backup");
     finish_bundle(&root, &plan, Some((&stage, Some(&backup))))?;
@@ -583,7 +586,7 @@ fn repeated_checkout_keeps_distinct_legacy_unicode_spellings() -> Result<()> {
     let previous = required_snapshot(&local)?;
     for retry in [false, true] {
         let expanded = stage.child(if retry { "retry" } else { "expanded" });
-        let plan = plan_bundle(&local, &expanded, &mut bundle, Some(&previous), retry)?;
+        let plan = plan_bundle(&local, &expanded, &mut bundle, Some(&previous), retry, None)?;
         for name in names {
             let member = LocalPath::parse(name)?;
             assert_eq!(plan.files[&member].old, plan.files[&member].new);

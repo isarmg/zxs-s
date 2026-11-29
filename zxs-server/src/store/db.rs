@@ -3,7 +3,7 @@ mod queries;
 mod rebuild;
 mod rows;
 pub use paths::put_folder;
-pub(super) use rebuild::check_indexed_paths;
+pub(crate) use rebuild::check_indexed_paths;
 #[cfg(test)]
 mod tests;
 

@@ -75,7 +75,7 @@ pub fn verify(store: &Store) -> Result<usize> {
         .chain(archives)
         .reduce(|| Some(0), |left, right| Some(left? + right?))
         .ok_or_else(|| invalid("storage includes damaged containers"))?;
-    store.check_indexed_paths()?;
+    crate::store::db::check_indexed_paths(&store.paths)?;
     Ok(count)
 }
 

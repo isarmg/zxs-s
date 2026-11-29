@@ -62,10 +62,6 @@ impl Store {
         }
         verify_payloads(path, &expected.versions)
     }
-
-    pub fn check_indexed_paths(&self) -> Result<()> {
-        super::db::check_indexed_paths(&self.paths)
-    }
 }
 
 pub(super) fn read_versions(path: &Path, meta: &ContainerMeta) -> Result<Vec<Version>> {

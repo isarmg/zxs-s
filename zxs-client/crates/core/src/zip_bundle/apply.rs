@@ -12,7 +12,7 @@ use crate::{
     domain::{BundlePlan, CheckoutFile, EntryKind, Error, LocalPath, Member, Result, Snapshot},
     store::{
         digest,
-        layout::{checked_join, kind, same_existing_path},
+        layout::{IGNORE_FILE, checked_join, kind, same_existing_path},
     },
 };
 
@@ -63,16 +63,18 @@ pub fn plan_bundle(
     bundle: &mut Bundle,
     previous: Option<&Snapshot>,
     retry: bool,
+    saved_backup: Option<&Path>,
 ) -> Result<BundlePlan> {
     let prior = match previous {
         Some(Snapshot::Bundle(members)) => members.as_slice(),
         _ => &[],
     };
     let expanded = bundle.extract(stage)?;
-    let rules = Rules::from_file(path)?;
+    let rules_root = local_rules_root(path, saved_backup)?;
+    let rules = Rules::from_file(rules_root)?;
     let incoming = bundle.rules();
     rules.check_replacement(path, incoming)?;
-    let local_bundle = retry && previous.is_none() && super::manifest_path(path)?.is_some();
+    let local_bundle = retry && previous.is_none() && super::manifest_path(rules_root)?.is_some();
     let backup_directories =
         retry && (local_bundle || matches!(previous, Some(Snapshot::Bundle(_))));
     let mut removal = if kind(path)? == Some(EntryKind::Directory) {
@@ -162,6 +164,13 @@ pub fn plan_bundle(
         members: expanded.members,
         remove_directories: removal.directories,
         backup_directories,
+    })
+}
+
+fn local_rules_root<'a>(path: &'a Path, saved_backup: Option<&'a Path>) -> Result<&'a Path> {
+    Ok(match saved_backup {
+        Some(backup) if kind(&path.join(IGNORE_FILE))?.is_none() => backup,
+        _ => path,
     })
 }
 

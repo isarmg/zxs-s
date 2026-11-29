@@ -130,7 +130,14 @@ impl Workspace {
             &self.db.remote_missing_checkouts()?,
             (directory, committing),
         )?;
-        let (parents, tracked) = tracked_paths(entries.iter().map(|entry| &entry.path));
+        // An interrupted checkout hides the old status row but still owns its source.
+        let paths = tracks.iter().map(|track| &track.path).chain(
+            entries
+                .iter()
+                .filter(|entry| matches!(entry.state, FileState::Interrupted))
+                .map(|entry| &entry.path),
+        );
+        let (parents, tracked) = tracked_paths(paths);
         let mut scanner = Scan::new(
             &self.layout,
             (&parents, &tracked),

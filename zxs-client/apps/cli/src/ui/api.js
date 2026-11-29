@@ -1,4 +1,4 @@
-import { $, action, busy, canReportDialog, closeDialog, create, dialog, field, getDialogVersion, isZipName, show, time } from "./widgets.js";
+import { $, action, busy, canReportDialog, canReportOwnDialog, closeDialog, create, dialog, field, getDialogVersion, isZipName, show, time } from "./widgets.js";
 import { withTransfer } from "./progress.js";
 
 let target;
@@ -11,7 +11,7 @@ export function onSessionRejected(recover) {
 
 export function setTarget(current, keepNotice = false) {
   if (target?.key === current) return false;
-  target = { key: current };
+  target = { key: current, recoveredFrom: keepNotice ? target : null };
   closeDialog();
   $("transfers").replaceChildren();
   if (!keepNotice || $("notice").hasAttribute("data-error")) show("");
@@ -63,10 +63,11 @@ async function update(app, action, args) {
     }
     if (origin === target) throw error;
   });
+  const acknowledgedRestore = action === "restore" && result && origin === target;
   if (origin === target && !result?.password_rejected && (action !== "checkout" || app.state.view === "workspace")) {
     await app.load(false, null);
   }
-  return origin === target ? result : undefined;
+  return origin === target || (acknowledgedRestore && target?.recoveredFrom === origin) ? result : undefined;
 }
 
 export function recoverAfterReport(result, origin = target) {
@@ -168,7 +169,11 @@ export function purge(app, entry = null) {
   const summary = item && [item.name, `v${item.latest_version}`, time(entry.recycle.recycled_at), ...item.tags].join(" · ");
   const message = summary ? `将彻底删除「${summary}」的全部版本。` : "将彻底删除在线回收盘中的所有项目及其版本。";
   dialog(title, [create("p", message)], { label: title, danger: true,
-    submit: () => update(app, "purge", { id: entry?.recycle.recycle_id ?? null }),
+    submit: async () => {
+      const version = getDialogVersion();
+      const receipt = await update(app, "purge", { id: entry?.recycle.recycle_id ?? null });
+      if (receipt && canReportOwnDialog(version)) show(`已彻底删除 ${receipt.purged} 项。`);
+    },
   });
 }
 

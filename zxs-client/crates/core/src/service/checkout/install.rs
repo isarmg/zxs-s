@@ -10,8 +10,8 @@ use crate::{
     store::{
         digest,
         layout::{
-            TempDir, check_unique_name, kind, mount_boundary, move_checked_file, move_new, parent,
-            publish_staged_file, stamp,
+            IGNORE_FILE, TempDir, check_unique_name, kind, mount_boundary, move_checked_file,
+            move_new, parent, publish_staged_file, stamp,
         },
     },
     transport::DownloadVersion,
@@ -106,12 +106,23 @@ impl Workspace {
         let path = &job.install.path;
         let expanded = stage.child("expanded");
         let prior = job.install.prior_here();
+        let saved_backup = (job.install.source_elsewhere().is_none()
+            && job
+                .install
+                .interrupted
+                .as_ref()
+                .is_some_and(|entry| entry.backup.is_some())
+            && kind(path)? == Some(EntryKind::Directory)
+            && kind(&path.join(IGNORE_FILE))?.is_none())
+        .then(|| self.backup_slot(&job.install, path))
+        .transpose()?;
         let plan = zip_bundle::plan_bundle(
             path,
             &expanded,
             &mut archive,
             prior.map(|track| &track.snapshot),
             job.install.choice == Checkout::Backup && job.install.owns_target(),
+            saved_backup.as_deref(),
         )?;
         if job.install.previous.is_none() && !job.install.owns_target() {
             let contents = zip_bundle::finish_bundle(&expanded, &plan, None)?;
@@ -146,7 +157,7 @@ impl Workspace {
             return Err(occupied_path(path));
         }
         let bundle_backup = replacing_members
-            .then(|| self.backup_slot(&job.install, path))
+            .then(|| saved_backup.map_or_else(|| self.backup_slot(&job.install, path), Ok))
             .transpose()?;
         let backup = self.start_publication(
             &job,

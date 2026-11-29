@@ -7,7 +7,7 @@ use crate::{
     domain::{
         DiskName, Error, FileName, FolderPath, RecycleId, RecycleInfo, Recycled, Result, VersionNum,
     },
-    store::Layout,
+    store::{Layout, fs_ops::container_meta},
 };
 
 impl Db {
@@ -32,10 +32,9 @@ impl Db {
             build(tx)?;
             compare.map_or(Ok(()), |paths| compare_indexed_paths(paths, tx, true))
         });
-        if compare.is_none() {
-            return result;
-        }
-        let detached = writer.execute_batch("DETACH DATABASE previous;");
+        let detached = compare.map_or(Ok(()), |_| {
+            writer.execute_batch("DETACH DATABASE previous;")
+        });
         result.and(detached.map_err(Error::from))
     }
 
@@ -49,18 +48,19 @@ impl Db {
     }
 }
 
-const INDEXED_VERSIONS: &str =
-    "SELECT c.folder,c.name,v.version FROM versions v JOIN containers c ON c.id=v.id";
+// Check each container's identity once, then check each indexed version directory.
+const INDEXED_VERSIONS: &str = "SELECT folder,name,NULL,id FROM containers
+    UNION ALL SELECT c.folder,c.name,v.version,NULL FROM versions v JOIN containers c ON c.id=v.id";
 const INDEXED_ARCHIVES: &str = "SELECT id,recycled_at,recycle_disk FROM recycle_bin";
-const MISSING_VERSIONS: &str = "SELECT c.folder,c.name,v.version
+const MISSING_VERSIONS: &str = "SELECT c.folder,c.name,v.version,NULL
     FROM previous.versions v JOIN previous.containers c ON c.id=v.id
-    LEFT JOIN main.containers n ON n.path_key=c.path_key AND n.folder=c.folder AND n.name=c.name
+    LEFT JOIN main.containers n ON n.id=c.id AND n.path_key=c.path_key AND n.folder=c.folder AND n.name=c.name
     LEFT JOIN main.versions nv ON nv.id=n.id AND nv.version=v.version WHERE nv.version IS NULL";
 const MISSING_ARCHIVES: &str = "SELECT a.id,a.recycled_at,a.recycle_disk FROM previous.recycle_bin a
     LEFT JOIN main.recycle_bin n ON n.id=a.id AND n.recycled_at=a.recycled_at AND n.recycle_disk=a.recycle_disk
     WHERE n.id IS NULL";
 
-pub(in crate::store) fn check_indexed_paths(paths: &Layout) -> Result<()> {
+pub(crate) fn check_indexed_paths(paths: &Layout) -> Result<()> {
     let path = paths.index();
     if path.try_exists()? {
         let index = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -92,9 +92,13 @@ fn check_version(paths: &Layout, row: &Row<'_>, rebuilding: bool) -> Result<()> 
         return Ok(());
     }
     let name = FileName::parse(row.get::<_, String>(1)?)?;
-    let number = VersionNum::new(row.get(2)?)?;
-    let path = Layout::version(&paths.container_at(&folder, &name), number);
-    check_path(path, rebuilding, fs::Metadata::is_dir)
+    let path = paths.container_at(&folder, &name);
+    if let Some(id) = row.get::<_, Option<String>>(3)? {
+        let present = container_meta(&path).is_ok_and(|meta| meta.id.as_str() == id);
+        return present.then_some(()).ok_or(Error::IncompleteHistory(path));
+    }
+    let version = Layout::version(&path, VersionNum::new(row.get(2)?)?);
+    check_path(version, rebuilding, fs::Metadata::is_dir)
 }
 
 fn check_archives(

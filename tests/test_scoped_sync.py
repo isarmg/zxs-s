@@ -321,6 +321,66 @@ class ScopedSync(ServerCase):
             self.assertEqual(Path(recovered["backup"]), backup)
             self.assertEqual((destination.read_bytes(), backup.read_bytes()), (b"historical", b"current"))
 
+    def test_pending_move_keeps_its_original_path_reserved_after_workspace_move(self):
+        if os.name != "posix":
+            self.skipTest("requires POSIX directory permissions")
+        t = self.zxs
+        source, target = "/disk1/source", "/disk2/new"
+        moving = self.create(source, "report.txt", b"original v1")["container"]["container_id"]
+        ready = self.create(source, "ready.txt", b"ready v1")["container"]["container_id"]
+        t.cli(t.b, "login", t.endpoint)
+        old = t.cli(t.b, "checkout", moving)["local"]
+        other = t.cli(t.b, "checkout", ready)["local"]
+        original = t.b / old
+        original.write_bytes(b"my first draft")
+        backup = t.cli(t.b, "checkout", moving, "--backup")["backup"]
+        explicit = Path(backup).relative_to(t.b)
+        self.assertEqual((t.b / explicit).read_bytes(), b"my first draft")
+        t.http("PATCH", f"/containers/{moving}", 200, {"folder": target})
+        self.append(moving, 1, b"remote v2")
+        self.append(ready, 1, b"ready v2")
+
+        # Reserve the new checkout but fail to move the original into backup.
+        mode = original.parent.stat().st_mode
+        original.parent.chmod(0o555)
+        try:
+            if os.access(original.parent, os.W_OK):
+                self.skipTest("requires enforced directory permissions")
+            t.cli(t.b, "checkout", moving, expected=1)
+        finally:
+            original.parent.chmod(mode)
+        self.assertEqual(original.read_bytes(), b"original v1")
+
+        root = t.b.rename(t.root / "moved workspace")
+        report = t.cli(root, "sync", expected=1)
+        self.assertEqual(report["updated"], 1)
+        self.assertEqual([issue["path"] for issue in report["issues"]], [old])
+        self.assertEqual((root / other).read_bytes(), b"ready v2")
+        pending = f"{target[1:]}/report.txt"
+        status = {row["path"]: row for row in t.cli(root, "status")["entries"]}
+        self.assertEqual((status[pending]["container_id"], status[pending]["state"]), (moving, "interrupted"))
+        self.assertEqual((status[other]["version"], status[other]["state"]), (2, "clean"))
+
+        (root / source[1:] / "new.txt").write_bytes(b"another local document")
+        with ui(root, t.config) as action:
+            batch = action("commit_directory", directory=source[1:])
+        self.assertEqual(self.detail(ready)["container"]["latest_version"], 2)
+        self.assertEqual(self.detail(moving)["container"]["latest_version"], 2)
+        self.assertEqual((root / old).read_bytes(), b"original v1")
+        self.assertEqual((root / explicit).read_bytes(), b"my first draft")
+        self.assertNotIn(old, status)
+        self.assertEqual((batch["committed"], batch["issues"]), (1, []))
+
+        recovery = t.cli(root, "checkout", moving, "--backup")
+        self.assertEqual((recovery["local"], recovery["version"]), (pending, 2))
+        self.assertEqual(Path(recovery["backup"]).read_bytes(), b"original v1")
+        self.assertEqual((root / explicit).read_bytes(), b"my first draft")
+        self.assertEqual((root / pending).read_bytes(), b"remote v2")
+        self.assertFalse((root / old).exists())
+        statuses = t.cli(root, "status")["entries"]
+        row, = (row for row in statuses if row["container_id"] == moving)
+        self.assertEqual((row["path"], row["version"], row["state"]), (pending, 2, "clean"))
+
     def test_bundle_retry_keeps_one_backup_across_partial_retirement(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
