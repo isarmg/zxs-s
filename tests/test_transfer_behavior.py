@@ -9,7 +9,7 @@ import json
 import os
 from select import select
 from subprocess import PIPE, Popen, TimeoutExpired, run
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic, sleep
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -307,6 +307,82 @@ class TransferBehavior(ServerCase):
             self.assertEqual((t.a / f"{source[1:]}/note.txt").read_bytes(), b"original")
             upload.send(b"xt")
             self.assertEqual(upload.getresponse().status, 201)
+
+    def test_inflight_sync_preserves_progress_after_another_tab_detects_a_password_change(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        paths = ["disk1/A-first.txt", "disk1/B-second.txt"]
+        containers = []
+        for path in paths:
+            (t.b / path).write_bytes(b"published v1")
+            cid = t.cli(t.b, "commit", path)["data"]["container"]["container_id"]
+            containers.append(cid)
+            t.cli(t.a, "checkout", cid)
+            (t.b / path).write_bytes(b"published v2")
+            self.assertEqual(t.cli(t.b, "commit", path)["data"]["version"]["version"], 2)
+
+        receipt = ("GET", f"/containers/{containers[0]}/versions/2/payload", 200)
+        report, retry = self.reconnect_during_job("sync", {"folder": None}, receipt)
+        self.assertEqual(report["updated"], 1)
+        self.assertEqual([issue["path"] for issue in report["issues"]], paths[1:])
+        self.assertEqual(retry["updated"], 1)
+        for path in paths:
+            self.assertEqual((t.a / path).read_bytes(), b"published v2")
+
+    def test_inflight_directory_commit_reports_reconnect_without_replaying_completed_writes(self):
+        t = self.zxs
+        directory = "disk1/batch"
+        names = ["A-first.txt", "B-second.txt", "C-third.txt"]
+        (t.a / directory).mkdir()
+        for name in names:
+            (t.a / directory / name).write_text(name)
+
+        receipt = ("POST", "/containers", 201)
+        report, retry = self.reconnect_during_job("commit_directory", {"directory": directory}, receipt)
+        self.assertEqual((report["committed"], report["remaining"]), (1, 1))
+        self.assertEqual([issue["path"] for issue in report["issues"]], [f"{directory}/{names[1]}"])
+        self.assertEqual(retry["committed"], 2)
+        containers = t.cli(t.a, "ls", f"/{directory}")["containers"]
+        self.assertEqual(sorted((c["name"], c["latest_version"]) for c in containers),
+                         [(name, 1) for name in names])
+
+    def reconnect_during_job(self, operation, fields, receipt):
+        t = self.zxs
+        received, proceed = Event(), Event()
+
+        def hold_first_receipt(request, response, _):
+            if (request.command, request.path, response.status) == receipt and not received.is_set():
+                received.set()
+                return proceed.wait(8)
+            return True
+
+        endpoint = self.enterContext(proxy_requests(t.port, hold_first_receipt))
+        with ui(t.a, t.config) as action, ThreadPoolExecutor(max_workers=1) as jobs:
+            action("login", server=endpoint, password=t.env["ZXS_PASSWORD"])
+            pending = jobs.submit(action, operation, **fields)
+            try:
+                self.assertTrue(received.wait(5), "the first receipt did not reach the relay")
+                t.stop()
+                t.env["ZXS_PASSWORD"] = "changed-fixture-password"
+                t.offline("reset-password")
+                t.start()
+                with self.assertRaises(AssertionError) as rejected:
+                    action("list", filter={})
+                _, status, body = rejected.exception.args[0]
+                self.assertEqual(status, 401, body)
+                self.assertFalse((t.config / "profile.json").exists())
+            finally:
+                proceed.set()
+
+            report = pending.result(timeout=5)
+            self.assertTrue(report["password_rejected"], report)
+            self.assertEqual(len(report["issues"]), 1)
+            self.assertIn("HTTP 401", report["issues"][0]["reason"])
+            self.assertIsNone(action("session")["server"])
+            self.assertEqual(action("login", server=endpoint, password=t.env["ZXS_PASSWORD"])["server"], endpoint)
+            retry = action(operation, **fields)
+            self.assertFalse(retry["issues"], retry)
+            return report, retry
 
     def test_terminal_tracks_both_directions_and_retains_json(self):
         t = self.zxs

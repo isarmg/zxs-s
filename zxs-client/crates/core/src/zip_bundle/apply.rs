@@ -76,6 +76,7 @@ pub fn plan_bundle(
     let mut removal = if kind(path)? == Some(EntryKind::Directory) {
         let mut removal = plan(path, prior, &expanded.members, (&rules, incoming), retry)?;
         if backup_directories {
+            let first_added = removal.directories.len();
             let tracked: HashSet<_> = prior.iter().map(|member| &member.path).collect();
             let mut replacements = HashMap::<_, Vec<_>>::new();
             for (index, member) in removal.files.iter().enumerate() {
@@ -106,6 +107,7 @@ pub fn plan_bundle(
                     EntryKind::Directory => removal.directories.push(name),
                 }
             }
+            check_new_directory_aliases(path, &removal, first_added, &expanded.members)?;
         }
         removal
     } else {
@@ -134,6 +136,36 @@ pub fn plan_bundle(
 struct Removal {
     files: Vec<LocalPath>,
     directories: Vec<LocalPath>,
+}
+
+fn check_new_directory_aliases(
+    root: &Path,
+    removal: &Removal,
+    first_added: usize,
+    incoming: &BTreeMap<LocalPath, EntryKind>,
+) -> Result<()> {
+    let added = &removal.directories[first_added..];
+    if added.is_empty() {
+        return Ok(());
+    }
+    let targets: HashSet<_> = incoming.keys().map(super::member_key).collect();
+    let mut checked = HashSet::new();
+    for directory in added {
+        if !targets.contains(&super::member_key(directory))
+            || std::iter::successors(directory.parent(), LocalPath::parent)
+                .any(|parent| checked.contains(&parent))
+        {
+            continue;
+        }
+        require_removable_tree(
+            root,
+            directory,
+            &removal.directories,
+            removal.files.iter().chain(&removal.directories),
+        )?;
+        checked.insert(directory);
+    }
+    Ok(())
 }
 
 fn plan(
@@ -192,17 +224,12 @@ fn plan(
                 Some((_, EntryKind::Directory))
             )
         {
-            let dirs = removal
-                .directories
-                .iter()
-                .filter(|dir| *dir == removed || dir.below(removed));
-            let planned = removable
-                .values()
-                .filter(|(entry, _)| entry.below(removed))
-                .count();
-            if entry_count(root, dirs)? != planned {
-                return Err(collision(&checked_join(root, removed)?));
-            }
+            require_removable_tree(
+                root,
+                removed,
+                &removal.directories,
+                removable.values().map(|(entry, _)| *entry),
+            )?;
         }
         match (kind(&target)?, previous) {
             (None, _) => {}
@@ -219,6 +246,21 @@ fn plan(
         }
     }
     Ok(removal)
+}
+
+fn require_removable_tree<'a>(
+    root: &Path,
+    removed: &LocalPath,
+    directories: &[LocalPath],
+    planned: impl Iterator<Item = &'a LocalPath>,
+) -> Result<()> {
+    let dirs = directories
+        .iter()
+        .filter(|dir| *dir == removed || dir.below(removed));
+    if entry_count(root, dirs)? != planned.filter(|entry| entry.below(removed)).count() {
+        return Err(collision(&checked_join(root, removed)?));
+    }
+    Ok(())
 }
 
 fn entry_count<'a>(root: &Path, dirs: impl Iterator<Item = &'a LocalPath>) -> Result<usize> {

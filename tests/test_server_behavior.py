@@ -729,6 +729,25 @@ class ServerBehavior(ServerCase):
         self.assertTrue((t.data / target.lstrip("/")).is_dir())
         self.assertFalse(path.exists())
 
+    def test_folder_create_rejects_an_occupied_disk_path_before_journaling(self):
+        t = self.zxs
+        folder = "/disk1/Restored"
+        target = t.data / folder.lstrip("/")
+        data = b"kept from disk recovery"
+        target.write_bytes(data)
+        try:
+            conflict, _ = t.http("POST", "/folders", 409, {"folder": folder})
+            self.assertIn("already exists on disk", conflict["message"])
+            self.assertEqual(target.read_bytes(), data)
+            self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
+            t.http("POST", "/folders", 201, {"folder": "/disk2/Still-writable"})
+        finally:
+            target.rename(t.root / "preserved-file")
+
+        t.http("POST", "/folders", 201, {"folder": folder})
+        t.http("POST", "/folders", 200, {"folder": folder})
+        self.assertTrue(target.is_dir())
+
     def test_empty_folder_delete_rejects_unindexed_children_before_journaling(self):
         t = self.zxs
         folder = "/disk1/Restored"

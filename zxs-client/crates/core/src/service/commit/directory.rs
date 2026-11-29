@@ -102,7 +102,8 @@ impl Workspace {
                     .map(|created| result.created_folders += usize::from(created)),
             };
             if let Err(error) = outcome {
-                result.password_rejected = matches!(error, Error::PasswordRejected(_));
+                let status = error.status();
+                result.password_rejected = status == 401;
                 result.issues.push(CommitIssue {
                     path: path.clone(),
                     reason: error.to_string(),
@@ -111,7 +112,7 @@ impl Workspace {
                         _ => None,
                     },
                 });
-                if matches!(error, Error::Http(_)) || matches!(error.status(), 401 | 403) {
+                if matches!(error, Error::Http(_)) || matches!(status, 401 | 403) {
                     result.remaining = count - index - 1;
                     break;
                 }

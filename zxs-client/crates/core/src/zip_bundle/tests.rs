@@ -494,6 +494,70 @@ fn backup_preserves_one_source_for_an_untracked_case_alias() -> Result<()> {
 }
 
 #[test]
+fn backup_checks_a_new_directory_alias_before_moving_local_members() -> Result<()> {
+    let stage = TempDir::create(&std::env::temp_dir())?;
+    let root = stage.child("local");
+    fs::create_dir(&root)?;
+    let rules = b"*.local\n";
+    fs::write(root.join(".zxsignore"), rules)?;
+    fs::write(root.join("shared.txt"), b"first version")?;
+    let previous = required_snapshot(&root)?;
+    fs::create_dir_all(root.join("Draft/sub"))?;
+    let private = root.join("Draft/sub/private.local");
+    let draft = root.join("Draft/sub/notes.txt");
+    fs::write(&private, b"ignored contents")?;
+    fs::write(&draft, b"local draft")?;
+
+    let archive = stage.child("incoming.zip");
+    let mut zip = ZipWriter::new(File::create(&archive)?);
+    let options = SimpleFileOptions::default();
+    zip.start_file(".zxsignore", options)?;
+    zip.write_all(rules)?;
+    zip.start_file("shared.txt", options)?;
+    zip.write_all(b"second version")?;
+    zip.start_file("draft/sub/report.txt", options)?;
+    zip.write_all(b"published report")?;
+    zip.finish()?;
+    let mut bundle = Bundle::open(&archive)?.ok_or_else(|| invalid("expected a test bundle"))?;
+
+    assert!(matches!(
+        plan_bundle(
+            &root,
+            &stage.child("rejected"),
+            &mut bundle,
+            Some(&previous),
+            true
+        ),
+        Err(Error::LocalConflict(_))
+    ));
+    assert_eq!(fs::read(&private)?, b"ignored contents");
+    assert_eq!(fs::read(&draft)?, b"local draft");
+    assert_eq!(fs::read(root.join("shared.txt"))?, b"first version");
+    assert!(!root.join("draft/sub/report.txt").try_exists()?);
+
+    fs::remove_file(private)?;
+    let plan = plan_bundle(
+        &root,
+        &stage.child("expanded"),
+        &mut bundle,
+        Some(&previous),
+        true,
+    )?;
+    let backup = stage.child("backup");
+    finish_bundle(&root, &plan, Some((&stage, Some(&backup))))?;
+    assert_eq!(
+        fs::read(backup.join("Draft/sub/notes.txt"))?,
+        b"local draft"
+    );
+    assert_eq!(
+        fs::read(root.join("draft/sub/report.txt"))?,
+        b"published report"
+    );
+    assert_eq!(fs::read(root.join("shared.txt"))?, b"second version");
+    Ok(())
+}
+
+#[test]
 fn repeated_checkout_keeps_distinct_legacy_unicode_spellings() -> Result<()> {
     let stage = TempDir::create(&std::env::temp_dir())?;
     let local = stage.child("local");

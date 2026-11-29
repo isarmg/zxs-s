@@ -25,15 +25,15 @@ impl State {
         };
         self.folder_disk(folder)?;
         let write = self.writes.admit(&tx_id, &[folder])?;
-        let result = Folder {
-            folder: folder.clone(),
-        };
+        let folder = folder.clone();
+        let result = Folder { folder };
         self.publish(write, || {
             if create {
                 if self.db.has_folder(&result.folder)? {
                     return Ok(((result, false), Vec::new()));
                 }
                 self.db.check_new_folder(&result.folder)?;
+                self.store.require_vacant_path(&result.folder)?;
             } else {
                 self.db.check_delete_folder(&result.folder)?;
                 self.store.check_empty_folder(&result.folder)?;

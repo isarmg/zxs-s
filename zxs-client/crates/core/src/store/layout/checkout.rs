@@ -1,8 +1,13 @@
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use crate::domain::{EntryKind, Error, Result, invalid};
 
 use super::{Layout, WORKSPACE_DIR, create_private, kind, parent, random_hex};
+
+const BACKUPS_DIR: &str = "backups";
 
 impl Layout {
     pub fn checkout_storage(&self, directory: &Path) -> Result<PathBuf> {
@@ -28,7 +33,7 @@ impl Layout {
     }
 
     pub fn checkout_backup(&self, directory: &Path, recorded: Option<&Path>) -> Result<PathBuf> {
-        let backups = self.checkout_storage(directory)?.join("backups");
+        let backups = self.checkout_storage(directory)?.join(BACKUPS_DIR);
         create_private(&backups)?;
         if let Some(relative) = recorded {
             let slot = self.root.join(relative);
@@ -39,6 +44,18 @@ impl Layout {
             return Ok(slot);
         }
         Ok(backups.join(random_hex::<16>()?))
+    }
+
+    pub fn remove_empty_checkout_storage(directory: &Path) {
+        let storage = directory.join(WORKSPACE_DIR);
+        if matches!(kind(&storage), Ok(Some(EntryKind::Directory))) {
+            let backups = storage.join(BACKUPS_DIR);
+            // Only remove empty placeholders, not saved data or unfamiliar metadata.
+            if matches!(kind(&backups), Ok(Some(EntryKind::Directory))) {
+                let _ = fs::remove_dir(backups);
+            }
+            let _ = fs::remove_dir(storage);
+        }
     }
 }
 

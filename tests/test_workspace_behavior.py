@@ -1295,6 +1295,35 @@ class WorkspaceBehavior(ServerCase):
         self.assertFalse((target / "remote-only.txt").exists())
         self.assertEqual(self.detail(ids["clean.txt"])["container"]["latest_version"], 2)
 
+    def test_folder_move_removes_only_empty_checkout_storage(self):
+        t = self.zxs
+        t.cli(t.a, "login", t.endpoint)
+        for name, marker, saved in (
+            ("Empty", "", None),
+            ("EmptyBackups", "backups", None),
+            ("SavedBackup", "backups/saved.txt", b"saved draft"),
+            ("OtherMetadata", "keep.data", b"other metadata"),
+        ):
+            with self.subTest(name=name):
+                before, after = f"/disk1/{name}", f"/disk1/Moved-{name}"
+                file = self.create(before + "/Sub", "report.txt", b"clean payload")["container"]
+                local = Path(self.checkout(file["container_id"], t.a)["path"])
+                storage = local.parent / ".zxs"
+                entry = storage / marker
+                if saved is None:
+                    entry.mkdir(parents=True)
+                else:
+                    entry.parent.mkdir(parents=True)
+                    entry.write_bytes(saved)
+
+                t.cli(t.a, "mv-folder", before, after)
+                self.assertEqual((t.a / after[1:] / "Sub/report.txt").read_bytes(), b"clean payload")
+                self.assertFalse(local.exists())
+                if saved is None:
+                    self.assertFalse((t.a / before[1:]).exists())
+                else:
+                    self.assertEqual(entry.read_bytes(), saved)
+
     def test_folder_move_resolves_a_chain_of_stale_mirrors(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

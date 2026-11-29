@@ -404,7 +404,7 @@ impl SyncReport {
             Ok(SyncResult::Current) => self.current += 1,
             Ok(SyncResult::LocalChange) => self.local_changes += 1,
             Err(error) => {
-                self.password_rejected |= matches!(error, Error::PasswordRejected(_));
+                self.password_rejected |= error.status() == 401;
                 self.issues.push(SyncIssue {
                     path,
                     reason: error.to_string(),

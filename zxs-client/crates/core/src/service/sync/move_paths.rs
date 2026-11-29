@@ -122,11 +122,10 @@ impl Workspace {
             })?;
             // Remove only directories emptied by this move, children before their parents.
             for path in emptied.into_iter().rev() {
-                if let Err(error) = workspace
-                    .layout
-                    .path(&path)
-                    .and_then(|dir| remove_empty(&dir))
-                {
+                if let Err(error) = workspace.layout.path(&path).and_then(|dir| {
+                    Layout::remove_empty_checkout_storage(&dir);
+                    remove_empty(&dir)
+                }) {
                     report.record_sync(path.into(), Err(error));
                 }
             }
