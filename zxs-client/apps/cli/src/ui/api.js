@@ -64,12 +64,12 @@ async function update(app, action, args, shouldRefresh = () => true) {
     }
     if (origin === target) throw error;
   });
-  const acknowledgedRestore = action === "restore" && result && origin === target;
+  const acknowledgedPathChange = (action === "restore" || action === "move_folder") && result && origin === target;
   if (origin === target && !result?.password_rejected &&
       (action !== "checkout" || app.state.view === "workspace") && shouldRefresh(result)) {
     await app.load(false, null);
   }
-  return origin === target || (acknowledgedRestore && target?.recoveredFrom === origin) ? result : undefined;
+  return origin === target || (acknowledgedPathChange && target?.recoveredFrom === origin) ? result : undefined;
 }
 
 export function recoverAfterReport(result, origin = target) {
@@ -154,7 +154,7 @@ export function moveFolder(app, from) {
     label: "保存", submit: async (form, isOpen) => {
       const args = { from, name: form.get("name"), folder: form.get("folder") };
       if (args.name === name && args.folder === folder) return;
-      return showPathUpdate(await update(app, "move_folder", args), isOpen);
+      return showPathUpdate(await update(app, "move_folder", args, () => app.state.view !== "recycle"), isOpen);
     },
   });
 }

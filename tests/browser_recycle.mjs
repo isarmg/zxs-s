@@ -587,6 +587,92 @@ test("a dismissed successful restore keeps its result through password rejection
   t => checkRestoreNoticeAfterSessionLoss(t, true));
 
 
+test("a retired view cannot reset a newer session at the same server address", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, source, data, endpoint } = fixture;
+  const [file] = fixture.list("/" + folder);
+  fixture.cli(source, "recycle", "move", file.container_id);
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const action = request => request.url().endsWith("/api") ? request.postDataJSON().action : null;
+  let restores = 0;
+  page.on("request", request => { if (action(request) === "restore") restores++; });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await page.locator("#rows").getByRole("button", { name: "disk0", exact: true }).waitFor();
+
+  const oldListing = Promise.withResolvers(), forward = Promise.withResolvers();
+  const oldSession = Promise.withResolvers(), release = Promise.withResolvers();
+  let heldListing = false, heldSession = false;
+  await page.route("**/api", async route => {
+    const request = action(route.request());
+    if (!heldListing && request === "recycle_list") {
+      heldListing = true;
+      oldListing.resolve();
+      await forward.promise;
+    } else if (!heldSession && request === "session") {
+      heldSession = true;
+      const snapshot = await route.fetch();
+      oldSession.resolve(await snapshot.json());
+      await release.promise;
+      return route.fulfill({ response: snapshot });
+    }
+    await route.continue();
+  });
+  try {
+    await button("回收站").click();
+    await oldListing.promise;
+    await button("工作区").click();
+    await page.locator("#table[data-view=workspace]").waitFor();
+    await page.waitForFunction(() => !document.getElementById("table").hasAttribute("aria-busy"));
+    const password = "changed-while-browsing";
+    await fixture.restart(password);
+    const rejected = page.waitForResponse(reply => action(reply.request()) === "recycle_list");
+    forward.resolve();
+    assert.equal((await rejected).status(), 401);
+    assert.equal((await oldSession.promise).server, null);
+
+    const other = await context.newPage();
+    other.setDefaultTimeout(8_000);
+    await other.goto(new URL("/", entrance).href, { waitUntil: "domcontentloaded" });
+    const login = other.getByRole("dialog");
+    await login.getByRole("textbox", { name: "服务器地址" }).fill(endpoint);
+    await login.getByLabel("口令").fill(password);
+    await login.getByRole("button", { name: "登录", exact: true }).click();
+    await other.locator("#rows").getByRole("button", { name: "disk0", exact: true }).waitFor();
+    await other.close();
+
+    const current = page.waitForResponse(reply => action(reply.request()) === "session");
+    await button("刷新").click();
+    assert.equal((await (await current).json()).server, endpoint);
+    await page.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
+    await button("回收站").click();
+    await button("还原").click();
+    await dialog.getByRole("textbox", { name: "目标目录" }).fill("/disk0/已还原");
+    await dialog.getByRole("button", { name: "还原", exact: true }).click();
+    const receipt = page.locator("#notice").getByText("文件已还原。", { exact: true });
+    await receipt.waitFor();
+    await dialog.waitFor({ state: "hidden" });
+
+    const stale = page.waitForResponse(reply => action(reply.request()) === "session");
+    release.resolve();
+    assert.equal((await (await stale).json()).server, null);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.waitForFunction(() => !document.getElementById("table").hasAttribute("aria-busy"));
+    assert.equal(await page.locator("#server").textContent(), endpoint);
+    assert.ok(await dialog.isHidden());
+    assert.ok(await receipt.isVisible());
+    assert.equal(restores, 1);
+    assert.equal(await readFile(join(data, "disk0/已还原", file.name, "v000001", file.name), "utf8"), "published content");
+  } finally {
+    forward.resolve();
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 async function checkRestoreAfterExplicitContextChange(t, change) {
   const fixture = await startFixture(t);
   const second = change === "return" ? await startFixture(t) : null;

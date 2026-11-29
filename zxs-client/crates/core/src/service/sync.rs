@@ -105,12 +105,14 @@ impl Workspace {
             }
         }
         let scope = LocalPath::parse(selected.map_or(".", |folder| &folder.as_str()[1..]))?;
-        let mut absent = self.db.mirrored_in(&scope, remote.endpoint())?;
+        let mut absent = self
+            .db
+            .reconciliation_candidates(&scope, remote.endpoint())?;
         let deferred = self.sync_inventory(remote, folder, &blocked, &mut report, |id| {
             absent.remove(id);
         })?;
         if !report.inventory_incomplete
-            && let Err(error) = self.reconcile_absent_mirrors(remote, absent, &mut report)
+            && let Err(error) = self.reconcile_absent(remote, absent, &mut report)
         {
             report.inventory_incomplete = true;
             report.record_sync(folder.as_str().into(), Err(error));
@@ -167,7 +169,7 @@ impl Workspace {
         Ok(report)
     }
 
-    fn reconcile_absent_mirrors(
+    fn reconcile_absent(
         &self,
         remote: &Remote,
         absent: BTreeMap<ContainerId, (LocalPath, bool)>,

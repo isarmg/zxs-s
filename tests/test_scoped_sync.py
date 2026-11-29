@@ -44,6 +44,80 @@ class ScopedSync(ServerCase):
             self.assertFalse(entries[ids[name]]["remote_missing"])
             self.assertEqual((t.b / entries[ids[name]]["path"]).read_bytes(), name.encode())
 
+    def test_complete_root_sync_reconciles_a_moved_custom_checkout(self):
+        t = self.zxs
+        before, after = "/disk1/source", "/disk2/destination"
+        old_path = "saved/drafts/report.txt"
+        moved = t.b / "saved/working/report.txt"
+        fail_later_page = False
+
+        def forward(request, _response, _data):
+            if not fail_later_page or not request.path.startswith("/containers?folder="):
+                return True
+            if "&cursor=" in request.path:
+                status, body = 502, {"message": "fixture inventory page unavailable"}
+            else:
+                status, body = 200, t.http("GET", request.path + "&limit=1", 200)[0]
+            content = json.dumps(body).encode()
+            request.send_response(status)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(content)))
+            request.end_headers()
+            request.wfile.write(content)
+            return False
+
+        def unavailable():
+            rows = t.cli(t.b, "status")["entries"]
+            row, = (row for row in rows if row["path"] == old_path)
+            return row["remote_missing"]
+
+        with proxy_requests(t.port, forward) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            ids = {}
+            custom = {"m-recycled": old_path, "n-live": "saved/other.txt"}
+            for name in ("a-mirror", "m-recycled", "n-live", "z-mirror"):
+                cid = self.create(before, name + ".txt", name.encode())["container"]["container_id"]
+                ids[name] = cid
+                options = ("--to", custom[name]) if name in custom else ()
+                t.cli(t.b, "checkout", cid, *options)
+            draft = b"unpublished local edit"
+            (t.b / old_path).write_bytes(draft)
+            (t.b / "saved/drafts").rename(moved.parent)
+            t.http("PATCH", "/folders", 200, {"from": before, "to": after})
+            recycled, _ = t.http("DELETE", f"/containers/{ids['m-recycled']}", 200)
+            for name in ("a-mirror", "n-live", "z-mirror"):
+                self.append(ids[name], 1, (name + " v2").encode())
+
+            unrelated = t.cli(t.b, "sync", "--folder", "/disk1")
+            self.assertEqual(unrelated["remote_missing"], [])
+            self.assertFalse(unavailable())
+
+            fail_later_page = True
+            partial = t.cli(t.b, "sync", "--folder", "/", expected=1)
+            self.assertEqual((partial["updated"], partial["inventory_incomplete"], partial["remote_missing"]),
+                             (1, True, []))
+            self.assertFalse(unavailable())
+            self.assertEqual((t.b / after[1:] / "a-mirror.txt").read_bytes(), b"a-mirror v2")
+
+            fail_later_page = False
+            complete = t.cli(t.b, "sync", "--folder", "/")
+            self.assertEqual((complete["updated"], complete["current"], complete["inventory_incomplete"],
+                              complete["remote_missing"], complete["issues"]), (2, 1, False, [old_path], []))
+            self.assertTrue(unavailable())
+            self.assertEqual((t.b / after[1:] / "z-mirror.txt").read_bytes(), b"z-mirror v2")
+            self.assertEqual((t.b / custom["n-live"]).read_bytes(), b"n-live v2")
+            self.assertEqual(moved.read_bytes(), draft)
+            self.assertFalse((t.b / old_path).exists())
+
+            rid = recycled["recycle"]["recycle_id"]
+            t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": after})
+            restored = t.cli(t.b, "sync", "--folder", "/")
+            self.assertEqual((restored["remote_missing"], restored["local_changes"], restored["issues"]),
+                             ([], 1, []))
+            self.assertFalse(unavailable())
+            self.assertEqual(moved.read_bytes(), draft)
+            self.assertFalse((t.b / old_path).exists())
+
     def test_unavailable_id_lookup_preserves_last_known_state_and_reports_partial_sync(self):
         t = self.zxs
         scope = "/disk1/selected"

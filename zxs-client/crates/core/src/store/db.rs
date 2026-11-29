@@ -140,20 +140,23 @@ impl Db {
         self.in_directory(directory, "data")
     }
 
-    pub fn mirrored_in(
+    pub fn reconciliation_candidates(
         &self,
         folder: &LocalPath,
         endpoint: &str,
     ) -> Result<BTreeMap<ContainerId, (LocalPath, bool)>> {
         let sql = "SELECT json_array(json_extract(data,'$.container_id'),
                    json_array(json_extract(data,'$.path'),data->'remote_missing')) FROM tracks
-                   WHERE json_extract(data,'$.mirrored') AND json_extract(data,'$.endpoint')=?1";
+                   WHERE json_extract(data,'$.endpoint')=?1";
         let records = if folder.is_root() {
             self.all(sql, [endpoint])?
         } else {
+            // A custom local path does not identify the file's last remote directory.
             let key = folder.key();
             self.all(
-                &format!("{sql} AND (key=?2 OR (key>=?3 AND key<?4))"),
+                &format!(
+                    "{sql} AND json_extract(data,'$.mirrored') AND (key=?2 OR (key>=?3 AND key<?4))"
+                ),
                 params![endpoint, key, format!("{key}/"), format!("{key}0")],
             )?
         };

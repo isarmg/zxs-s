@@ -5,7 +5,7 @@ import { $, action, busy, create, dismissDialog, getDialogVersion, icon, report,
 const state = {
   view: "files", folder: "/", cursor: null, selectedFile: null, server: null, workspace: "",
   workspaceName: null, workspaceBundle: null, bundleWarnings: [], search: false,
-  listRequest: 0, detailRequest: 0, checkoutRequest: 0,
+  listRequest: 0, detailRequest: 0, checkoutRequest: 0, sessionRequest: 0,
 };
 const app = { state, select, setConnection, load, detail, closeDetail };
 let filterTimer;
@@ -135,8 +135,9 @@ async function recoverConnection(current) {
     return;
   }
   const { server, workspace } = state;
+  const request = ++state.sessionRequest;
   const session = await api("session").catch(() => null);
-  if (!current() || !session || !setConnection(session, true)) {
+  if (request !== state.sessionRequest || !current() || !session || !setConnection(session, true)) {
     return;
   }
   const recovered = getTarget();
@@ -148,8 +149,9 @@ async function recoverConnection(current) {
 
 async function refresh(checkSession = true, version = getDialogVersion()) {
   const target = getTarget();
+  const request = checkSession ? ++state.sessionRequest : null;
   const session = checkSession ? await api("session") : null;
-  if (target !== getTarget()) return;
+  if (target !== getTarget() || (request !== null && request !== state.sessionRequest)) return;
   const { view, workspace, folder, selectedFile, detailRequest } = state;
   if (session && setConnection(session)) return select(view, view === "workspace" && session.workspace === workspace ? folder : undefined);
   if (await load(false, version) && selectedFile && detailRequest === state.detailRequest &&

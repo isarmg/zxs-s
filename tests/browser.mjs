@@ -1780,6 +1780,116 @@ test("new empty-folder submission keeps its receipt when the viewed folder moves
   }
 });
 
+test("a delayed folder move does not reset the recycle pages opened meanwhile", { timeout: 30_000 }, async t => {
+  let paginate = false;
+  const fixture = await startFixture(t, { observeServer(request) {
+    const url = new URL(request.url, "http://127.0.0.1");
+    if (paginate && request.method === "GET" && url.pathname === "/recycle") {
+      url.searchParams.set("limit", "1");
+      request.url = url.pathname + url.search;
+    }
+  } });
+  const { browser, entrance, folder, source } = fixture;
+  const file = (await fixture.cliAsync(source, "ls", "/" + folder)).containers[0];
+  const renamed = "/disk0/已移动";
+  for (const name of ["回收甲.txt", "回收乙.txt", "回收丙.txt"]) {
+    const path = folder + "/" + name;
+    await writeFile(join(source, path), name);
+    const { data: { container } } = await fixture.cliAsync(source, "commit", path);
+    await fixture.cliAsync(source, "recycle", "move", container.container_id);
+  }
+  const { entries } = await fixture.cliAsync(source, "recycle", "ls");
+  const names = entries.map(entry => entry.container.name);
+  paginate = true;
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").click();
+  await page.getByRole("row").filter({ has: button("资料") })
+    .getByRole("button", { name: "移动或重命名文件夹", exact: true }).click();
+  await dialog.getByRole("textbox", { name: "名称", exact: true }).fill("已移动");
+  const finish = await watchDialogSubmit(page);
+  const { response, release } = await holdApiResponse(page, request => request.action === "move_folder",
+    async reply => ({ status: reply.status(), body: await reply.json() }));
+  try {
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    const { status, body } = await response;
+    assert.deepEqual([status, body.folder, body.issues], [200, renamed, []]);
+    const { containers } = await fixture.cliAsync(source, "ls", renamed);
+    assert.equal(containers[0].container_id, file.container_id);
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+
+    await button("回收站").click();
+    await row(names[0]).waitFor();
+    const more = button("加载下一页");
+    await more.click();
+    await row(names[1]).waitFor();
+    const listings = requests("recycle_list").length;
+    release();
+    await finish();
+    await page.locator("#notice").getByText("已保存。", { exact: true }).waitFor();
+    assert.ok(await row(names[1]).isVisible());
+    assert.equal(requests("recycle_list").length, listings);
+    assert.equal(requests("move_folder").length, 1);
+    await more.click();
+    await row(names[2]).waitFor();
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
+test("a saved folder move keeps its receipt when the filtered refresh reconnects", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, source, data } = fixture;
+  const renamed = "/disk0/已移动";
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").click();
+  await page.getByRole("row").filter({ has: button("资料") })
+    .getByRole("button", { name: "移动或重命名文件夹", exact: true }).click();
+  await dialog.getByRole("textbox", { name: "名称", exact: true }).fill("已移动");
+  const finish = await watchDialogSubmit(page);
+  const { response, release } = await holdApiResponse(page, request => request.action === "move_folder",
+    async reply => ({ status: reply.status(), body: await reply.json() }));
+  try {
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    const { status, body } = await response;
+    assert.deepEqual([status, body.folder, body.issues], [200, renamed, []]);
+    assert.equal(await readFile(join(data, renamed, "原件.txt", "v000001", "原件.txt"), "utf8"), "published content");
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    const search = page.getByRole("searchbox", { name: "搜索文件名" });
+    await search.fill("原件");
+    await row("原件.txt").getByText(renamed, { exact: true }).waitFor();
+
+    await fixture.restart("different-fixture-password");
+    const declined = page.waitForResponse(reply => reply.url().endsWith("/api") && reply.status() === 401 &&
+      reply.request().postDataJSON().action === "list");
+    release();
+    const missing = (await declined).request().postDataJSON().filter;
+    assert.equal(missing.q, "原件");
+    await finish();
+    await dialog.getByRole("heading", { name: "连接服务器", exact: true }).waitFor();
+    await page.locator("#notice").getByText("已保存。", { exact: true }).waitFor();
+    assert.equal(requests("move_folder").length, 1);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 async function checkLateFolderMove(t, changeWorkspace) {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, root } = fixture;
