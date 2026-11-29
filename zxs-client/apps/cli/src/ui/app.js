@@ -222,7 +222,7 @@ async function detail(id, focus = false, fromList = false, version = getDialogVe
   if (fromList || (state.selectedFile && state.selectedFile.container_id !== id)) closeDetail();
   const request = ++state.detailRequest;
   const currentRow = () => request === state.detailRequest && state.view === "files" ? fileRow(id) : undefined;
-  const data = await api("detail", { id }).catch(error => {
+  const data = await api("detail", { id }, getTarget(), { recoverAfterCurrentDialog: background }).catch(error => {
     if (!fromList && error.status !== 404 && currentRow()) throw error;
   });
   const title = currentRow()?.querySelector(".file-link").title;

@@ -131,9 +131,15 @@ impl Workspace {
                     .take()
                     .is_some_and(|path| retry_folder(path, &mut report))
                 {
-                    // A blocked checkout does not invalidate the server's inventory.
+                    // A blocked mirror folder does not block a custom local destination.
                     let tracked = self.db.track_for_container(&entry.container_id);
                     if let Err(error) = tracked.and_then(|track| match track {
+                        Some(track) if !track.mirrored => {
+                            let path = track.path.as_str().into();
+                            report
+                                .record_sync(path, self.sync_container(remote, entry, Some(track)));
+                            Ok(())
+                        }
                         Some(track)
                             if track.remote_missing && track.endpoint == remote.endpoint() =>
                         {

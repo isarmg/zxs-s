@@ -30,8 +30,10 @@ pub fn plan_retirement(
     root: &Path,
     verified: Option<&ContentHashes>,
     backup_directories: bool,
+    saved_backup: Option<&Path>,
 ) -> Result<BundlePlan> {
-    let members = super::rules::inventory(root, &Rules::from_file(root)?)?;
+    let rules = Rules::from_file(local_rules_root(root, saved_backup)?)?;
+    let members = super::rules::inventory(root, &rules)?;
     let expected = members.len();
     let mut files = BTreeMap::new();
     let mut directories = Vec::new();

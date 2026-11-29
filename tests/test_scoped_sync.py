@@ -182,6 +182,50 @@ class ScopedSync(ServerCase):
         retry = t.cli(t.b, "sync", "--folder", folder)
         self.assertEqual((retry["updated"], retry["current"], retry["issues"]), (0, 2, []))
 
+    def test_case_renamed_folder_does_not_block_an_independent_custom_checkout(self):
+        t = self.zxs
+        before, after = "/disk1/Docs", "/disk1/DOCS"
+        t.cli(t.b, "login", t.endpoint)
+        ids, paths = {}, {}
+        for name in ("draft", "custom", "mirror", "ready"):
+            folder = "/disk1/independent" if name == "ready" else before
+            cid = self.create(folder, name + ".txt", (name + " v1").encode())["container"]["container_id"]
+            ids[name] = cid
+            options = ("--to", "saved/review.txt") if name == "custom" else ()
+            paths[name] = t.b / t.cli(t.b, "checkout", cid, *options)["local"]
+        if (t.b / after[1:]).exists():
+            self.skipTest("requires a case-sensitive workspace filesystem")
+        paths["draft"].write_bytes(b"earlier explicit draft")
+        backup = Path(t.cli(t.b, "checkout", ids["draft"], "--backup")["backup"])
+        paths["draft"].write_bytes(b"new unpublished draft")
+        for name, cid in ids.items():
+            self.append(cid, 1, (name + " v2").encode())
+        t.http("PATCH", "/folders", 200, {"from": before, "to": after})
+
+        scoped = t.cli(t.b, "sync", "--folder", "/disk1", expected=1)
+        self.assertEqual([issue["path"] for issue in scoped["issues"]], [after[1:]])
+        self.assertEqual(paths["ready"].read_bytes(), b"ready v2")
+        self.assertEqual(paths["draft"].read_bytes(), b"new unpublished draft")
+        self.assertEqual(paths["mirror"].read_bytes(), b"mirror v1")
+        self.assertEqual(paths["custom"].read_bytes(), b"custom v2")
+        self.assertEqual(scoped["updated"], 2)
+        self.assertFalse((t.b / after[1:]).exists())
+        self.assertEqual(backup.read_bytes(), b"earlier explicit draft")
+
+        global_report = t.cli(t.b, "sync", expected=1)
+        self.assertEqual((global_report["updated"], global_report["current"]), (0, 2))
+        self.assertCountEqual([issue["path"] for issue in global_report["issues"]],
+                              [paths[name].relative_to(t.b).as_posix() for name in ("draft", "mirror")])
+
+        paths["custom"].write_bytes(b"custom unpublished edit")
+        self.append(ids["custom"], 2, b"remote custom v3")
+        scoped = t.cli(t.b, "sync", "--folder", after, expected=1)
+        self.assertEqual((scoped["updated"], scoped["local_changes"]), (0, 1))
+        self.assertEqual([issue["path"] for issue in scoped["issues"]], [after[1:]])
+        self.assertEqual(paths["custom"].read_bytes(), b"custom unpublished edit")
+        self.assertEqual(paths["draft"].read_bytes(), b"new unpublished draft")
+        self.assertFalse((t.b / after[1:]).exists())
+
     def test_manifest_scan_error_does_not_discard_completed_sync_updates(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

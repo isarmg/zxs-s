@@ -325,7 +325,7 @@ fn bundle_retirement_rejects_an_edit_after_the_hash_was_verified() -> Result<()>
     fs::write(&file, b"original")?;
     let verified =
         ContentHashes::Bundle([(LocalPath::parse("notes.txt")?, digest::file(&file)?)].into());
-    let plan = plan_retirement(&root, Some(&verified), false)?;
+    let plan = plan_retirement(&root, Some(&verified), false, None)?;
     let edited = stage.child("editor-save.tmp");
     fs::write(&edited, b"new edit")?;
     fs::rename(edited, &file)?;

@@ -106,16 +106,7 @@ impl Workspace {
         let path = &job.install.path;
         let expanded = stage.child("expanded");
         let prior = job.install.prior_here();
-        let saved_backup = (job.install.source_elsewhere().is_none()
-            && job
-                .install
-                .interrupted
-                .as_ref()
-                .is_some_and(|entry| entry.backup.is_some())
-            && kind(path)? == Some(EntryKind::Directory)
-            && kind(&path.join(IGNORE_FILE))?.is_none())
-        .then(|| self.backup_slot(&job.install, path))
-        .transpose()?;
+        let saved_backup = self.saved_bundle_backup(&job.install, path)?;
         let plan = zip_bundle::plan_bundle(
             path,
             &expanded,
@@ -234,18 +225,25 @@ impl Workspace {
                 source.display()
             )));
         }
+        let directory = parent(source)?;
+        let saved_backup = if entry == EntryKind::Directory {
+            self.saved_bundle_backup(install, directory)?
+        } else {
+            None
+        };
         let bundle = (entry == EntryKind::Directory)
             .then(|| {
                 zip_bundle::plan_retirement(
                     source,
                     previous.map(|track| &track.hashes),
                     install.choice == Checkout::Backup,
+                    saved_backup.as_deref(),
                 )
             })
             .transpose()?;
         Ok(Some(Retirement {
             source: source.into(),
-            backup: self.backup_slot(install, parent(source)?)?,
+            backup: saved_backup.map_or_else(|| self.backup_slot(install, directory), Ok)?,
             bundle,
             expected_file,
         }))
@@ -266,6 +264,19 @@ impl Workspace {
             return Err(Error::CheckoutConflict);
         }
         Ok(())
+    }
+
+    fn saved_bundle_backup(&self, install: &Install, directory: &Path) -> Result<Option<PathBuf>> {
+        let path = &install.path;
+        (install.source_elsewhere().is_none()
+            && install
+                .interrupted
+                .as_ref()
+                .is_some_and(|entry| entry.backup.is_some())
+            && kind(path)? == Some(EntryKind::Directory)
+            && kind(&path.join(IGNORE_FILE))?.is_none())
+        .then(|| self.backup_slot(install, directory))
+        .transpose()
     }
 
     fn backup_slot(&self, install: &Install, directory: &Path) -> Result<PathBuf> {

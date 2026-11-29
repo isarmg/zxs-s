@@ -39,12 +39,13 @@ const transferLabels = {
   checkout: "检出", commit: "提交", commit_directory: "提交目录", sync: "同步",
   move_folder: "移动目录", restore: "还原", patch: "更新文件",
 };
-export function api(action, args = {}, expectedTarget = target) {
+export function api(action, args = {}, expectedTarget = target, { recoverAfterCurrentDialog = false } = {}) {
   const label = action === "patch" && !args.patch.folder && !args.patch.name ? null : transferLabels[action];
   const version = getDialogVersion();
   const send = id => post("/api", { action, ...args }, id, expectedTarget?.key);
   return (label ? withTransfer(label, send) : send(null)).catch(async error => {
-    const current = () => expectedTarget === target && canReportDialog(version);
+    const recoveryDialog = recoverAfterCurrentDialog ? getDialogVersion() : version;
+    const current = () => expectedTarget === target && canReportDialog(recoveryDialog);
     if (error.status === 401 && action !== "login" && action !== "session" && current()) {
       await recoverSession(current);
     }
@@ -52,7 +53,7 @@ export function api(action, args = {}, expectedTarget = target) {
   });
 }
 
-async function update(app, action, args) {
+async function update(app, action, args, shouldRefresh = () => true) {
   const origin = target;
   const result = await api(action, args).catch(async error => {
     if (origin === target && error.status === 404 &&
@@ -64,7 +65,8 @@ async function update(app, action, args) {
     if (origin === target) throw error;
   });
   const acknowledgedRestore = action === "restore" && result && origin === target;
-  if (origin === target && !result?.password_rejected && (action !== "checkout" || app.state.view === "workspace")) {
+  if (origin === target && !result?.password_rejected &&
+      (action !== "checkout" || app.state.view === "workspace") && shouldRefresh(result)) {
     await app.load(false, null);
   }
   return origin === target || (acknowledgedRestore && target?.recoveredFrom === origin) ? result : undefined;
@@ -237,9 +239,9 @@ function showPathUpdate(result, isOpen, success = "已保存。") {
   return recoverAfterReport(result);
 }
 
-async function updateContainer(app, id, patch) {
+async function updateContainer(app, id, patch, shouldRefresh) {
   const origin = target;
-  const result = await update(app, "patch", { id, patch });
+  const result = await update(app, "patch", { id, patch }, shouldRefresh);
   const { selectedFile } = app.state;
   if (result && selectedFile?.container_id === id) await app.detail(id, false, false, null).catch(() => {
     if (app.state.selectedFile === selectedFile) app.closeDetail();
@@ -259,7 +261,11 @@ export function editTags(app, container) {
     tags.push(...form.getAll("keep_tag").map(index => exact[index]));
     const unique = new Set(tags);
     if (unique.size === container.tags.length && container.tags.every(tag => unique.has(tag))) return;
-    await updateContainer(app, container.container_id, { tags });
+    await updateContainer(app, container.container_id, { tags }, result => {
+      const { view, folder } = app.state;
+      return view !== "files" || folder === container.folder || folder === result.container.folder ||
+        Boolean($("search").value.trim() || $("filters").elements.tag.value);
+    });
   } });
 }
 

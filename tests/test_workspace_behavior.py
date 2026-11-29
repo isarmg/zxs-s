@@ -2005,6 +2005,73 @@ class WorkspaceBehavior(ServerCase):
         self.assertFalse(new_empty.exists())
         self.assertTrue((backup / new_empty.relative_to(target)).is_dir())
 
+    @skipUnless(os.name == "posix", "requires POSIX directory permissions")
+    def test_historical_plain_zip_retry_respects_saved_bundle_ignore_rules(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        rules = b"generated/\n*.local\n"
+        plain = plain_zip(b"original ordinary ZIP")
+        bundle = bundle_bytes(rules, {"guide.txt": "latest bundle", "archived/empty/": b""})
+        cid = self.create("/disk1/PermissionCase", "history.zip", plain)["container"]["container_id"]
+        self.append(cid, 1, bundle)
+        root = t.b / self.checkout(cid)["local"]
+        (root / "guide.txt").write_bytes(b"unsaved guide")
+        (root / "edited/empty").mkdir(parents=True)
+
+        root.parent.chmod(0o555)
+        try:
+            if os.access(root.parent, os.W_OK):
+                self.skipTest("can write to a read-only directory")
+            t.cli(t.b, "checkout", cid, "--version", 1, "--backup", expected=3)
+        finally:
+            root.parent.chmod(0o755)
+        self.assertEqual(list(root.iterdir()), [])
+        row = next(row for row in t.cli(t.b, "status")["entries"] if row["container_id"] == cid)
+        self.assertEqual(row["state"], "interrupted")
+        backup = Path(row["backup"])
+        self.assertEqual((backup / ".zxsignore").read_bytes(), rules)
+        self.assertEqual((backup / "guide.txt").read_bytes(), b"unsaved guide")
+        self.assertTrue((backup / "edited/empty").is_dir())
+
+        generated = root / "generated"
+        generated.mkdir()
+        private = root / "later.local"
+        private.write_bytes(b"editor recreated ignored file")
+        (root / "draft-after/notes").mkdir(parents=True)
+        for protected in (private, generated):
+            error = self.failure(t.b, "checkout", cid, "--backup")
+            self.assertIn("本地存在未纳入目录包的内容", error)
+            self.assertTrue((root / "draft-after/notes").is_dir())
+            self.assertFalse((backup / "draft-after").exists())
+            protected.rename(t.root / protected.name)
+        self.assertEqual((t.root / "later.local").read_bytes(), b"editor recreated ignored file")
+        self.assertTrue((t.root / "generated").is_dir())
+
+        live_manifest = root / ".zxsignore"
+        live_manifest.write_bytes(b"live-only/\n")
+        live_protected = root / "live-only"
+        live_protected.mkdir()
+        error = self.failure(t.b, "checkout", cid, "--backup")
+        self.assertIn("本地存在未纳入目录包的内容", error)
+        self.assertTrue(live_protected.is_dir())
+        self.assertFalse((backup / "draft-after").exists())
+        live_protected.rename(t.root / "live-only")
+        live_manifest.rename(t.root / "edited-ignore-rules")
+        self.assertEqual(list(backup.parent.iterdir()), [backup])
+        self.assertEqual((backup / ".zxsignore").read_bytes(), rules)
+        self.assertEqual((backup / "guide.txt").read_bytes(), b"unsaved guide")
+
+        recovered = self.checkout(cid, t.b, "--backup")
+        self.assertEqual((recovered["restored_from"], recovered["bundle"]), (1, False))
+        self.assertEqual(root.read_bytes(), plain)
+        self.assertEqual(Path(recovered["backup"]), backup)
+        self.assertEqual(list(backup.parent.iterdir()), [backup])
+        self.assertTrue((backup / "draft-after/notes").is_dir())
+        self.assertTrue((backup / "edited/empty").is_dir())
+        self.assertTrue((backup / "archived/empty").is_dir())
+        self.assertFalse((backup / "later.local").exists())
+        self.assertFalse((backup / "generated").exists())
+
     def test_checkout_and_sync_delete_protect_a_local_case_variant(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

@@ -1423,6 +1423,130 @@ test("a tag save on the renamed file cannot report a failed retry in its newer t
   await page.locator("#rows").getByText(saved, { exact: true }).waitFor();
 });
 
+test("a delayed tag save preserves the current page and selection in an unrelated folder", { timeout: 30_000 }, async t => {
+  const next = "disk0/其他目录";
+  const fixture = await startFixture(t, { observeServer(request) {
+    const url = new URL(request.url, "http://localhost");
+    if (request.method === "GET" && url.pathname === "/containers" && url.searchParams.get("folder") === "/" + next) {
+      url.searchParams.set("limit", "1");
+      request.url = url.pathname + url.search;
+    }
+  } });
+  const { browser, entrance, folder, source } = fixture;
+  const { containers: [file] } = await fixture.cliAsync(source, "ls", "/" + folder);
+  const saved = "已保存的标签";
+  await mkdir(join(source, next));
+  for (const name of ["a.txt", "b.txt", "c.txt"]) {
+    const path = next + "/" + name;
+    await writeFile(join(source, path), name);
+    await fixture.cliAsync(source, "commit", path);
+  }
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").click();
+  await row("资料").click();
+  await row(file.name).click();
+  await fileDetails(page, file.name).waitFor();
+  await button("添加标签").click();
+  await dialog.getByRole("textbox", { name: "标签，用逗号分隔" }).fill(saved);
+  const finish = await watchDialogSubmit(page);
+  const { response, release } = await holdApiResponse(page, request => request.action === "patch",
+    async reply => ({ status: reply.status(), body: await reply.json() }));
+  try {
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    const { status, body } = await response;
+    assert.deepEqual([status, body.container.container_id, body.container.tags], [200, file.container_id, [saved]]);
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.locator("#crumbs").getByRole("button", { name: "disk0", exact: true }).click();
+    await row("其他目录").click();
+    await row("a.txt").waitFor();
+    await button("刷新").click();
+    await page.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
+    const more = button("加载下一页");
+    await more.click();
+    await row("b.txt").click();
+    const history = fileDetails(page, "b.txt");
+    await history.waitFor();
+    const lists = requests("list").length;
+
+    release();
+    await finish();
+    assert.equal(requests("patch").length, 1);
+    assert.ok(await row("b.txt").isVisible());
+    assert.ok(await history.isVisible());
+    assert.equal(await row("b.txt").getAttribute("aria-current"), "true");
+    assert.equal(requests("list").length, lists);
+    await more.click();
+    await row("c.txt").waitFor();
+    assert.ok(await history.isVisible());
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
+test("a delayed tag save updates the folder the edited file actually moved to", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, source } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const destination = "/disk0/移到这里";
+  const saved = "随文件保存的标签";
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").click();
+  await row("资料").click();
+  await row(file.name).click();
+  await fileDetails(page, file.name).waitFor();
+  await button("添加标签").click();
+  await dialog.getByRole("textbox", { name: "标签，用逗号分隔" }).fill(saved);
+  const finish = await watchDialogSubmit(page);
+
+  const pending = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route("**/api", async route => {
+    if (route.request().postDataJSON().action === "patch") {
+      pending.resolve();
+      await release.promise;
+    }
+    await route.continue();
+  });
+  try {
+    const result = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === "patch");
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    await pending.promise;
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    fixture.cli(source, "patch", file.container_id, "--folder", destination);
+    await page.locator("#crumbs").getByRole("button", { name: "disk0", exact: true }).click();
+    await row("移到这里").click();
+    await row(file.name).waitFor();
+    const tag = page.locator("#rows").getByText(saved, { exact: true });
+    assert.ok(await tag.isHidden());
+
+    release.resolve();
+    const reply = await result;
+    assert.equal(reply.status(), 200);
+    assert.equal((await reply.json()).container.folder, destination);
+    await finish();
+    await tag.waitFor();
+    assert.equal(fixture.list(destination)[0].container_id, file.container_id);
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("a saved tag edit completes when the follow-up history read fails", { timeout: 30_000 }, async t => {
   let rejectDetail;
   const fixture = await startFixture(t, { observeServer(request, response) {
@@ -2057,6 +2181,74 @@ test("a rejected history restore asks to reconnect without retrying the restore"
   t => checkRejectedFileAction(t, false));
 test("a rejected tag edit keeps the draft until the form closes and then asks to reconnect", { timeout: 30_000 },
   t => checkRejectedFileAction(t, true));
+
+test("history checkout keeps its receipt and defers reconnect until a newer tag editor closes", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror, source, endpoint } = fixture;
+  await fixture.updateOriginal("published second version");
+  const [file] = fixture.list("/" + folder);
+  const other = "第二个文件.txt";
+  await rm(join(mirror, folder, ".zxsignore"));
+  await writeFile(join(source, folder, other), "other published bytes");
+  fixture.cli(source, "commit", folder + "/" + other);
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await button(file.name).click();
+  const restore = fileDetails(page, file.name).locator(".version")
+    .filter({ has: page.getByText("v1", { exact: true }) }).getByRole("button", { name: "恢复到工作区", exact: true });
+  await restore.waitFor();
+
+  const pending = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  await page.route("**/api", async route => {
+    const { action, id } = route.request().postDataJSON();
+    if (action === "detail" && id === file.container_id) {
+      pending.resolve();
+      await gate.promise;
+    }
+    await route.continue();
+  });
+  const receipt = page.locator("#notice").getByText(/已恢复 v1 到工作区.*待提交/);
+  try {
+    await restore.click();
+    await pending.promise;
+    await receipt.waitFor();
+    assert.equal(await readFile(join(mirror, folder, file.name), "utf8"), "published content");
+
+    await button(other).click();
+    await fileDetails(page, other).waitFor();
+    await button("添加标签").click();
+    const tags = dialog.getByRole("textbox", { name: "标签，用逗号分隔", exact: true });
+    await tags.fill("未保存的标签");
+    await fixture.restart("changed-after-checkout");
+    const rejected = page.waitForResponse(reply => reply.url().endsWith("/api") && reply.status() === 401 &&
+      reply.request().postDataJSON().action === "detail");
+    const sessions = requests("session").length;
+    gate.resolve();
+    await rejected;
+    assert.equal(await tags.inputValue(), "未保存的标签");
+    assert.equal(requests("session").length, sessions);
+    assert.ok(await receipt.isVisible());
+
+    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    await dialog.getByRole("heading", { name: "连接服务器", exact: true }).waitFor();
+    assert.equal(await dialog.getByRole("textbox", { name: "服务器地址" }).inputValue(), endpoint);
+    assert.equal(await page.locator("#server").textContent(), "尚未连接");
+    assert.equal(requests("session").length, sessions + 1);
+    assert.equal(requests("checkout").length, 1);
+    assert.ok(await receipt.isVisible());
+  } finally {
+    gate.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
 
 test("a partial directory submission keeps its report when the server password changes", { timeout: 30_000 }, async t => {
   const password = "different-fixture-password";
