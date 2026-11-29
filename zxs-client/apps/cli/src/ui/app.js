@@ -1,6 +1,6 @@
 import { api, connect, editTags, getTarget, initBundle, onSessionRejected, selectWorkspace, post, purge, recoverAfterReport, setTarget, submitCurrentDirectory, switchAccount } from "./api.js";
 import { empty, renderDetail, renderList, renderView } from "./view.js";
-import { $, action, busy, closeDialog, create, getDialogVersion, icon, report, show } from "./widgets.js";
+import { $, action, busy, create, dismissDialog, getDialogVersion, icon, report, show } from "./widgets.js";
 
 const state = {
   view: "files", folder: "/", cursor: null, selectedFile: null, server: null, workspace: "",
@@ -320,9 +320,9 @@ $("refresh").addEventListener("click", event => busy(event.currentTarget, refres
 $("sync").addEventListener("click", event => busy(event.currentTarget, syncLocal));
 $("next").addEventListener("click", event => busy(event.currentTarget, () => load(true)));
 $("close-detail").addEventListener("click", () => closeDetail(true));
-$("dialog-close").addEventListener("click", closeDialog);
-$("dialog-cancel").addEventListener("click", closeDialog);
-$("form-dialog").addEventListener("cancel", event => { event.preventDefault(); closeDialog(); });
+$("dialog-close").addEventListener("click", dismissDialog);
+$("dialog-cancel").addEventListener("click", dismissDialog);
+$("form-dialog").addEventListener("cancel", event => { event.preventDefault(); dismissDialog(); });
 $("submit-local").addEventListener("click", event => busy(event.currentTarget, () => submitCurrentDirectory(app)));
 $("workspace-location").addEventListener("click", () => selectWorkspace(app));
 $("init-bundle").addEventListener("click", event => busy(event.currentTarget, () => initBundle(app)));

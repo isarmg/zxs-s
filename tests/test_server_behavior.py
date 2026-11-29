@@ -958,6 +958,34 @@ class ServerBehavior(ServerCase):
         self.assertTrue(all(not list(directory.iterdir()) for directory in purging))
         self.assertEqual(note.read_bytes(), b"unrelated contents")
 
+    def test_purge_all_preserves_archives_when_an_indexed_batch_is_missing(self):
+        t = self.zxs
+        entries = []
+        for name in ("keep.txt", "missing.txt"):
+            cid = self.create("/disk1", name, name.encode())["container"]["container_id"]
+            entries.append(t.http("DELETE", f"/containers/{cid}", 200)[0])
+        kept, missing = map(t.archived, entries)
+        displaced = missing.rename(t.root / "displaced-batch")
+
+        # An extra batch must not mask the missing one by keeping the counts equal.
+        extra_id = "f" * 32
+        extra = kept.with_name(f"{kept.name.split('_')[0]}_{extra_id}")
+        copytree(kept, extra)
+        meta = extra / ".zxs"
+        manifest = json.loads(meta.read_bytes())
+        meta.write_text(json.dumps({**manifest, "recycle_id": extra_id}), encoding="utf-8")
+        rejected, _ = t.http("DELETE", "/recycle", 500)
+        self.assertEqual(rejected["code"], "internal")
+        self.assertEqual((kept / "keep.txt/v000001/keep.txt").read_bytes(), b"keep.txt")
+        self.assertEqual((extra / "keep.txt/v000001/keep.txt").read_bytes(), b"keep.txt")
+        self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
+        self.assertCountEqual(t.http("GET", "/recycle", 200)[0]["entries"], entries)
+
+        displaced.rename(missing)
+        self.assertEqual(t.http("DELETE", "/recycle", 200)[0], {"purged": 3})
+        self.assertFalse(kept.exists() or missing.exists() or extra.exists())
+        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
+
     def test_purge_all_replay_keeps_untouched_archives_on_offline_disk(self):
         t = self.zxs
         entries = []

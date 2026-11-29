@@ -5,7 +5,9 @@ use zxs_core::{
     RecycleId, Remote, Restore, Result, TransferObserver, Workspace, invalid, select_workspace,
 };
 
-use super::{Reply, Ui, json_input, json_response, open_target, read_header};
+use super::{
+    Reply, Ui, check_current_profile, json_input, json_response, open_target, read_header,
+};
 use crate::commands::{CheckoutArgs, CommitArgs, SyncArgs, SyncDeleteArgs};
 use std::path::{Path, PathBuf};
 use tiny_http::Request;
@@ -142,6 +144,7 @@ pub fn api(state: &Ui, request: &mut Request, observer: Option<TransferObserver>
 
 fn logout(state: &Ui, root: &Path, profile: Option<&Profile>) -> Result<Value> {
     let mut auth = state.lock_auth()?;
+    check_current_profile(profile)?;
     if let Some(profile) = profile {
         profile.clear()?;
     }
@@ -216,4 +219,87 @@ fn display_path(path: &Path) -> String {
 
 fn serialize(value: impl serde::Serialize) -> Result<Value> {
     Ok(serde_json::to_value(value)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        env, fs,
+        hash::RandomState,
+        process::Command,
+        sync::{Mutex, RwLock},
+    };
+    use zxs_core::{Error, random_hex};
+
+    use super::*;
+    use crate::ui::{Access, progress::Transfers};
+
+    #[test]
+    fn queued_old_actions_preserve_the_new_connection() -> Result<()> {
+        const FIXTURE: &str = "ZXS_CLI_TEST_PROFILE";
+        if let Some(root) = env::var_os(FIXTURE) {
+            assert_eq!(env::var_os("ZXS_CONFIG_DIR"), Some(root.clone()));
+            return check_queued_actions(Path::new(&root));
+        }
+
+        // The child gets a private profile without mutating this process's environment.
+        let root = env::temp_dir().join(format!("zxs-ui-{}", random_hex::<8>()?));
+        fs::create_dir(&root)?;
+        let output = Command::new(env::current_exe()?)
+            .args([
+                "--exact",
+                "ui::actions::tests::queued_old_actions_preserve_the_new_connection",
+            ])
+            .env(FIXTURE, &root)
+            .env("ZXS_CONFIG_DIR", &root)
+            .output();
+        let checked = root.join("checked").is_file();
+        fs::remove_dir_all(root)?;
+        let output = output?;
+        assert!(
+            output.status.success() && checked,
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+
+    fn check_queued_actions(root: &Path) -> Result<()> {
+        let write_profile = |endpoint: &str| {
+            let content = json!({"endpoint": endpoint, "password": "fixture-only"});
+            fs::write(root.join("profile.json"), content.to_string())
+        };
+        write_profile("http://127.0.0.1:1")?;
+        let old = Profile::load()?.ok_or_else(|| invalid("missing fixture profile"))?;
+        write_profile("http://127.0.0.1:2")?;
+        let new = Profile::load()?.ok_or_else(|| invalid("missing fixture profile"))?;
+        let state = Ui {
+            root: RwLock::new(root.into()),
+            address: ([127, 0, 0, 1], 2).into(),
+            access: Access::new(2)?.0,
+            auth: Mutex::new(Some((new.clone(), new.remote()?))),
+            targets: RandomState::new(),
+            transfers: Transfers::default(),
+        };
+        assert!(matches!(
+            state.remote(Some(old.clone())),
+            Err(Error::LocalConflict(_))
+        ));
+        assert!(matches!(
+            logout(&state, root, Some(&old)),
+            Err(Error::LocalConflict(_))
+        ));
+        assert!(Profile::load()?.as_ref() == Some(&new));
+        assert!(
+            state
+                .lock_auth()?
+                .as_ref()
+                .is_some_and(|(profile, remote)| {
+                    profile == &new && remote.endpoint() == new.endpoint
+                })
+        );
+        fs::write(root.join("checked"), [])?;
+        Ok(())
+    }
 }

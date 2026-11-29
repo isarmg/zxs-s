@@ -229,11 +229,7 @@ fn recycle_and_restore_are_idempotent() -> Result<()> {
             versions: vec![commit.version.clone()],
         },
     )?;
-    let incoming = store.paths.incoming_entry(
-        &entry.recycle_disk,
-        &recycle.tx_id,
-        &entry.recycle.recycle_id,
-    );
+    let incoming = store.paths.incoming_entry(&recycle.tx_id, &entry);
     assert!(incoming.join("PHOTO.JPG/v000001/PHOTO.JPG").is_file());
     let payload = Layout::payload(&store.paths.container(&commit.container), &commit.version);
     assert!(payload.is_file());
@@ -359,11 +355,7 @@ fn replay_recycle_tree_after_archive_publication() -> Result<()> {
     store.start(&pending)?;
     let entry = &entries[0];
     let batch = store.paths.recycled_entry(entry);
-    let incoming = store.paths.incoming_entry(
-        &entry.recycle_disk,
-        &pending.tx_id,
-        &entry.recycle.recycle_id,
-    );
+    let incoming = store.paths.incoming_entry(&pending.tx_id, entry);
     let detached = store.detach_source(&folder, &pending.tx_id)?;
     // The process could stop after any archive rename, before either parent was synced.
     fs::rename(&incoming, &batch)?;

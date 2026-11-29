@@ -107,17 +107,18 @@ export function bytes(value) {
 }
 
 let noticeTimer;
-export function show(message) {
+export function show(message, failed = false) {
   const notice = $("notice");
   clearTimeout(noticeTimer);
   notice.hidden = !message;
+  notice.toggleAttribute("data-error", failed);
   if (!message) { notice.replaceChildren(); return; }
   notice.replaceChildren(
-    icon("check"),
+    icon(failed ? "error" : "check"),
     create("p", message),
     action("关闭提示", () => show(""), { glyph: "close", iconOnly: true }),
   );
-  noticeTimer = setTimeout(() => { notice.hidden = true; }, 3500);
+  noticeTimer = setTimeout(() => { notice.hidden = true; }, failed ? 8000 : 3500);
 }
 
 export function field(name, label, options = {}) {
@@ -144,18 +145,28 @@ export function report(message, version = dialogVersion) {
 }
 
 let dialogVersion = 0;
+let dismissedDialogVersion;
 export const getDialogVersion = () => dialogVersion;
 export const canReportDialog = version => version === dialogVersion || !$("form-dialog").open;
 export function closeDialog() {
   ++dialogVersion;
+  dismissedDialogVersion = undefined;
   $("form-dialog").close();
   $("dialog-body").replaceChildren();
+}
+
+export function dismissDialog() {
+  const version = dialogVersion;
+  closeDialog();
+  dismissedDialogVersion = version;
 }
 
 export function dialog(title, fields, { label, submit, danger = false, warning, dismiss = "取消" } = {}) {
   const popup = $("form-dialog");
   const version = ++dialogVersion;
-  const close = () => { if (version === dialogVersion) closeDialog(); };
+  dismissedDialogVersion = undefined;
+  const isOpen = () => popup.open && version === dialogVersion;
+  const close = () => { if (isOpen()) closeDialog(); };
   $("dialog-title").textContent = title;
   $("dialog-body").replaceChildren(...fields);
   $("dialog-error").hidden = true;
@@ -171,17 +182,18 @@ export function dialog(title, fields, { label, submit, danger = false, warning, 
   ($("dialog-body").querySelector("input, button") || cancel).focus();
   $("dialog-form").onsubmit = async event => {
     event.preventDefault();
-    if (!submit || submitButton.disabled || !popup.open || version !== dialogVersion) return;
+    if (!submit || submitButton.disabled || !isOpen()) return;
     const form = new FormData(event.currentTarget);
     submitButton.disabled = true;
     cancel.textContent = dismiss === "取消" ? "关闭" : dismiss;
     try {
-      await submit(form, () => canReportDialog(version));
+      await submit(form, isOpen);
       close();
     } catch (error) {
-      if (popup.open && version === dialogVersion) inlineError(error.message);
+      if (isOpen()) inlineError(error.message);
+      else if (dismissedDialogVersion === version) show(title + "失败：" + error.message, true);
     } finally {
-      if (version === dialogVersion) {
+      if (isOpen()) {
         submitButton.disabled = false;
         cancel.textContent = dismiss;
       }

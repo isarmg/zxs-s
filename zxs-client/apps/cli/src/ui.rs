@@ -141,9 +141,7 @@ impl Ui {
     fn targeted_profile(&self, root: &Path, target: Option<&str>) -> Result<Option<Profile>> {
         let profile = Profile::load()?;
         if target != Some(self.target(root, profile.as_ref()).as_str()) {
-            return Err(Error::LocalConflict(
-                "工作区或服务器已切换，请刷新后重试。".into(),
-            ));
+            return Err(target_changed());
         }
         Ok(profile)
     }
@@ -155,6 +153,7 @@ impl Ui {
     fn remote(&self, profile: Option<Profile>) -> Result<Remote> {
         let mut state = self.lock_auth()?;
         if state.as_ref().map(|(profile, _)| profile) != profile.as_ref() {
+            check_current_profile(profile.as_ref())?;
             if let Some((_, previous)) = state.take() {
                 let _ = previous.logout();
             }
@@ -168,6 +167,17 @@ impl Ui {
             .map(|(_, remote)| remote.clone())
             .ok_or_else(|| http_error(401, "connect to a zxs-s server"))
     }
+}
+
+fn check_current_profile(expected: Option<&Profile>) -> Result<()> {
+    if Profile::load()?.as_ref() != expected {
+        return Err(target_changed());
+    }
+    Ok(())
+}
+
+fn target_changed() -> Error {
+    Error::LocalConflict("工作区或服务器已切换，请刷新后重试。".into())
 }
 
 fn open_browser(url: &str) -> Result<()> {

@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::domain::{
-    Container, DiskName, Error, FileName, FolderPath, RecycleId, RecycleInfo, Recycled, Result,
-    TxId, Version, VersionNum, invalid,
+    Container, DiskName, Error, FileName, FolderPath, RecycleInfo, Recycled, Result, TxId, Version,
+    VersionNum, invalid,
 };
 
 use super::{DiskKind, RegisteredDisk};
@@ -133,8 +133,9 @@ impl Layout {
     pub fn container(&self, container: &Container) -> PathBuf {
         self.container_at(&container.folder, &container.name)
     }
-    pub fn incoming_entry(&self, disk: &DiskName, tx: &TxId, id: &RecycleId) -> PathBuf {
-        self.stage(DiskKind::Recycle, disk, tx).join(id.as_str())
+    pub fn incoming_entry(&self, tx: &TxId, entry: &Recycled) -> PathBuf {
+        self.stage(DiskKind::Recycle, &entry.recycle_disk, tx)
+            .join(entry.recycle.recycle_id.as_str())
     }
     pub fn staged_tree(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
         self.stage(DiskKind::Data, disk, tx).join("tree")

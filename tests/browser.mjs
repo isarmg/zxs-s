@@ -778,6 +778,7 @@ async function checkStaleFilesMutation(t, editing) {
   await dialog.getByRole("button", { name: editing ? "保存" : label, exact: true }).click();
   assert.equal((await rejected).status(), 404);
   await dialog.getByRole("alert").getByText(/container not found/).waitFor();
+  assert.ok(await page.locator("#notice").isHidden());
   if (editing) assert.equal(await filename.inputValue(), draft);
   await dialog.getByRole("button", { name: "取消", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
@@ -796,6 +797,88 @@ test("stale file recycle refreshes the Files list and keeps the original warning
   t => checkStaleFilesMutation(t, false));
 test("stale file rename refreshes the Files list and keeps the user's draft", { timeout: 30_000 },
   t => checkStaleFilesMutation(t, true));
+
+async function checkDismissedRename(t, scenario) {
+  const fixture = await startFixture(t);
+  const { browser, entrance, endpoint, folder, source } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const occupied = "占用.txt";
+  await writeFile(join(source, folder, occupied), "already published");
+  fixture.cli(source, "commit", `${folder}/${occupied}`);
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const notice = page.locator("#notice");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await page.getByRole("row").filter({ has: button(file.name) })
+    .getByRole("button", { name: "移动或重命名文件", exact: true }).click();
+  await dialog.getByRole("textbox", { name: "名称", exact: true }).fill(occupied);
+  const stale = scenario === "refresh";
+  if (stale) fixture.cli(source, "recycle", "move", file.container_id);
+  const finish = await watchDialogSubmit(page);
+  const { response, release } = await holdApiResponse(page, request => request.action === "patch",
+    async reply => ({ status: reply.status(), body: await reply.json() }));
+  let listingFailures = 0;
+  try {
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    const { status, body } = await response;
+    assert.equal(status, stale ? 404 : 409);
+    if (!stale) assert.equal(body.code, "remote_conflict");
+    if (scenario === "dialog") await page.keyboard.press("Escape");
+    else await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+
+    if (scenario === "dialog") {
+      await button("断开连接").click();
+      await dialog.getByRole("button", { name: "取消", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+    } else if (scenario === "target") {
+      fixture.cli(source, "logout");
+      await button("刷新").click();
+      await button("连接服务器").waitFor();
+      fixture.cli(source, "login", endpoint);
+      await button("刷新").click();
+      await button("disk0").waitFor();
+    } else if (stale) {
+      await page.route("**/api", route => {
+        if (route.request().postDataJSON().action !== "list") return route.fallback();
+        ++listingFailures;
+        return route.fulfill({ status: 502, json: { message: "follow-up listing failed" } });
+      });
+    }
+
+    release();
+    await finish();
+    assert.ok(await dialog.isHidden());
+    if (scenario && !stale) {
+      assert.ok(await notice.isHidden());
+    } else {
+      assert.equal(await notice.getByText("移动或重命名文件失败：" + body.message, { exact: true }).count(), 1);
+      assert.ok(await notice.isVisible());
+      await notice.getByRole("button", { name: "关闭提示", exact: true }).click();
+      await notice.waitFor({ state: "hidden" });
+    }
+    if (stale) assert.equal(listingFailures, 1);
+    const names = fixture.list("/" + folder).map(item => item.name).sort();
+    assert.deepEqual(names, stale ? [occupied] : [file.name, occupied].sort());
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+}
+
+test("closing a pending rename shows its failed receipt without reopening the dialog", { timeout: 30_000 },
+  t => checkDismissedRename(t));
+test("a failed dismissed rename cannot notify after a newer dialog was opened and closed", { timeout: 30_000 },
+  t => checkDismissedRename(t, "dialog"));
+test("a failed dismissed rename cannot notify after leaving and returning to the same server", { timeout: 30_000 },
+  t => checkDismissedRename(t, "target"));
+test("closing a pending rename preserves the original 404 when follow-up listing fails", { timeout: 30_000 },
+  t => checkDismissedRename(t, "refresh"));
 
 test("opening a stale renamed row refreshes the displayed file and its location", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
@@ -3652,6 +3735,54 @@ test("an old bundle toolbar confirmation cannot submit a replacement at the same
   assert.equal(await readFile(join(local, member), "utf8"), "new unpublished edit");
 });
 
+test("closing a pending bundle submission reports the conflict without reopening a dialog", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, source, mirror } = fixture;
+  const name = "目录包.zip";
+  const relative = "disk0/" + name;
+  const member = "内容.txt";
+  const directory = join(source, relative);
+  await mkdir(directory);
+  await writeFile(join(directory, ".zxsignore"), "");
+  await writeFile(join(directory, member), "published v1");
+  const { data: { container } } = fixture.cli(source, "commit", relative);
+  fixture.cli(mirror, "checkout", container.container_id);
+  const local = join(mirror, relative, member);
+  await writeFile(local, "local edit");
+  await writeFile(join(directory, member), "published v2");
+  fixture.cli(source, "commit", relative);
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await button("disk0").click();
+  await button(name).click();
+  await button("提交目录包").click();
+  const finish = await watchDialogSubmit(page);
+  const { response, release } = await holdApiResponse(page, request => request.action === "commit",
+    async reply => ({ status: reply.status(), body: await reply.json() }));
+  try {
+    await dialog.getByRole("button", { name: "提交", exact: true }).click();
+    const { status, body } = await response;
+    assert.equal(status, 409);
+    assert.equal(body.code, "commit_conflict");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    release();
+    await finish();
+    assert.ok(await dialog.isHidden());
+    await page.locator("#notice").getByText("提交目录包失败：" + body.message, { exact: true }).waitFor();
+    assert.equal(fixture.list("/disk0").find(item => item.container_id === container.container_id).latest_version, 2);
+    assert.equal(await readFile(local, "utf8"), "local edit");
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 async function checkLateCommit(t, batch) {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, root } = fixture;
@@ -3735,7 +3866,7 @@ test("workspace explains a local case-only rename without offering deletion", { 
   assert.equal(await readFile(join(mirror, actual), "utf8"), "local edit");
 });
 
-test("a late deletion retry does not replace a newer form", { timeout: 30_000 }, async t => {
+async function checkLateDeletionRetry(t, openNewForm) {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, root } = fixture;
   const [file] = fixture.list("/" + folder);
@@ -3756,26 +3887,42 @@ test("a late deletion retry does not replace a newer form", { timeout: 30_000 },
   const deletion = page.waitForResponse(result =>
     result.url().endsWith("/api") && result.request().postDataJSON().action === "sync_delete");
   const { response, release } = await holdApiResponse(page, request => request.action === "detail");
+  const formPath = dialog.getByRole("textbox", { name: "工作区目录" });
+  const draft = join(root, "尚未保存的草稿");
   try {
     await dialog.getByRole("button", { name: "移入回收站", exact: true }).click();
-    assert.equal((await deletion).status(), 409);
+    const failed = await deletion;
+    assert.equal(failed.status(), 409);
+    const { message } = await failed.json();
     assert.equal(await response, 200);
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
-    await button("选择工作区").click();
-    const path = dialog.getByRole("textbox", { name: "工作区目录" });
-    const draft = join(root, "尚未保存的草稿");
-    await path.fill(draft);
+    if (openNewForm) {
+      await button("选择工作区").click();
+      await formPath.fill(draft);
+    }
     release();
     await finish();
-    assert.equal(await dialog.getByRole("heading").textContent(), "选择工作区");
-    assert.equal(await path.inputValue(), draft);
+    const notice = page.locator("#notice");
+    if (openNewForm) {
+      assert.equal(await dialog.getByRole("heading").textContent(), "选择工作区");
+      assert.equal(await formPath.inputValue(), draft);
+      assert.ok(await notice.isHidden());
+    } else {
+      assert.ok(await dialog.isHidden());
+      await notice.getByText("同步删除失败：" + message, { exact: true }).waitFor();
+    }
     assert.equal(fixture.list("/" + folder)[0].latest_version, 2);
+    assert.deepEqual(fixture.cli(mirror, "recycle", "ls").entries, []);
   } finally {
     release();
     await page.unrouteAll({ behavior: "wait" });
   }
-});
+}
+
+test("a late deletion retry does not replace a newer form", { timeout: 30_000 }, t => checkLateDeletionRetry(t, true));
+test("closing a pending deletion reports its conflict without reopening a dialog", { timeout: 30_000 },
+  t => checkLateDeletionRetry(t, false));
 
 async function watchDialogSubmit(page) {
   const form = page.locator("#dialog-form");

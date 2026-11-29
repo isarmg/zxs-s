@@ -178,29 +178,24 @@ impl State {
 
     pub fn purge(&self, id: Option<&RecycleId>) -> Result<u64> {
         self.publish((), || {
-            let entries;
-            let (change, count, prepared) = if let Some(id) = id {
+            let tx = new_tx_id()?;
+            if let Some(id) = id {
                 let entry = Box::new(self.db.recycled(id)?);
-                (Change::Purge { entry }, 1, Prepared::None)
-            } else {
-                let disks: Vec<_> = self
-                    .store
-                    .paths
-                    .recycle_disks
-                    .iter()
-                    .map(|disk| disk.name.clone())
-                    .collect();
-                entries = self.store.prepare_purge(None)?;
-                (
-                    Change::PurgeAll { disks },
-                    entries.len() as u64,
-                    Prepared::Archives(&entries),
-                )
-            };
-            Ok((
-                count,
-                self.transact(new_tx_id()?, change, &mut [], prepared)?,
-            ))
+                let cleanup =
+                    self.transact(tx, Change::Purge { entry }, &mut [], Prepared::None)?;
+                return Ok((1, cleanup));
+            }
+            let entries = self.store.prepare_purge(None)?;
+            self.db.check_purge(&self.store.paths, &entries)?;
+            let online = &self.store.paths.recycle_disks;
+            let disks = online.iter().map(|disk| disk.name.clone()).collect();
+            let cleanup = self.transact(
+                tx,
+                Change::PurgeAll { disks },
+                &mut [],
+                Prepared::Archives(&entries),
+            )?;
+            Ok((entries.len() as u64, cleanup))
         })
     }
 }

@@ -139,6 +139,7 @@ col.col-action { width: 104px; }
 .notice[hidden] { opacity: 0; }
 @starting-style { .notice:not([hidden]) { opacity: 0; } }
 .notice > .svg { color: var(--ok); }
+.notice[data-error] > .svg { color: var(--danger); }
 
 dialog {
   width: min(440px, calc(100vw - var(--space-32)));

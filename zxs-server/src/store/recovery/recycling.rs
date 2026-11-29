@@ -24,9 +24,7 @@ impl Store {
 
     pub fn prepare_archive(&self, tx: &TxId, entry: &Recycled, expected: &Detail) -> Result<()> {
         let source = self.paths.container(&expected.container);
-        let incoming =
-            self.paths
-                .incoming_entry(&entry.recycle_disk, tx, &entry.recycle.recycle_id);
+        let incoming = self.paths.incoming_entry(tx, entry);
         let container = incoming.join(entry.container.name.as_str());
         let copy = || {
             require_container(&source, &entry.container.id)?;
@@ -64,9 +62,7 @@ impl Store {
         for entry in entries {
             let disk = &entry.recycle_disk;
             let target = self.paths.recycled_entry(entry);
-            let incoming = self
-                .paths
-                .incoming_entry(disk, tx, &entry.recycle.recycle_id);
+            let incoming = self.paths.incoming_entry(tx, entry);
             if replay {
                 self.paths.require_recycle_disk(disk)?;
                 if target.try_exists()? {

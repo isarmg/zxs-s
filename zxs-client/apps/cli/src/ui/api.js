@@ -14,7 +14,7 @@ export function setTarget(current, keepNotice = false) {
   target = { key: current };
   closeDialog();
   $("transfers").replaceChildren();
-  if (!keepNotice) show("");
+  if (!keepNotice || $("notice").hasAttribute("data-error")) show("");
   return true;
 }
 
@@ -53,20 +53,20 @@ export function api(action, args = {}, expectedTarget = target) {
 }
 
 async function update(app, action, args) {
-  const origin = { target, dialog: getDialogVersion() };
+  const origin = target;
   const result = await api(action, args).catch(async error => {
-    if (origin.target === target && error.status === 404 &&
+    if (origin === target && error.status === 404 &&
         ((app.state.view === "files" && ["patch", "recycle"].includes(action)) ||
          (app.state.view === "recycle" && args.id && ["restore", "purge"].includes(action)) ||
          (app.state.view === "workspace" && ["checkout", "commit", "sync_delete"].includes(action)))) {
-      await app.load(false, origin.dialog);
+      await app.load(false, null);
     }
-    if (origin.target === target) throw error;
+    if (origin === target) throw error;
   });
-  if (origin.target === target && !result?.password_rejected && (action !== "checkout" || app.state.view === "workspace")) {
+  if (origin === target && !result?.password_rejected && (action !== "checkout" || app.state.view === "workspace")) {
     await app.load(false, null);
   }
-  return origin.target === target ? result : undefined;
+  return origin === target ? result : undefined;
 }
 
 export function recoverAfterReport(result, origin = target) {
@@ -107,16 +107,16 @@ export function syncDelete(app, entry, expected = entry.version) {
     ? "本地文件已删除或移走。确认后，将回收服务器上的 v" + expected + " 并解除本地追踪。"
     : "服务器上已有更新的 v" + expected + "。确认回收这个版本并解除本地追踪？";
   dialog("同步删除", [create("p", message)], {
-    label: "移入回收站", danger: true, submit: async (_form, canReport) => {
+    label: "移入回收站", danger: true, submit: async (_form, isOpen) => {
       const expectedTarget = target;
       try {
         const args = { path: entry.path, expected_version: expected, expected_container: entry.container_id };
         if (await update(app, "sync_delete", args)) show("原文件容器已移入回收站。");
       } catch (error) {
-        if (error.code !== "remote_conflict" || !canReport()) throw error;
+        if (error.code !== "remote_conflict" || !isOpen()) throw error;
         const detail = await api("detail", { id: entry.container_id }, expectedTarget);
-        if (detail.container.latest_version === expected) throw error;
-        if (expectedTarget === target && canReport()) syncDelete(app, entry, detail.container.latest_version);
+        if (!isOpen() || detail.container.latest_version === expected) throw error;
+        syncDelete(app, entry, detail.container.latest_version);
       }
     },
   });
@@ -143,10 +143,10 @@ export function moveFolder(app, from) {
   const name = from.slice(slash + 1);
   const folder = from.slice(0, slash) || "/";
   dialog("移动或重命名文件夹", pathFields(name, folder), {
-    label: "保存", submit: async (form, canReport) => {
+    label: "保存", submit: async (form, isOpen) => {
       const args = { from, name: form.get("name"), folder: form.get("folder") };
       if (args.name === name && args.folder === folder) return;
-      return showPathUpdate(await update(app, "move_folder", args), canReport);
+      return showPathUpdate(await update(app, "move_folder", args), isOpen);
     },
   });
 }
@@ -198,11 +198,11 @@ export function switchAccount(app) {
 
 export function edit(app, container, bundle) {
   const title = bundle ? "移动或重命名目录包" : "移动或重命名文件";
-  dialog(title, pathFields(container.name, container.folder), { label: "保存", submit: async (form, canReport) => {
+  dialog(title, pathFields(container.name, container.folder), { label: "保存", submit: async (form, isOpen) => {
     const patch = { name: form.get("name"), folder: form.get("folder") };
     for (const [field, value] of Object.entries(patch)) if (value === container[field]) delete patch[field];
     if (!Object.keys(patch).length) return;
-    return showPathUpdate(await updateContainer(app, container.container_id, patch), canReport);
+    return showPathUpdate(await updateContainer(app, container.container_id, patch), isOpen);
   } });
 }
 
@@ -213,10 +213,10 @@ function pathFields(name, folder, directoryLabel = "目录路径") {
   ];
 }
 
-function showPathUpdate(result, canReport, success = "已保存。") {
+function showPathUpdate(result, isOpen, success = "已保存。") {
   if (!result) return;
   if (!result.issues.length) show(success);
-  else if (canReport()) {
+  else if (isOpen()) {
     const messages = result.issues.map(issue => create("p", issue.path + " — " + issue.reason));
     dialog("服务器已保存，本地镜像有待处理项", messages, { dismiss: "关闭" });
   } else {
@@ -262,10 +262,10 @@ export function recycleFile(app, container) {
 }
 
 export function restoreEntry(app, entry, bundle) {
-  dialog("还原文件", pathFields(entry.container.name, "", "目标目录"), { label: "还原", submit: async (form, canReport) => {
+  dialog("还原文件", pathFields(entry.container.name, "", "目标目录"), { label: "还原", submit: async (form, isOpen) => {
     const name = form.get("name");
     const patch = { name: bundle && !isZipName(name) ? name + ".zip" : name, folder: form.get("folder") };
-    return showPathUpdate(await update(app, "restore", { id: entry.recycle.recycle_id, patch }), canReport, "文件已还原。");
+    return showPathUpdate(await update(app, "restore", { id: entry.recycle.recycle_id, patch }), isOpen, "文件已还原。");
   } });
 }
 
@@ -273,7 +273,7 @@ export function submitCurrentDirectory(app) {
   const { folder, workspaceBundle } = app.state;
   if (!workspaceBundle) return submitDirectory(app, folder);
   dialog("提交目录包", [create("p", workspaceBundle.root)], {
-    label: "提交", submit: () => submitLocal(app, workspaceBundle.root, workspaceBundle.container_id),
+    label: "提交", submit: (_form, isOpen) => submitLocal(app, workspaceBundle.root, workspaceBundle.container_id, isOpen),
   });
 }
 
@@ -319,11 +319,11 @@ export async function initBundle(app) {
   if (target === origin) show("已创建 .zxsignore。");
 }
 
-export function submitLocal(app, path, expectedContainer = null) {
-  return commit(app, { path, expected_container: expectedContainer, choice: "stop" });
+export function submitLocal(app, path, expectedContainer = null, isOpen) {
+  return commit(app, { path, expected_container: expectedContainer, choice: "stop" }, isOpen);
 }
 
-async function commit(app, request) {
+async function commit(app, request, isOpen) {
   const origin = { target, dialog: getDialogVersion() };
   try {
     const result = await update(app, "commit", request);
@@ -339,7 +339,7 @@ async function commit(app, request) {
     }
   } catch (error) {
     if (origin.target !== target) return;
-    if (error.code !== "commit_conflict" || !["stop", "append"].includes(request.choice)) throw error;
+    if (error.code !== "commit_conflict" || !["stop", "append"].includes(request.choice) || isOpen?.() === false) throw error;
     if (request.choice === "stop" ? canReportDialog(origin.dialog) : origin.dialog === getDialogVersion()) {
       conflict(app, { ...request, expected_container: error.expected_container }, error.message);
     }
