@@ -67,9 +67,9 @@ pub fn plan_bundle(
         Some(Snapshot::Bundle(members)) => members.as_slice(),
         _ => &[],
     };
+    let expanded = bundle.extract(stage)?;
     let rules = Rules::from_file(path)?;
     rules.check_replacement(path, bundle.rules())?;
-    let expanded = bundle.extract(stage)?;
     let removal = if kind(path)? == Some(EntryKind::Directory) {
         let incoming = bundle.rules();
         plan(path, prior, &expanded.members, (&rules, incoming), retry)?

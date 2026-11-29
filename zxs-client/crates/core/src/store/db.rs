@@ -19,10 +19,8 @@ impl Db {
         if !path.try_exists()? {
             return Ok(None);
         }
-        Ok(Some(Self(Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?)))
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(Some(Self(connection)))
     }
 
     pub fn open(path: &Path) -> Result<Self> {

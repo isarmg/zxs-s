@@ -127,7 +127,10 @@ export function selectWorkspace(app) {
   dialog("选择工作区", [
     field("path", "工作区目录", { value: app.state.workspace, required: true, spellcheck: false }),
   ], { label: "保存", submit: async form => {
-    app.setConnection(await api("select_workspace", { path: form.get("path") }));
+    const origin = target;
+    const session = await api("select_workspace", { path: form.get("path") });
+    if (origin !== target) return;
+    app.setConnection(session);
     await app.select("workspace");
   } });
 }

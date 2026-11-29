@@ -34,11 +34,10 @@ impl<'a> Catalog<'a> {
     /// # Errors
     /// Returns an error if the workspace index exists but cannot be read.
     pub fn open(remote: &'a Remote, workspace: Option<&Path>) -> Result<Self> {
-        let index = if let Some(root) = workspace {
-            Db::read_only(&Layout::index_at(root))?
-        } else {
-            None
-        };
+        let index = workspace
+            .map(|root| Db::read_only(&Layout::index_at(root)))
+            .transpose()?
+            .flatten();
         Ok(Self { remote, index })
     }
 

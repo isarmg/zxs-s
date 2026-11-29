@@ -4,9 +4,12 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+from shutil import which
 import sqlite3
 import subprocess
 import sys
+from time import monotonic, sleep
+from unittest import skipUnless
 from zipfile import ZipFile
 
 from behavior_support import ServerCase
@@ -392,6 +395,42 @@ class WorkspaceBehavior(ServerCase):
                 self.assertEqual(private.read_bytes(), b"local data to exclude")
                 row = next(row for row in t.cli(t.b, "status")["entries"] if row["container_id"] == cid)
                 self.assertEqual((row["state"], row["version"]), ("clean", 1))
+
+    @skipUnless(which("strace"), "strace is required to pause directory bundle expansion")
+    def test_bundle_sync_protects_a_private_file_created_during_expansion(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        manifest = "private.local\n"
+        initial = self.create("/disk1", "project.zip", bundle_bytes(manifest, {"note.txt": "v1"}))
+        cid = initial["container"]["container_id"]
+        local = t.b / self.checkout(cid)["local"]
+        self.append(cid, 1, bundle_bytes("", {"note.txt": "v2"}))
+
+        args = ["strace", "--kill-on-exit", "-qq", "-e", "inject=mkdir,mkdirat:delay_exit=1s",
+                "-o", t.root / "expansion.log", CLIENT, "--workspace", t.b, "sync"]
+        with subprocess.Popen(args, env=t.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as sync:
+            try:
+                deadline = monotonic() + 15
+                stages = t.b / ".zxs"
+                while not any(stages.glob(".zxs-stage-*/expanded")):
+                    self.assertIsNone(sync.poll())
+                    self.assertLess(monotonic(), deadline, "directory bundle expansion did not start")
+                    sleep(.01)
+                private = local / "private.local"
+                private.write_bytes(b"local contents to protect")
+                stdout, stderr = sync.communicate(timeout=20)
+                self.assertEqual(sync.returncode, 1, (stdout, stderr))
+            finally:
+                if sync.poll() is None:
+                    sync.kill()
+
+        report = json.loads(stdout)
+        self.assertEqual(report["updated"], 0)
+        issue, = report["issues"]
+        self.assertIn("新忽略规则将纳入本地文件：private.local", issue["reason"])
+        self.assertEqual(private.read_bytes(), b"local contents to protect")
+        self.assertEqual((local / ".zxsignore").read_text(), manifest)
+        self.assertEqual((local / "note.txt").read_text(), "v1")
 
     def test_bundle_dir_to_file_checks_nested_ignored_items_before_moving_members(self):
         t = self.zxs
