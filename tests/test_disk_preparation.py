@@ -171,6 +171,35 @@ class DiskPreparation(TestCase):
         with ZipFile(disk / "Records.zip/v000001/Records.zip") as archive:
             self.assertEqual(archive.read("locked.pdf"), b"original")
 
+    def test_prepare_refuses_a_vacated_disk_path_without_writing_an_identity(self):
+        t = self.zxs
+        slot = t.root.resolve() / "原盘位"
+        moved = slot.with_name("新盘位")
+        relative = Path("记录") / "note.txt"
+        (slot / relative).parent.mkdir(parents=True)
+        (slot / relative).write_bytes(b"source data")
+        scanned = json.loads(t.local(PREPARE, ["scan", slot]))
+        self.assertEqual(scanned["status"], "data")
+
+        slot.rename(moved)
+        slot.mkdir()
+        for selection in ([], ["--bundle", "记录"]):
+            with self.subTest(selection=selection):
+                reply = run([PREPARE, "prepare", scanned["root"], *selection],
+                            capture_output=True, text=True, timeout=60)
+                self.assertEqual(reply.returncode, 1, reply.stdout)
+                self.assertIn(str(slot), reply.stderr)
+                self.assertIn("请确认磁盘已挂载", reply.stderr)
+                self.assertEqual(list(slot.iterdir()), [])
+                self.assertEqual((moved / relative).read_bytes(), b"source data")
+
+        scanned = json.loads(t.local(PREPARE, ["scan", moved]))
+        report = json.loads(t.local(PREPARE, ["prepare", scanned["root"], "--bundle", "记录"]))
+        self.assertEqual(report["containers"], 1)
+        self.assertEqual((moved / ".zxs/originals" / relative).read_bytes(), b"source data")
+        with ZipFile(moved / "记录.zip/v000001/记录.zip") as archive:
+            self.assertEqual(archive.read("note.txt"), b"source data")
+
     def test_disk_root_errors_name_the_selected_path(self):
         disk = self.zxs.root.resolve() / "unavailable-disk"
         commands = [("scan", []), ("init", ["--kind", "recycle"]), ("prepare", [])]

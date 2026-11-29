@@ -61,6 +61,8 @@ sudo mount --bind /mnt/rec1/zxs ./zxs-recycle/rec1
 
 选择尚未登记的盘目录，准备期间停止其他程序向该目录写入。网页可逐层浏览，在项目一行选择处理方式。CLI 用 `scan` 列出盘根，用 `--within` 浏览子目录，用可重复的 `--bundle` 指定扫描结果中的原始路径。生成的容器和目录名称采用 NFC。
 
+`prepare` 要求目录中有待准备的内容。原挂载目录为空时先检查磁盘是否挂载；确认新盘为空时用 `init`。
+
 ```sh
 zxs-prepare scan /mnt/disk1
 zxs-prepare scan /mnt/disk1 --within '文档'

@@ -1,8 +1,8 @@
 use crate::{CommitTarget, domain::revision_conflict, invalid};
 
 use super::{
-    Commit, CommitJob, CommitOutcome, CommitRequest, ConflictChoice, Container, Error, FolderPath,
-    Result, Target, Track, Workspace,
+    Commit, CommitJob, CommitOutcome, CommitRequest, ConflictChoice, Container, ContainerId, Error,
+    FolderPath, Result, Target, Track, Workspace,
 };
 
 fn changed_same_name() -> Error {
@@ -21,7 +21,7 @@ impl Workspace {
         let pull = matches!(request.on_conflict, ConflictChoice::Pull);
         let current = match target {
             Target::Existing(container) if known || pull => Some((*container).clone()),
-            Target::Existing(container) => Some(job.remote.summary(&container.container_id)?),
+            Target::Existing(container) => Some(self.commit_summary(job, &container.container_id)?),
             Target::New(params) => job.remote.find_name(&params.folder, &params.name)?,
         };
         let Some(current) = current else {
@@ -65,7 +65,9 @@ impl Workspace {
             if matches!(job.contents.snapshot, crate::domain::Snapshot::Bundle(_)) {
                 crate::zip_bundle::require_bundle_suffix(current.name.as_str())?;
             }
-            let (container, version) = job.remote.version(&current.container_id, None)?;
+            let id = &current.container_id;
+            let (container, version) =
+                self.record_unavailable(job, id, job.remote.version(id, None))?;
             if matches!(target, Target::Existing(_)) {
                 confirmation(&current, &container)?;
             }
@@ -87,12 +89,27 @@ impl Workspace {
             if matches!(sent, Err(Error::Remote { status: 409, .. }))
                 && matches!(request.expected_container, Some(CommitTarget::At { .. }))
             {
-                confirmation(&current, &job.remote.summary(&current.container_id)?)?;
+                confirmation(&current, &self.commit_summary(job, &current.container_id)?)?;
             }
             return sent;
         }
         let message = error.map_or_else(|| "服务器上已有同名文件".into(), |err| err.to_string());
         Err(Error::CommitConflict(message, conflict_target))
+    }
+
+    fn commit_summary(&self, job: &CommitJob<'_>, id: &ContainerId) -> Result<Container> {
+        let found = job
+            .remote
+            .lookup_containers(std::iter::once(id))?
+            .remove(id);
+        self.record_unavailable(
+            job,
+            id,
+            found.ok_or_else(|| Error::Remote {
+                status: 404,
+                message: "container not found".into(),
+            }),
+        )
     }
 }
 

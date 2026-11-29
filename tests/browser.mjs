@@ -601,6 +601,88 @@ test("refresh keeps the current workspace directory after a connection change", 
   assert.equal(await readFile(local, "utf8"), content);
 });
 
+async function checkWorkspacePendingDirectory(t, bundled, retry = false) {
+  const { browser, entrance, root } = await startFixture(t);
+  const workspace = "刚打开的工作区";
+  const folder = "待分类目录" + (bundled ? ".zip" : "");
+  const local = join(root, workspace, "disk0", folder);
+  const document = "本地稿件.txt";
+  await mkdir(local, { recursive: true });
+  await writeFile(join(local, document), "normal workspace draft");
+  if (bundled) await writeFile(join(local, ".zxsignore"), "# existing bundle\n");
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await button("选择工作区").click();
+  await dialog.getByRole("textbox", { name: "工作区目录" }).fill(join(root, workspace));
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await button(workspace).waitFor();
+  await row("disk0").click();
+  await row(folder).waitFor();
+  const requests = observeApi(page);
+  const browsingFolder = request => request.action === "browse_workspace" && request.directory === "disk0/" + folder;
+  const { response, release } = await holdApiResponse(page, browsingFolder,
+    async reply => ({ status: reply.status(), mode: (await reply.json()).mode }));
+  const noScopedActions = async () => {
+    assert.ok(await button("提交当前目录").isHidden());
+    assert.ok(await button("提交目录包").isHidden());
+    assert.ok(await button("创建 .zxsignore").isHidden());
+  };
+  try {
+    if (retry) {
+      let reject = true;
+      await page.route("**/api", route => {
+        if (!reject || !browsingFolder(route.request().postDataJSON())) return route.fallback();
+        reject = false;
+        return route.fulfill({ status: 502, json: { message: "fixture browse unavailable" } });
+      });
+      await row(folder).click();
+      await dialog.getByRole("alert").getByText("fixture browse unavailable").waitFor();
+      await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+      assert.ok(await page.locator("#table").getAttribute("aria-busy") === null);
+      await noScopedActions();
+      await button("选择工作区").waitFor();
+      await button("刷新").click();
+    } else await row(folder).click();
+    assert.deepEqual(await response, { status: 200, mode: bundled ? "bundle" : "changes" });
+    assert.equal(await page.locator("#crumbs [aria-current=location]").textContent(), folder);
+    assert.ok(await page.locator("#table").getAttribute("aria-busy"));
+    await noScopedActions();
+    await button("选择工作区").waitFor();
+
+    release();
+    await row(document).waitFor();
+    await button(bundled ? "提交目录包" : "提交当前目录").waitFor();
+    assert.equal(await button("创建 .zxsignore").isVisible(), !bundled);
+    if (bundled) {
+      await button("提交目录包").click();
+      await dialog.getByRole("heading", { name: "提交目录包", exact: true }).waitFor();
+      await dialog.getByText("disk0/" + folder, { exact: true }).waitFor();
+      await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    }
+    assert.deepEqual(requests("commit_directory"), []);
+    assert.deepEqual(requests("init_bundle"), []);
+    assert.equal(await readFile(join(local, document), "utf8"), "normal workspace draft");
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+}
+
+test("a freshly selected marked directory offers no ordinary submission while browsing", { timeout: 30_000 },
+  t => checkWorkspacePendingDirectory(t, true));
+test("a freshly selected plain directory offers submission only after browsing", { timeout: 30_000 },
+  t => checkWorkspacePendingDirectory(t, false));
+test("a failed first workspace browse waits for a successful retry to offer submission", { timeout: 30_000 },
+  t => checkWorkspacePendingDirectory(t, true, true));
+
 test("a late workspace selection cannot replace a newer confirmed workspace", { timeout: 30_000 }, async t => {
   const { browser, entrance, root } = await startFixture(t);
   const older = "第一次切换";
@@ -2105,6 +2187,96 @@ test("an outstanding list cannot restore remote rows after disconnect", { timeou
     await page.unroute("**/api");
   }
 });
+
+async function checkListControlsAfterSwitch(t, append) {
+  const options = append ? { observeServer(request) {
+    const url = new URL(request.url, "http://localhost");
+    if (request.method === "GET" && url.pathname === "/containers" && url.searchParams.get("folder") === "/disk0/资料") {
+      url.searchParams.set("limit", "1");
+      request.url = url.pathname + url.search;
+    }
+  } } : undefined;
+  const first = await startFixture(t, options);
+  const second = await startFixture(t, options);
+  const oldFile = "a-old.txt";
+  const newFile = "b-new.txt";
+  const extra = "c-on-new-list.txt";
+  async function publish(fixture, name) {
+    const path = fixture.folder + "/" + name;
+    await writeFile(join(fixture.source, path), name);
+    await fixture.cliAsync(fixture.source, "commit", path);
+  }
+  await publish(first, oldFile);
+  await publish(second, newFile);
+  if (append) await publish(second, extra);
+  const page = await first.browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const control = button(append ? "加载下一页" : "刷新");
+  const matches = ({ action, filter }) => action === "list" &&
+    filter.folder === "/" + first.folder && Boolean(filter.cursor) === append;
+  await page.goto(first.entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").click();
+  await row("资料").click();
+  await row(oldFile).waitFor();
+
+  let captured = false;
+  const retired = await holdApiResponse(page, request => {
+    if (captured || !matches(request)) return false;
+    captured = true;
+    return true;
+  });
+  let current;
+  try {
+    await control.click();
+    assert.equal(await retired.response, 200);
+    await page.locator("#account").click();
+    await dialog.getByRole("button", { name: "断开连接", exact: true }).click();
+    await button("连接服务器").waitFor();
+    assert.equal(await page.locator("#server").textContent(), "尚未连接");
+
+    await page.locator("#account").click();
+    await dialog.getByRole("textbox", { name: "服务器地址" }).fill(second.endpoint);
+    await dialog.getByLabel("口令").fill("browser-fixture-password");
+    await dialog.getByRole("button", { name: "登录", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await row("disk0").click();
+    await row("资料").click();
+    await row(newFile).waitFor();
+    assert.equal(await page.locator("#server").textContent(), second.endpoint);
+    assert.ok(await control.isEnabled());
+    assert.equal(await row(extra).count(), 0);
+    if (!append) await publish(second, extra);
+
+    current = await holdApiResponse(page, matches);
+    await control.click();
+    assert.equal(await current.response, 200);
+    assert.ok(await control.isDisabled());
+    const oldReply = page.waitForResponse(reply => reply.url().endsWith("/api") && matches(reply.request().postDataJSON()));
+    retired.release();
+    await (await oldReply).json();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.ok(await control.isDisabled());
+    assert.equal(await control.getAttribute("aria-busy"), "true");
+    assert.equal(await row(oldFile).count(), 0);
+
+    current.release();
+    await row(extra).waitFor();
+    await page.waitForFunction(id => !document.getElementById(id).disabled, append ? "next" : "refresh");
+    assert.ok(await dialog.isHidden());
+  } finally {
+    retired.release();
+    current?.release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+}
+
+test("refresh on a newly connected server does not inherit the retired refresh", { timeout: 30_000 },
+  t => checkListControlsAfterSwitch(t, false));
+test("pagination on a newly connected server does not inherit the retired request", { timeout: 30_000 },
+  t => checkListControlsAfterSwitch(t, true));
 
 test("cancelling login after a password reset leaves the account disconnected", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);

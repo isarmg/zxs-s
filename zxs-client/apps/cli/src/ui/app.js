@@ -1,10 +1,10 @@
 import { api, connect, editTags, getTarget, initBundle, onSessionRejected, selectWorkspace, post, purge, recoverAfterReport, setTarget, submitCurrentDirectory, switchAccount } from "./api.js";
 import { empty, renderDetail, renderList, renderView } from "./view.js";
-import { $, action, busy, create, dismissDialog, getDialogVersion, icon, report, show } from "./widgets.js";
+import { $, action, busy, create, dismissDialog, getDialogVersion, icon, report, resetBusy, show } from "./widgets.js";
 
 const state = {
   view: "files", folder: "/", cursor: null, selectedFile: null, server: null, workspace: "",
-  workspaceName: null, workspaceBundle: null, bundleWarnings: [], search: false,
+  workspaceName: null, workspaceBundle: undefined, bundleWarnings: [], search: false,
   listRequest: 0, detailRequest: 0, checkoutRequest: 0, sessionRequest: 0,
 };
 const app = { state, select, setConnection, load, detail, closeDetail };
@@ -12,7 +12,10 @@ let filterTimer;
 
 function setConnection(info, recovering = false) {
   const changed = setTarget(info.target, recovering && !info.server && info.workspace === state.workspace);
-  if (changed) state.bundleWarnings = [];
+  if (changed) {
+    state.bundleWarnings = [];
+    resetBusy($("refresh"), $("next"));
+  }
   state.server = info.server;
   state.workspace = info.workspace;
   state.workspaceName = info.workspace_name;
@@ -55,7 +58,8 @@ function renderPath() {
 function select(view, folder, version, { preserveSearch = false } = {}) {
   state.view = view;
   state.folder = folder ?? (view === "workspace" ? "." : "/");
-  state.workspaceBundle = null;
+  // Wait for the selected directory to be identified before offering either submission mode.
+  state.workspaceBundle = undefined;
   if (!preserveSearch) {
     $("filters").reset();
   }
@@ -160,6 +164,11 @@ async function refresh(checkSession = true, version = getDialogVersion()) {
   }
 }
 
+function browseBusy(node, job) {
+  const target = getTarget();
+  return busy(node, job, false, () => getTarget() === target);
+}
+
 function resetPagination() {
   state.cursor = null;
   $("next").hidden = true;
@@ -174,10 +183,11 @@ function renderFileActions() {
   sync.hidden = !state.server || !(workspace || inDisk);
   sync.querySelector("span").textContent = workspace ? "同步已追踪" : "同步此目录";
   $("workspace-tools").hidden = !workspace;
+  const folderReady = state.server && state.workspaceBundle !== undefined && !searchingWorkspace;
   const submit = $("submit-local");
-  submit.hidden = !state.server || state.folder === "." || searchingWorkspace;
+  submit.hidden = !folderReady || state.folder === ".";
   submit.querySelector("span").textContent = state.workspaceBundle ? "提交目录包" : "提交当前目录";
-  $("init-bundle").hidden = !state.server || !state.folder.includes("/") || Boolean(state.workspaceBundle) || searchingWorkspace;
+  $("init-bundle").hidden = !folderReady || !state.folder.includes("/") || Boolean(state.workspaceBundle);
   const tags = $("edit-tags");
   tags.hidden = !state.server || !files;
   tags.disabled = !state.selectedFile;
@@ -319,9 +329,9 @@ $("filters").addEventListener("input", () => {
   clearTimeout(filterTimer);
   filterTimer = setTimeout(() => { if (state.view !== "recycle") load(); }, 180);
 });
-$("refresh").addEventListener("click", event => busy(event.currentTarget, refresh));
+$("refresh").addEventListener("click", event => browseBusy(event.currentTarget, refresh));
 $("sync").addEventListener("click", event => busy(event.currentTarget, syncLocal));
-$("next").addEventListener("click", event => busy(event.currentTarget, () => load(true)));
+$("next").addEventListener("click", event => browseBusy(event.currentTarget, () => load(true)));
 $("close-detail").addEventListener("click", () => closeDetail(true));
 $("dialog-close").addEventListener("click", dismissDialog);
 $("dialog-cancel").addEventListener("click", dismissDialog);

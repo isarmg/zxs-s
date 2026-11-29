@@ -1181,6 +1181,95 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual(t.http("GET", f"{versions}/3/payload", 200)[0], b"saved by another client")
         self.assertEqual(t.http("GET", f"{versions}/4/payload", 200)[0], b"append my changes")
 
+    def test_commit_conflict_recheck_records_recycle_and_later_restore(self):
+        t = self.zxs
+        before, moved, restored = "/disk1/original", "/disk2/moved", "/disk2/restored"
+        cid = self.create(before, "report.txt", b"original")["container"]["container_id"]
+        detail, summary = f"/containers/{cid}", f"/containers?ids={cid}"
+        requests = []
+        recycled = None
+        armed = False
+
+        def forward(request, response, body):
+            nonlocal recycled
+            if armed and request.path in (summary, detail + "/versions"):
+                requests.append((request.command, response.status))
+                if requests == [("GET", 200)]:
+                    t.http("PATCH", detail, 200, {"folder": moved})
+                elif requests == [("GET", 200), ("POST", 409)]:
+                    recycled, _ = t.http("DELETE", detail, 200)
+                elif len(requests) == 3:
+                    self.assertEqual(json.loads(body)["containers"], [])
+            return True
+
+        with proxy_requests(t.port, forward) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            relative = self.checkout(cid)["local"]
+            local = t.b / relative
+            draft = b"unsent local edit"
+            local.write_bytes(draft)
+            armed = True
+            result = subprocess.run([CLIENT, "--workspace", t.b, "commit", local], env=t.env,
+                                    capture_output=True, encoding="utf-8", timeout=20)
+            armed = False
+            self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
+            self.assertIn("404", result.stderr)
+            self.assertEqual(requests, [("GET", 200), ("POST", 409), ("GET", 200)])
+            row, = t.cli(t.b, "status")["entries"]
+            self.assertEqual((row["state"], row["remote_missing"], row["container_id"]),
+                             ("modified", True, cid))
+            self.assertEqual(local.read_bytes(), draft)
+
+            rid = recycled["recycle"]["recycle_id"]
+            t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": restored})
+            report = t.cli(t.b, "sync", "--folder", restored, expected=1)
+            self.assertEqual((report["updated"], report["remote_missing"]), (0, []))
+            issue, = report["issues"]
+            self.assertEqual(issue["path"], relative)
+            row, = t.cli(t.b, "status")["entries"]
+            self.assertEqual((row["state"], row["remote_missing"], row["container_id"]),
+                             ("modified", False, cid))
+            self.assertEqual(local.read_bytes(), draft)
+            self.assertFalse((t.b / restored[1:] / "report.txt").exists())
+            self.assertEqual(self.detail(cid)["container"]["latest_version"], 1)
+
+    def test_commit_content_recheck_marks_only_a_tracked_target_missing(self):
+        t = self.zxs
+        payload = b"same content on both sides"
+        for tracked in (True, False):
+            with self.subTest(tracked=tracked):
+                name = "tracked.txt" if tracked else "untracked.txt"
+                cid = self.create("/disk1", name, b"original" if tracked else payload)["container"]["container_id"]
+                detail = f"/containers/{cid}"
+                path = f"disk1/{name}"
+                local = t.b / path
+                armed = False
+                requests = []
+
+                def forward(request, response, _body):
+                    if armed and request.path.startswith("/containers"):
+                        requests.append((request.command, response.status))
+                        if request.command == "GET" and request.path.startswith("/containers?"):
+                            t.http("DELETE", detail, 200)
+                    return True
+
+                with proxy_requests(t.port, forward) as endpoint:
+                    t.cli(t.b, "login", endpoint)
+                    if tracked:
+                        self.checkout(cid)
+                        self.append(cid, 1, payload)
+                    local.write_bytes(payload)
+                    armed = True
+                    t.cli(t.b, "commit", local, expected=1)
+                    armed = False
+
+                first = [] if tracked else [("POST", 409)]
+                self.assertEqual(requests, first + [("GET", 200), ("GET", 404)])
+                row = next(row for row in t.cli(t.b, "status")["entries"] if row["path"] == path)
+                self.assertEqual((row["container_id"], row["remote_missing"]),
+                                 (cid if tracked else None, tracked))
+                self.assertEqual(local.read_bytes(), payload)
+
     def test_append_marks_a_recycled_target_only_when_it_is_tracked(self):
         t = self.zxs
         for mode in ("current", "stale", "same-name"):

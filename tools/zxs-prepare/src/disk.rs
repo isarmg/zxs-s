@@ -121,22 +121,13 @@ fn browse(root: &Path, within: &str) -> Result<(Status, Vec<Listed>)> {
 
 pub fn init(path: &Path, kind: DiskKind) -> Result<Report> {
     let disk = Disk::read(path)?;
-    let has_data = || -> std::io::Result<bool> {
-        let read_error = |error| paths::path_error(&disk.root, &error);
-        for entry in fs::read_dir(&disk.root).map_err(read_error)? {
-            if entry.map_err(read_error)?.file_name() != SYSTEM {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    };
-    if has_data()? {
+    if disk.has_data()? {
         disk.require_fresh()?;
         return Err(invalid("初始化空盘要求所选目录为空"));
     }
     let _lock = disk.lock()?;
     disk.require_fresh()?;
-    if has_data()? {
+    if disk.has_data()? {
         return Err(invalid("所选目录已有数据"));
     }
     clean_stage(&disk.stage())?;
@@ -168,12 +159,19 @@ pub fn prepare(path: &Path, mount_name: Option<&str>, bundle: &[String]) -> Resu
             disk.require_fresh()?;
             Err(error)
         })?;
+    if !disk.has_data()? {
+        disk.require_fresh()?;
+        return Err(disk.empty_prepare_error());
+    }
     let _lock = disk.lock()?;
     disk.require_fresh()?;
     let stage = disk.stage();
     clean_stage(&stage)?;
     fs::create_dir(&stage)?;
     let tree = match build::stage(&disk.root, &stage, mount, bundle).and_then(|tree| {
+        if tree.originals.is_empty() {
+            return Err(disk.empty_prepare_error());
+        }
         check_names(&disk.root, &tree.originals)?;
         Ok(tree)
     }) {
@@ -249,6 +247,24 @@ impl Disk {
             }
         }
         Ok(Self { root, system, work })
+    }
+
+    fn has_data(&self) -> std::io::Result<bool> {
+        let read_error = |error| paths::path_error(&self.root, &error);
+        for entry in fs::read_dir(&self.root).map_err(read_error)? {
+            if entry.map_err(read_error)?.file_name() != SYSTEM {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    #[cfg(feature = "full")]
+    fn empty_prepare_error(&self) -> crate::Error {
+        invalid(format!(
+            "所选目录为空 {} · 请确认磁盘已挂载；准备空盘请使用 init",
+            self.root.display()
+        ))
     }
 
     fn pending(&self) -> PathBuf {

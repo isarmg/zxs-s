@@ -76,7 +76,11 @@ function setBusy(node, flag, key) {
   }
 }
 
-export async function busy(node, job, inDialog = false) {
+export function resetBusy(...nodes) {
+  for (const node of nodes) setBusy(node, false);
+}
+
+export async function busy(node, job, inDialog = false, current = () => true) {
   const key = node.dataset.busyKey;
   if (node.disabled || pending.has(key)) return;
   const version = dialogVersion;
@@ -85,12 +89,13 @@ export async function busy(node, job, inDialog = false) {
   setBusy(node, true, key);
   try { await job(); }
   catch (error) {
+    if (!current()) return;
     if (inDialog) reportDialogFailure(title, error.message, version);
     else report(error.message, version);
   }
   finally {
     pending.delete(key);
-    setBusy(node, false, key);
+    if (current()) setBusy(node, false, key);
   }
 }
 

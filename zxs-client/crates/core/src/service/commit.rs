@@ -292,24 +292,37 @@ impl Workspace {
             job.file.ensure_digest()?;
             job.check_source()?;
         }
-        let result = match target {
-            Target::Existing(container) => job.remote.append(
-                &container.container_id,
-                &NewVersion {
-                    expected_version: container.latest_version,
-                    expected_path: container.folder.child(&container.name)?,
-                },
-                &mut job.file,
-            ),
-            Target::New(new) => job.remote.create(new, &mut job.file),
-        };
-        match (target, result, job.prior) {
-            (Target::Existing(container), Err(Error::Remote { status: 404, .. }), Some(track))
-                if track.container_id == container.container_id =>
-            {
-                Err(self.mark_missing(job.local)?)
+        let commit = match target {
+            Target::Existing(container) => {
+                let id = &container.container_id;
+                let result = job.remote.append(
+                    id,
+                    &NewVersion {
+                        expected_version: container.latest_version,
+                        expected_path: container.folder.child(&container.name)?,
+                    },
+                    &mut job.file,
+                );
+                self.record_unavailable(job, id, result)?
             }
-            (_, commit, _) => self.record_commit(job, commit?),
+            Target::New(new) => job.remote.create(new, &mut job.file)?,
+        };
+        self.record_commit(job, commit)
+    }
+
+    fn record_unavailable<T>(
+        &self,
+        job: &CommitJob<'_>,
+        id: &ContainerId,
+        result: Result<T>,
+    ) -> Result<T> {
+        match (job.prior, result) {
+            (Some(track), Err(Error::Remote { status: 404, .. }))
+                if &track.container_id == id && track.endpoint == job.remote.endpoint() =>
+            {
+                Err(self.mark_missing(&track.path)?)
+            }
+            (_, result) => result,
         }
     }
 
