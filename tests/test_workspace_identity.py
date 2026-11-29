@@ -51,6 +51,44 @@ class WorkspaceIdentity(ServerCase):
         for cid, _, draft in originals.values():
             self.assertEqual(t.http("GET", f"/containers/{cid}/versions/2/payload", 200)[0], draft)
 
+    def test_locally_renamed_bundle_reports_conflict_and_preserves_edits(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        recorded, actual = "disk1/repo.zip", "disk1/Repo.zip"
+        bundle = t.b / recorded
+        bundle.mkdir()
+        (bundle / ".zxsignore").write_text("", encoding="utf-8")
+        (bundle / "notes.txt").write_bytes(b"published")
+        result = t.cli(t.b, "commit", recorded)
+        cid = result["data"]["container"]["container_id"]
+        bundle.rename(t.b / actual)
+        if bundle.exists():
+            self.skipTest("requires a case-sensitive workspace filesystem")
+        draft = t.b / actual / "notes.txt"
+        draft.write_bytes(b"unsubmitted edit")
+
+        rows = {row["path"]: row for row in t.cli(t.b, "status")["entries"]}
+        self.assertEqual(rows[recorded].get("spelling_aliases"), [actual])
+        with ui(t.b, t.config) as action:
+            page = action("browse_workspace", directory="disk1")
+            row, = (row for row in page["entries"] if row["path"] == recorded)
+            self.assertEqual((row["bundle"], row.get("spelling_aliases"), row["can_submit"]),
+                             (True, [actual], False))
+            batch = action("commit_directory", directory="disk1")
+            issue, = batch["issues"]
+            self.assertEqual((batch["committed"], issue["path"]), (0, recorded))
+            self.assertIn(actual, issue["reason"])
+        t.cli(t.b, "sync-delete", recorded, expected=3)
+        self.assertFalse(bundle.exists())
+        self.assertEqual(draft.read_bytes(), b"unsubmitted edit")
+        self.assertEqual(self.detail(cid)["container"]["latest_version"], 1)
+        (t.b / actual).rename(bundle)
+        with ui(t.b, t.config) as action:
+            batch = action("commit_directory", directory="disk1")
+            self.assertEqual((batch["committed"], batch["issues"]), (1, []))
+        self.assertEqual(self.detail(cid)["container"]["latest_version"], 2)
+        self.assertEqual((bundle / "notes.txt").read_bytes(), b"unsubmitted edit")
+
     def test_canonically_equivalent_tracking_paths_are_one_reservation(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

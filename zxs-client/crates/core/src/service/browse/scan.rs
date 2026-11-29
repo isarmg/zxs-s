@@ -43,7 +43,7 @@ pub(super) struct Scan<'a> {
     layout: &'a Layout,
     parents: &'a HashSet<String>,
     tracked: &'a HashSet<String>,
-    aliases: HashMap<String, BTreeSet<LocalPath>>,
+    aliases: HashMap<String, (EntryKind, BTreeSet<LocalPath>)>,
     links: &'a mut Vec<PathBuf>,
     pub(super) entries: Vec<Status>,
     pub(super) invalid_locations: BTreeSet<LocalPath>,
@@ -66,8 +66,15 @@ impl<'a> Scan<'a> {
             tracked,
             aliases: statuses
                 .iter()
-                .filter(|entry| !entry.bundle && matches!(entry.state, FileState::Missing))
-                .map(|entry| (entry.path.key(), BTreeSet::new()))
+                .filter(|entry| matches!(entry.state, FileState::Missing))
+                .map(|entry| {
+                    let kind = if entry.bundle {
+                        EntryKind::Directory
+                    } else {
+                        EntryKind::File
+                    };
+                    (entry.path.key(), (kind, BTreeSet::new()))
+                })
                 .collect(),
             links,
             entries: Vec::new(),
@@ -86,7 +93,7 @@ impl<'a> Scan<'a> {
             if self.aliases.is_empty() {
                 break;
             }
-            if let Some(paths) = self.aliases.remove(&entry.path.key()) {
+            if let Some((_, paths)) = self.aliases.remove(&entry.path.key()) {
                 entry.spelling_aliases = paths
                     .into_iter()
                     .filter(|path| path != &entry.path)
@@ -141,8 +148,8 @@ impl<'a> Scan<'a> {
             has_entries = true;
             let key = path.key();
             if self.tracked.contains(&key) {
-                if kind == EntryKind::File
-                    && let Some(paths) = self.aliases.get_mut(&key)
+                if let Some((expected, paths)) = self.aliases.get_mut(&key)
+                    && kind == *expected
                 {
                     paths.insert(path);
                 }
