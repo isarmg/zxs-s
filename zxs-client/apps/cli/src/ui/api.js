@@ -63,7 +63,7 @@ async function update(app, action, args) {
     if (origin.target === target) throw error;
   });
   if (origin.target === target && !result?.password_rejected && (action !== "checkout" || app.state.view === "workspace")) {
-    await app.load(false, origin.dialog);
+    await app.load(false, action === "restore" ? null : origin.dialog);
   }
   return origin.target === target ? result : undefined;
 }

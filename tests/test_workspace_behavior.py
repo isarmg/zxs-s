@@ -701,6 +701,29 @@ class WorkspaceBehavior(ServerCase):
             self.assertEqual(archive.namelist(), [".zxsignore", "public.txt"])
             self.assertEqual(archive.read(".zxsignore"), manifest)
 
+    def test_moved_bundle_backup_preserves_decomposed_members(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        historical = bundle_bytes("", {"history.txt": "version one"})
+        cid = self.create("/disk1", "project.zip", historical)["container"]["container_id"]
+        self.append(cid, 1, bundle_bytes("", {
+            "Café.txt": "sibling",
+            "Démo/résumé.txt": "nested member",
+        }))
+        source = t.b / self.checkout(cid)["local"]
+        (source / "Café.txt").rename(source / "Cafe\u0301.txt")
+        (source / "Démo/résumé.txt").rename(source / "Démo/re\u0301sume\u0301.txt")
+        (source / "Démo").rename(source / "De\u0301mo")
+
+        t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk2"})
+        restored = self.checkout(cid, t.b, "--version", 1, "--backup")
+        self.assertEqual((restored["local"], restored["restored_from"]), ("disk2/project.zip", 1))
+        self.assertFalse(source.exists())
+        self.assertEqual((t.b / restored["local"] / "history.txt").read_bytes(), b"version one")
+        backup = Path(restored["backup"])
+        self.assertEqual((backup / "Café.txt").read_bytes(), b"sibling")
+        self.assertEqual((backup / "Démo/résumé.txt").read_bytes(), b"nested member")
+
     def test_moved_bundle_update_leaves_a_bundle_with_ignored_files_intact(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

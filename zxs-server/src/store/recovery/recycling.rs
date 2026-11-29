@@ -9,7 +9,7 @@ use crate::{
     domain::{
         Container, Detail, DiskName, Error, FolderPath, Pending, Recycled, Result, TxId, Version,
     },
-    store::{StageGuard, integrity::verified_versions},
+    store::integrity::verified_versions,
 };
 
 use super::{
@@ -101,22 +101,15 @@ impl Store {
         });
     }
 
-    pub fn prepare_restore(
-        &self,
-        entry: &Recycled,
-        disk: &DiskName,
-        op: &TxId,
-    ) -> Result<(StageGuard, Vec<Version>)> {
+    pub fn prepare_restore(&self, entry: &Recycled, copied: &Path) -> Result<Vec<Version>> {
         let batch = self.paths.recycled_entry(entry);
         let source = Layout::recycled_container(&batch, &entry.container.name);
-        let stage = self.stage(disk, op)?;
-        let copied = self.paths.staged_tree(disk, op);
-        copy_tree(&source, &copied)?;
-        let metadata = require_container(&copied, &entry.container.id)?;
+        copy_tree(&source, copied)?;
+        let metadata = require_container(copied, &entry.container.id)?;
         if metadata.latest_version != entry.container.latest_version {
             return Err(Error::IncompleteHistory(source));
         }
-        Ok((stage, verified_versions(&copied, &metadata)?))
+        verified_versions(copied, &metadata)
     }
 
     pub(super) fn install_restore(

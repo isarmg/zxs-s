@@ -504,6 +504,80 @@ test("a successful restore notice survives password rejection during the list re
   assert.equal(await readFile(join(data, destination, file.name, "v000001", file.name), "utf8"), "published content");
 });
 
+test("a successful restore keeps its result when the directory viewed during restore moves", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t, { secondDisk: true });
+  const { browser, entrance, folder, source, data } = fixture;
+  const name = "还原的文件.txt";
+  const path = `${folder}/${name}`;
+  const target = "/disk1/已还原";
+  const published = "archived contents";
+  await writeFile(join(source, path), published);
+  const { data: { container } } = fixture.cli(source, "commit", path);
+  fixture.cli(source, "recycle", "move", container.container_id);
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const confirm = dialog.getByRole("button", { name: "还原", exact: true });
+  const filename = dialog.getByRole("textbox", { name: "名称", exact: true });
+  const destination = dialog.getByRole("textbox", { name: "目标目录", exact: true });
+  const isAction = (request, action) => request.url().endsWith("/api") && request.postDataJSON()?.action === action;
+  let attempts = 0;
+  page.on("request", request => { if (isAction(request, "restore")) attempts += 1; });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("回收站").click();
+  await page.getByRole("row").filter({ has: button(name) }).getByRole("button", { name: "还原", exact: true }).click();
+  await filename.fill("原件.txt");
+  await destination.fill("/" + folder);
+  const rejected = page.waitForResponse(reply => isAction(reply.request(), "restore"));
+  await confirm.click();
+  assert.equal((await rejected).status(), 409);
+  await dialog.getByRole("alert").waitFor();
+  assert.equal(await destination.inputValue(), "/" + folder);
+  assert.equal(fixture.cli(source, "recycle", "ls").entries[0].container.container_id, container.container_id);
+  assert.equal(await readFile(join(data, folder, "原件.txt/v000001/原件.txt"), "utf8"), "published content");
+
+  const restored = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route("**/api", async route => {
+    if (!isAction(route.request(), "restore")) return route.continue();
+    const response = await route.fetch();
+    restored.resolve({ status: response.status(), body: await response.json() });
+    await release.promise;
+    await route.fulfill({ response });
+  });
+  try {
+    await filename.fill(name);
+    await destination.fill(target);
+    await confirm.click();
+    const { status, body } = await restored.promise;
+    assert.equal(status, 200);
+    assert.equal(body.container.container_id, container.container_id);
+    assert.equal(body.container.folder, target);
+    assert.equal(await readFile(join(data, target.slice(1), name, "v000001", name), "utf8"), published);
+
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await button("文件").click();
+    await button("disk0").click();
+    await button("资料").click();
+    await button("原件.txt").waitFor();
+    fixture.cli(source, "mv-folder", "/" + folder, "/disk1/其他客户端移动");
+    const stale = page.waitForResponse(reply => isAction(reply.request(), "list") && reply.status() === 404);
+    release.resolve();
+    assert.equal((await stale).request().postDataJSON().filter.folder, "/" + folder);
+    await page.locator("#notice").getByText("文件已还原。", { exact: true }).waitFor();
+    assert.equal(await page.locator("#crumbs [aria-current=location]").textContent(), "根目录");
+    assert.ok(await dialog.isHidden());
+    assert.equal(attempts, 2);
+    assert.deepEqual(fixture.cli(source, "recycle", "ls").entries, []);
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("an empty trailing recycle page leaves the remaining entries clearable", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source, mirror } = fixture;

@@ -109,7 +109,7 @@ async fn upload(
     if !required(headers, "content-type")?.eq_ignore_ascii_case("application/octet-stream") {
         return Err(invalid("upload requires application/octet-stream"));
     }
-    let upload = {
+    let mut upload = {
         let state = Arc::clone(&state);
         blocking(move || state.begin_upload(&intent, UploadHeaders { size, hash })).await?
     };
@@ -120,9 +120,13 @@ async fn upload(
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     let (input, output) = tokio::join!(
         super::stream::feed(body, sender, size),
-        upload.receive(receiver)
+        blocking(move || {
+            let result = upload.receive(receiver);
+            drop(permit);
+            result?;
+            Ok(upload)
+        })
     );
-    drop(permit);
     input?;
     let upload = output?;
     let commit = blocking(move || state.finish_upload(*upload)).await?;

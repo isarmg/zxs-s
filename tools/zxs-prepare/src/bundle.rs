@@ -64,17 +64,22 @@ pub fn pack(source: &Entry, output: impl Write) -> Result<()> {
 }
 
 fn manifest(source: &Entry) -> Result<String> {
-    let path = source.path.join(MANIFEST);
-    if source.kind != EntryKind::Directory || !paths::exists(&path)? {
+    if source.kind != EntryKind::Directory {
         return Ok(String::new());
     }
-    if paths::kind(&fs::symlink_metadata(&path)?) != EntryKind::File {
+    let path = source.path.join(MANIFEST);
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) => return Err(paths::path_error(&path, &error).into()),
+    };
+    if paths::kind(&metadata) != EntryKind::File {
         return Err(invalid(format!("{MANIFEST} 必须是普通文件")));
     }
     let mut text = String::new();
     File::open(&path)
         .and_then(|file| file.take(MANIFEST_LIMIT + 1).read_to_string(&mut text))
-        .map_err(|error| io::Error::new(error.kind(), format!("{} · {error}", path.display())))?;
+        .map_err(|error| paths::path_error(&path, &error))?;
     if text.len() as u64 > MANIFEST_LIMIT {
         return Err(invalid(format!("{MANIFEST} 超过 1 MiB")));
     }

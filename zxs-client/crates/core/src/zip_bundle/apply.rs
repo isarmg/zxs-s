@@ -31,15 +31,15 @@ pub fn plan_retirement(root: &Path, verified: Option<&ContentHashes>) -> Result<
     let expected = members.len();
     let mut files = BTreeMap::new();
     let mut directories = Vec::new();
-    for (Member { path, kind, .. }, _) in members {
+    for (Member { path, kind, .. }, source) in members {
         match kind {
             EntryKind::Directory => directories.push(path),
             EntryKind::File => {
-                let old = Some(match verified {
-                    Some(ContentHashes::Bundle(hashes)) => {
-                        hashes.get(&path).cloned().ok_or(Error::CheckoutConflict)?
-                    }
-                    _ => digest::file(&checked_join(root, &path)?)?,
+                let old = Some(if let Some(ContentHashes::Bundle(hashes)) = verified {
+                    hashes.get(&path).cloned().ok_or(Error::CheckoutConflict)?
+                } else {
+                    super::check_source(&source, path.depth())?;
+                    digest::file(&source)?
                 });
                 files.insert(path, CheckoutFile { old, new: None });
             }

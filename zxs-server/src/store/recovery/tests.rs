@@ -203,7 +203,9 @@ fn recycle_and_restore_are_idempotent() -> Result<()> {
         "e",
     )?;
     let disk = commit.container.folder.disk()?;
-    let (mut restore_stage, versions) = store.prepare_restore(&entry, &disk, &restore.tx_id)?;
+    let mut restore_stage = store.stage(&disk, &restore.tx_id)?;
+    let versions =
+        store.prepare_restore(&entry, &store.paths.staged_tree(&disk, &restore.tx_id))?;
     assert_eq!(versions, vec![commit.version.clone()]);
     assert!(recycled_path.join("PHOTO.JPG/v000001/PHOTO.JPG").is_file());
     assert!(

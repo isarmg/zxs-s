@@ -38,8 +38,9 @@ pub fn root(path: &Path) -> Result<PathBuf> {
 
 pub fn entries(directory: &Path, skip_system: bool) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
+    let read_error = |error| path_error(directory, &error);
+    for entry in fs::read_dir(directory).map_err(read_error)? {
+        let entry = entry.map_err(read_error)?;
         let name = entry
             .file_name()
             .into_string()
@@ -48,7 +49,7 @@ pub fn entries(directory: &Path, skip_system: bool) -> Result<Vec<Entry>> {
             continue;
         }
         let path = entry.path();
-        let metadata = fs::symlink_metadata(&path)?;
+        let metadata = fs::symlink_metadata(&path).map_err(|error| path_error(&path, &error))?;
         entries.push(Entry {
             name,
             path,
@@ -58,6 +59,10 @@ pub fn entries(directory: &Path, skip_system: bool) -> Result<Vec<Entry>> {
     }
     entries.sort_unstable_by(|left, right| (left.kind, &left.name).cmp(&(right.kind, &right.name)));
     Ok(entries)
+}
+
+pub fn path_error(path: &Path, error: &io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{} · {error}", path.display()))
 }
 
 pub fn kind(metadata: &Metadata) -> EntryKind {
@@ -151,7 +156,9 @@ pub fn within(root: &Path, relative: &str) -> Result<PathBuf> {
         for part in relative.split('/') {
             name(part)?;
             path.push(part);
-            if kind(&fs::symlink_metadata(&path)?) != EntryKind::Directory {
+            let metadata =
+                fs::symlink_metadata(&path).map_err(|error| path_error(&path, &error))?;
+            if kind(&metadata) != EntryKind::Directory {
                 return Err(invalid(format!("无法进入目录 {}", path.display())));
             }
         }
@@ -234,8 +241,7 @@ pub fn copy_file(source: &Entry, mut output: impl Write) -> Result<()> {
     if before.len() != source.bytes {
         return Err(changed());
     }
-    let file = File::open(path)
-        .map_err(|error| io::Error::new(error.kind(), format!("{} · {error}", path.display())))?;
+    let file = File::open(path).map_err(|error| path_error(path, &error))?;
     let mut input = BufReader::with_capacity(buffer_capacity(source.bytes), file);
     let bytes = io::copy(&mut input, &mut output)?;
     let after = fs::symlink_metadata(path)?;

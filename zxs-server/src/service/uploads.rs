@@ -186,20 +186,15 @@ impl Upload {
             blake3: self.headers.hash.clone().ok_or(Error::Recovery)?,
         })
     }
-}
 
-impl Upload {
-    pub async fn receive(mut self: Box<Self>, chunks: Receiver<Vec<u8>>) -> Result<Box<Self>> {
-        tokio::task::spawn_blocking(move || {
-            let path = self.staging.payload(&self.container.name);
-            self.headers.hash = Some(transfer::receive(
-                chunks,
-                &path,
-                self.headers.size,
-                self.headers.hash.as_ref(),
-            )?);
-            Ok(self)
-        })
-        .await?
+    pub fn receive(&mut self, chunks: Receiver<Vec<u8>>) -> Result<()> {
+        let path = self.staging.payload(&self.container.name);
+        self.headers.hash = Some(transfer::receive(
+            chunks,
+            &path,
+            self.headers.size,
+            self.headers.hash.as_ref(),
+        )?);
+        Ok(())
     }
 }

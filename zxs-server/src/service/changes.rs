@@ -140,6 +140,8 @@ impl State {
 
     pub fn restore(&self, recycle_id: &RecycleId, restore: Restore) -> Result<Container> {
         let tx_id = new_tx_id()?;
+        // Drop the path registration before discarding a rejected copy.
+        let mut stage = None;
         let (entry, mut container, write) = self.read_publication(|| {
             let entry = self.db.recycled(recycle_id)?;
             let container = entry.container.restore(restore);
@@ -149,13 +151,18 @@ impl State {
             Ok((entry, container, write))
         })?;
         let disk = self.store.paths.data_disk(&container.folder)?;
-        let (mut stage, versions) =
-            self.store
-                .prepare_restore(&entry, &disk, &tx_id)
-                .or_else(|error| {
-                    self.read_publication(|| self.db.recycled(recycle_id))?;
-                    Err(error)
-                })?;
+        let versions = self
+            .store
+            .stage(&disk, &tx_id)
+            .and_then(|staging| {
+                stage = Some(staging);
+                self.store
+                    .prepare_restore(&entry, &self.store.paths.staged_tree(&disk, &tx_id))
+            })
+            .or_else(|error| {
+                self.read_publication(|| self.db.recycled(recycle_id))?;
+                Err(error)
+            })?;
         let published = self.serialize_publication(|| {
             self.db.recycled(recycle_id)?;
             self.available((&container.folder, &container.name), None, false)?;
@@ -172,11 +179,8 @@ impl State {
                 container,
                 versions,
             };
-            let cleanup = self.transact(
-                &pending,
-                std::slice::from_mut(&mut stage),
-                Prepared::Restore(&restored),
-            )?;
+            let cleanup =
+                self.transact(&pending, stage.as_mut_slice(), Prepared::Restore(&restored))?;
             Ok((restored.container, cleanup))
         });
         drop(write);

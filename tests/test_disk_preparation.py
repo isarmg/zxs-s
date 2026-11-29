@@ -171,6 +171,42 @@ class DiskPreparation(TestCase):
         with ZipFile(disk / "Records.zip/v000001/Records.zip") as archive:
             self.assertEqual(archive.read("locked.pdf"), b"original")
 
+    def test_unreadable_directory_reports_its_path_and_can_be_retried(self):
+        t = self.zxs
+        disk = t.root.resolve() / "unreadable-directory"
+        relative = "Records/Team-B/Private"
+        blocked = disk / relative
+        blocked.mkdir(parents=True)
+        (blocked / "Nested").mkdir()
+        (blocked / "note.txt").write_bytes(b"original")
+        blocked.chmod(0)
+        if access(blocked, R_OK):
+            self.skipTest("the test user can read directories with mode 000")
+
+        bundle = ["--bundle", "Records"]
+        for mode, command, options in [
+            (0, "scan", ["--within", relative]),
+            (0o400, "scan", ["--within", f"{relative}/Nested"]),
+            (0, "prepare", []),
+            (0, "prepare", bundle),
+            (0, "prepare", ["--bundle", relative]),
+            (0o400, "prepare", []),
+        ]:
+            with self.subTest(mode=mode, command=command, options=options):
+                blocked.chmod(mode)
+                result = run([PREPARE, command, disk, *options], capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(str(blocked), result.stderr)
+                self.assertIn("(os error 13)", result.stderr)
+                self.assertFalse((disk / ".zxs/disk.toml").exists())
+                self.assertFalse((disk / ".zxs/prepare/tree").exists())
+
+        blocked.chmod(0o700)
+        t.local(PREPARE, ["prepare", disk, *bundle])
+        self.assertEqual((disk / ".zxs/originals" / relative / "note.txt").read_bytes(), b"original")
+        with ZipFile(disk / "Records.zip/v000001/Records.zip") as archive:
+            self.assertEqual(archive.read("Team-B/Private/note.txt"), b"original")
+
     @skipUnless(which("strace"), "strace is required to observe source payload reads")
     def test_output_name_collision_precedes_copying_siblings(self):
         t = self.zxs
