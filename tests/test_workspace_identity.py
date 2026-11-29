@@ -32,6 +32,22 @@ class WorkspaceIdentity(ServerCase):
         for recorded, (_, actual, _) in originals.items():
             self.assertEqual(rows[recorded].get("spelling_aliases"), [actual])
 
+        missing_id = self.create("/disk1", "missing.txt", b"actually removed locally")["container"]["container_id"]
+        missing = t.cli(t.b, "checkout", missing_id)["local"]
+        (t.b / missing).unlink()
+        for command in ("status", "refresh"):
+            with self.subTest(command=command):
+                output = subprocess.run([CLIENT, "--workspace", t.b, command], env=t.env,
+                                        encoding="utf-8", capture_output=True, check=True, timeout=20)
+                hints = output.stderr.splitlines()
+                for recorded, (_, actual, _) in originals.items():
+                    hint, = (line for line in hints if line.startswith(f"zxs-cli: {recorded} "))
+                    self.assertIn(actual, hint)
+                    self.assertIn("请改回追踪路径", hint)
+                    self.assertNotIn("sync-delete", hint)
+                hint, = (line for line in hints if line.startswith(f"zxs-cli: {missing} "))
+                self.assertIn("sync-delete", hint)
+
         with ui(t.b, t.config) as action:
             page = action("browse_workspace", directory="disk1")
             rows = {entry["path"]: entry for entry in page["entries"]}

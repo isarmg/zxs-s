@@ -122,8 +122,9 @@ fn browse(root: &Path, within: &str) -> Result<(Status, Vec<Listed>)> {
 pub fn init(path: &Path, kind: DiskKind) -> Result<Report> {
     let disk = Disk::read(path)?;
     let has_data = || -> std::io::Result<bool> {
-        for entry in fs::read_dir(&disk.root)? {
-            if entry?.file_name() != SYSTEM {
+        let read_error = |error| paths::path_error(&disk.root, &error);
+        for entry in fs::read_dir(&disk.root).map_err(read_error)? {
+            if entry.map_err(read_error)?.file_name() != SYSTEM {
                 return Ok(true);
             }
         }

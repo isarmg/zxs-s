@@ -171,6 +171,33 @@ class DiskPreparation(TestCase):
         with ZipFile(disk / "Records.zip/v000001/Records.zip") as archive:
             self.assertEqual(archive.read("locked.pdf"), b"original")
 
+    def test_disk_root_errors_name_the_selected_path(self):
+        disk = self.zxs.root.resolve() / "unavailable-disk"
+        commands = [("scan", []), ("init", ["--kind", "recycle"]), ("prepare", [])]
+
+        def rejects(command, options, code):
+            result = run([PREPARE, command, disk, *options], capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(str(disk), result.stderr)
+            self.assertIn(f"(os error {code})", result.stderr)
+
+        for command, options in [*commands, ("resume", [])]:
+            with self.subTest(command=command, condition="missing disk"):
+                rejects(command, options, 2)
+
+        disk.mkdir()
+        try:
+            disk.chmod(0o100)
+            if access(disk, R_OK):
+                self.skipTest("the test user can read directories with mode 100")
+            for command, options in commands:
+                with self.subTest(command=command, condition="unreadable disk"):
+                    rejects(command, options, 13)
+        finally:
+            disk.chmod(0o700)
+        self.assertFalse((disk / ".zxs").exists())
+        self.assertEqual(self.zxs.prepare_disk(disk, "recycle")["kind"], "recycle")
+
     def test_unreadable_directory_reports_its_path_and_can_be_retried(self):
         t = self.zxs
         disk = t.root.resolve() / "unreadable-directory"

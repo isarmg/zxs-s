@@ -56,7 +56,7 @@ async function update(app, action, args) {
   const origin = target;
   const result = await api(action, args).catch(async error => {
     if (origin === target && error.status === 404 &&
-        ((app.state.view === "files" && ["patch", "recycle"].includes(action)) ||
+        ((app.state.view === "files" && ["patch", "recycle", "move_folder"].includes(action)) ||
          (app.state.view === "recycle" && args.id && ["restore", "purge"].includes(action)) ||
          (app.state.view === "workspace" && ["checkout", "commit", "sync_delete"].includes(action)))) {
       await app.load(false, null);
@@ -84,7 +84,12 @@ export async function checkout(app, id, { version = null, to = null, choice = "i
     const result = await update(app, "checkout", { id, version, to, choice });
     if (!result || state.checkoutRequest !== origin.checkoutRequest) return;
     const message = version === null ? "已检出 " + result.local : "已恢复 v" + result.version + " 到工作区 · " + result.local;
-    if (target === origin.target) show(message + (result.restored_from ? "，待提交" : "") + (result.backup ? "，备份位于 " + result.backup : ""));
+    if (target === origin.target) {
+      show(message + (result.restored_from ? "，待提交" : "") + (result.backup ? "，备份位于 " + result.backup : ""));
+      if (state.view === "files" && state.detailRequest === origin.detailRequest && state.selectedFile?.container_id === id) {
+        void app.detail(id, false, false, null).catch(() => {});
+      }
+    }
   } catch (error) {
     if (target !== origin.target) return;
     const current = state.checkoutRequest === origin.checkoutRequest && state.detailRequest === origin.detailRequest;

@@ -41,7 +41,9 @@ impl Entry {
 }
 
 pub fn root(path: &Path) -> Result<PathBuf> {
-    let path = path.canonicalize()?;
+    let path = path
+        .canonicalize()
+        .map_err(|error| path_error(path, &error))?;
     if !path.is_dir() {
         return Err(invalid(format!("请选择已有目录 {}", path.display())));
     }
@@ -179,7 +181,7 @@ pub fn exists(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
+        Err(error) => Err(path_error(path, &error).into()),
     }
 }
 
@@ -192,7 +194,7 @@ pub fn mkdir(path: &Path) -> Result<()> {
         {
             Ok(())
         }
-        Err(error) => Err(error.into()),
+        Err(error) => Err(path_error(path, &error).into()),
     }
 }
 

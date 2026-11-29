@@ -194,7 +194,19 @@ fn emit_status(workspace: &Workspace) -> Result<()> {
     for entry in &statuses.entries {
         if entry.remote_missing {
             eprintln!("zxs-cli: {} 的远端容器当前不可用", entry.path.as_str());
-        } else if matches!(entry.state, FileState::Missing) {
+        }
+        if !entry.spelling_aliases.is_empty() {
+            let actual = entry
+                .spelling_aliases
+                .iter()
+                .map(zxs_core::LocalPath::as_str)
+                .collect::<Vec<_>>()
+                .join("、");
+            eprintln!(
+                "zxs-cli: {} 的本地路径为「{actual}」，请改回追踪路径后重试",
+                entry.path.as_str()
+            );
+        } else if !entry.remote_missing && matches!(entry.state, FileState::Missing) {
             eprintln!(
                 "zxs-cli: {} 已删除或移走。可以重新检出，或用 sync-delete 将原容器移入回收站",
                 entry.path.as_str()

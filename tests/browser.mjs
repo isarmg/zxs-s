@@ -1471,6 +1471,94 @@ test("saving an unchanged folder leaves the local mirror untouched but a case-on
   assert.deepEqual([moved.container_id, moved.folder, moved.name], [file.container_id, `/disk0/${upper}`, renamed]);
 });
 
+async function checkFolderMoveRejection(t, sourceMoved) {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, source } = fixture;
+  const oldName = "资料";
+  const target = "占用目标";
+  const moved = "另一端移动";
+  fixture.cli(source, "mkdir", "/disk0/" + target);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.getByRole("row").filter({ has: button(name) });
+  const dialog = page.getByRole("dialog");
+  const field = dialog.getByRole("textbox", { name: "名称", exact: true });
+  const draft = sourceMoved ? "我要保存的名称" : target;
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await row(oldName).getByRole("button", { name: "移动或重命名文件夹", exact: true }).click();
+  await field.fill(draft);
+  if (sourceMoved) fixture.cli(source, "mv-folder", "/" + folder, "/disk0/" + moved);
+  const lists = requests("list").length;
+  const rejected = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+    reply.request().postDataJSON().action === "move_folder");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  assert.equal((await rejected).status(), sourceMoved ? 404 : 409);
+  await dialog.getByRole("alert").getByText(sourceMoved ? /folder not found/ : /already exists/).waitFor();
+  assert.equal(await field.inputValue(), draft);
+  assert.equal(await dialog.getByRole("textbox", { name: "目录路径", exact: true }).inputValue(), "/disk0");
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.ok(await button(target).isVisible());
+  if (sourceMoved) {
+    assert.ok(await button(oldName).isHidden());
+    await button(moved).click();
+  } else await button(oldName).click();
+  await button("原件.txt").waitFor();
+  assert.deepEqual(requests("list").slice(lists, -1).map(item => item.filter.folder), sourceMoved ? ["/disk0"] : []);
+  assert.equal(requests("move_folder").length, 1);
+}
+
+test("a folder move with a missing source refreshes Files while retaining the draft", { timeout: 30_000 },
+  t => checkFolderMoveRejection(t, true));
+test("a folder move with an occupied destination retains the draft without refreshing", { timeout: 30_000 },
+  t => checkFolderMoveRejection(t, false));
+
+test("new empty-folder submission keeps its receipt when the viewed folder moves", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror, source, data } = fixture;
+  const name = "新增空目录";
+  const relative = folder + "/" + name;
+  await rm(join(mirror, folder, ".zxsignore"));
+  await mkdir(join(mirror, relative));
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await button("disk0").click();
+  await button("资料").click();
+  const submit = page.getByRole("row").filter({ has: button(name) })
+    .getByRole("button", { name: "提交目录", exact: true });
+  const { response, release } = await holdApiResponse(page, request => request.action === "commit_directory",
+    async reply => ({ status: reply.status(), body: await reply.json() }));
+  try {
+    await submit.click();
+    const { status, body } = await response;
+    assert.deepEqual([status, body.created_folders, body.issues], [200, 1, []]);
+    assert.ok((await stat(join(data, relative))).isDirectory());
+    await button("文件").click();
+    await button("disk0").click();
+    await button("资料").click();
+    await button("原件.txt").waitFor();
+    fixture.cli(source, "mv-folder", "/" + folder, "/disk0/已移动");
+    const missing = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().filter?.folder === "/" + folder && reply.status() === 404);
+    release();
+    await missing;
+    await page.locator("#notice").getByText("已创建 1 个空文件夹。", { exact: true }).waitFor();
+    assert.equal(await page.locator("#crumbs [aria-current=location]").textContent(), "根目录");
+    assert.ok(await dialog.isHidden());
+    assert.ok((await stat(join(data, "disk0/已移动", name))).isDirectory());
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 async function checkLateFolderMove(t, changeWorkspace) {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, root } = fixture;
@@ -4071,6 +4159,47 @@ test("a history restore removes a stale file when another client recycled it", {
   t => checkUnavailableHistoryRestore(t, true));
 test("a history restore drops a pruned version but keeps the current history", { timeout: 30_000 },
   t => checkUnavailableHistoryRestore(t, false));
+
+test("an acknowledged history checkout refreshes the old listing after a remote move", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t, { secondDisk: true });
+  const { browser, entrance, folder, mirror, source } = fixture;
+  await fixture.updateOriginal("published second version");
+  const [file] = fixture.list("/" + folder);
+  await rm(join(mirror, folder, ".zxsignore"));
+  const movedFolder = "disk1/新位置";
+  const movedName = "已移动.txt";
+  const local = movedFolder + "/" + movedName;
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").click();
+  await row("资料").click();
+  await row(file.name).click();
+  const history = fileDetails(page, file.name);
+  const restore = history.locator(".version").filter({ has: page.getByText("v1", { exact: true }) })
+    .getByRole("button", { name: "恢复到工作区", exact: true });
+  await restore.waitFor();
+  fixture.cli(source, "patch", file.container_id, "--folder", "/" + movedFolder, "--name", movedName);
+
+  const { response, release } = await holdApiResponse(page, request => request.action === "detail");
+  try {
+    await restore.click();
+    const receipt = page.locator("#notice").getByText("已恢复 v1 到工作区 · " + local + "，待提交", { exact: true });
+    await receipt.waitFor();
+    assert.equal(await readFile(join(mirror, local), "utf8"), "published content");
+    assert.equal(fixture.list("/" + movedFolder)[0].latest_version, 2);
+    assert.ok(await row(file.name).isVisible());
+    release();
+    await row(file.name).waitFor({ state: "hidden" });
+    await history.waitFor({ state: "hidden" });
+    assert.equal(await response, 200);
+    assert.ok(await receipt.isVisible());
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
 
 test("a late restoration conflict preserves another file's tag dialog", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
