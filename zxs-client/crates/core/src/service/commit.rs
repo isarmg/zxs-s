@@ -294,7 +294,7 @@ impl Workspace {
                 &container.container_id,
                 &NewVersion {
                     expected_version: container.latest_version,
-                    expected_path: Some(container.folder.child(&container.name)?),
+                    expected_path: container.folder.child(&container.name)?,
                 },
                 &mut job.file,
             ),

@@ -742,12 +742,13 @@ def mobile_file_upload(t, call):
 
     source.write_bytes(b"selected mobile edits")
     assert call("commit_file", **same_name) == {"outcome": "conflict", "current": created["commit"]["container"]}
-    update = {"kind": "version", "container_id": cid, "expected_version": 1}
+    params = {"expected_version": 1, "expected_path": f"{folder}/{target['name']}"}
+    update = {"kind": "version", "container_id": cid, "params": params}
     desktop = t.http("POST", versions, 201, b"other client edits", headers=upload_headers({"expected_version": 1}))[0]
     assert call("commit_file", **(fields | {"target": update})) == {
         "outcome": "conflict", "current": desktop["container"],
     }
-    updated = fields | {"target": update | {"expected_version": 2}}
+    updated = fields | {"target": update | {"params": params | {"expected_version": 2}}}
     with lose_reply(t.port, versions) as endpoint:
         via_proxy = updated | {"connection": connection | {"server": endpoint}}
         call("commit_file", **via_proxy, status=502)

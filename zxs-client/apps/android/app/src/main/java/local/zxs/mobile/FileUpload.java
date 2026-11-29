@@ -28,7 +28,8 @@ final class FileUpload {
         JSONObject fields(boolean photo) throws JSONException {
             var target = new JSONObject();
             if (existing()) {
-                return target.put("kind", "version").put("container_id", id).put("expected_version", version);
+                var params = new JSONObject().put("expected_version", version).put("expected_path", location());
+                return target.put("kind", "version").put("container_id", id).put("params", params);
             }
             return target.put("kind", photo ? "photo" : "new").put("folder", folder)
                 .put("name", name);

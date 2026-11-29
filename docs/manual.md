@@ -91,7 +91,7 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 | `POST /sessions` | JSON `{"password":"…"}` → `201` 返回内存会话 `token`。 |
 | `DELETE /sessions/current` | 销毁当前内存会话 → `204`。 |
 | `POST /containers` | 上传首版。`Zxs-Params` 包含 `folder`、`name`，可选 `tags` 和 `require_folder`。`require_folder` 默认为 `false`，设为 `true` 时在受理和发布时都要求目标目录存在且拼写一致。成功返回 `201` 和 `{container, version}`。 |
-| `POST /containers/{id}/versions` | 追加新版（`Zxs-Params`: `expected_version`、可选 `expected_path`）→ `201` 返回 `{container, version}`。 |
+| `POST /containers/{id}/versions` | 追加新版。`Zxs-Params` 包含 `expected_version`，可选 `expected_path`。桌面和移动端均发送已确认的完整路径，文件移动或改名时返回 `409`。成功返回 `201` 和 `{container, version}`。 |
 | `PATCH /containers/{id}` | JSON 可选 `folder`、`name`、`tags` → 返回更新后的容器摘要。 |
 | `GET /containers` | 支持 `folder`、`recursive`、`tag`、`q`、`cursor`、`limit` 分页查询（含 `latest_blake3`）；或单独传逗号分隔 `ids` 批量查询最多 100 项。 |
 | `GET /containers/{id}` | 返回 `container` 与升序排列的 `versions` 列表（含每版 `size` 与 `blake3`）。 |

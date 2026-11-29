@@ -383,7 +383,8 @@ class MobileBehavior(ServerCase):
         source.write_bytes(edited)
         progress = []
         request = {"connection": self.connection, "file": str(source), "progress": progress}
-        target = {"kind": "version", "container_id": cid, "expected_version": listed["latest_version"]}
+        target = {"kind": "version", "container_id": cid,
+                  "params": {"expected_version": listed["latest_version"], "expected_path": "/disk1/report.txt"}}
         t.http("DELETE", f"/containers/{cid}?expected_version=1", 200)
 
         for _ in range(2):
@@ -419,7 +420,8 @@ class MobileBehavior(ServerCase):
 
         with proxy_requests(t.port, recycle_after_conflict) as endpoint:
             connection = self.connection | {"server": endpoint}
-            target = {"kind": "version", "container_id": cid, "expected_version": 1}
+            target = {"kind": "version", "container_id": cid,
+                      "params": {"expected_version": 1, "expected_path": "/disk1/report.txt"}}
             conflict = self.call("commit_file", connection=connection, file=str(source), target=target)
             self.assertEqual(conflict, {"outcome": "conflict", "message": "当前找不到原文件，请另存为新文件。"})
             self.assertEqual(uploads, [409])
@@ -457,6 +459,51 @@ class MobileBehavior(ServerCase):
         self.assertEqual(self.detail(original["container_id"])["container"], moved)
         self.assertEqual(t.http("GET", f"/containers/{original['container_id']}/versions/1/payload", 200)[0], b"existing")
 
+    def test_version_upload_requires_the_confirmed_path(self):
+        t = self.zxs
+        folder, name = "/disk1/资料", "报告 2026.txt"
+        original, edited = b"original", b"phone edits"
+        source = t.root / "selected"
+        progress = []
+        request = {"connection": self.connection, "file": str(source), "progress": progress}
+        for new_folder, new_name in (("/disk2/附件", name), (folder, "已审核 2026.txt")):
+            with self.subTest(folder=new_folder, name=new_name):
+                created = self.create(folder, name, original)["container"]
+                cid = created["container_id"]
+                listed = self.call("browse", connection=self.connection, folder=folder)["containers"]
+                self.assertIn(created, listed)
+                target = {"kind": "version", "container_id": cid,
+                          "params": {"expected_version": 1, "expected_path": f"{folder}/{name}"}}
+                moved, _ = t.http("PATCH", f"/containers/{cid}", 200, {"folder": new_folder, "name": new_name})
+
+                for contents in (original, edited):
+                    source.write_bytes(contents)
+                    conflict = self.call("commit_file", **request, target=target)
+                    self.assertEqual(conflict["outcome"], "conflict")
+                    self.assertNotIn("current", conflict)
+                    self.assertIn("刷新列表并重新选择目标", conflict["message"])
+                self.assertEqual(progress, [])
+                self.assertEqual(self.detail(cid)["container"], moved)
+
+                listed = self.call("browse", connection=self.connection, folder=new_folder)["containers"]
+                self.assertIn(moved, listed)
+                confirmed = target | {"params": {"expected_version": 1, "expected_path": f"{new_folder}/{new_name}"}}
+                saved = self.call("commit_file", **request, target=confirmed)["commit"]["container"]
+                self.assertEqual((saved["folder"], saved["name"], saved["latest_version"]), (new_folder, new_name, 2))
+                self.assertEqual(t.http("GET", f"/containers/{cid}/versions/2/payload", 200)[0], edited)
+
+                progress.clear()
+                stale = self.call("commit_file", **request, target=target)
+                self.assertEqual(stale["outcome"], "conflict")
+                self.assertNotIn("current", stale)
+                self.assertEqual(self.call("commit_file", **request, target=confirmed),
+                                 {"outcome": "already_present", "current": saved})
+                source.write_bytes(b"different edits")
+                self.assertEqual(self.call("commit_file", **request, target=confirmed),
+                                 {"outcome": "conflict", "current": saved})
+                self.assertEqual(progress, [])
+                self.assertEqual(self.detail(cid)["container"], saved)
+
     def test_upload_after_folder_move_requires_selecting_the_current_directory(self):
         t = self.zxs
         source = t.root / "selected"
@@ -491,12 +538,13 @@ class MobileBehavior(ServerCase):
         source = t.root / "mobile-edit"
         source.write_bytes(b"uncommitted draft")
         request = {"connection": self.connection, "file": str(source),
-                   "target": {"kind": "version", "container_id": cid, "expected_version": 1}}
+                   "target": {"kind": "version", "container_id": cid,
+                              "params": {"expected_version": 1, "expected_path": "/disk1/note.txt"}}}
         progress = []
         self.assertEqual(self.call("commit_file", progress=progress, **request)["outcome"], "conflict")
         self.assertEqual(progress, [])
         self.assertEqual(self.detail(cid)["container"]["latest_version"], 2)
-        request["target"]["expected_version"] = 2
+        request["target"]["params"]["expected_version"] = 2
         result = self.call("commit_file", progress=progress, **request)
         self.assertEqual((result["outcome"], result["commit"]["version"]["version"]), ("committed", 3))
         self.assertEqual(progress[-1][:3], (0, len(source.read_bytes()), len(source.read_bytes())))

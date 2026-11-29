@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use zxs_core::{
     Commit, Container, ContainerId, Error, FileName, FolderPath, NewContainer, NewVersion, Remote,
-    Result, TransferObserver, UploadFile, VersionNum,
+    Result, TransferObserver, UploadFile,
 };
 
 use super::{Connection, backup::Photo};
@@ -28,7 +28,7 @@ enum Target {
     },
     Version {
         container_id: ContainerId,
-        expected_version: VersionNum,
+        params: NewVersion,
     },
     Photo(Photo),
 }
@@ -62,14 +62,14 @@ impl CommitFile {
             },
             Target::Version {
                 container_id,
-                expected_version,
+                params,
             } => {
-                let params = NewVersion {
-                    expected_version,
-                    expected_path: None,
-                };
                 let result = remote.append(&container_id, &params, &mut file);
-                let lookup = || remote.summary(&container_id).map(Some);
+                let lookup = || {
+                    let current = remote.summary(&container_id)?;
+                    let path = current.folder.child(&current.name)?;
+                    Ok((path == params.expected_path).then_some(current))
+                };
                 match finish(&mut file, result, lookup) {
                     Err(Error::Remote { status: 404, .. }) => Ok(Outcome::RenameConflict {
                         message: "当前找不到原文件，请另存为新文件。".into(),
@@ -128,7 +128,7 @@ fn finish(
             }
             Some(current) => Outcome::Conflict { current },
             None => Outcome::RenameConflict {
-                message: format!("{error}。请改名另存，或返回选择其他目录。"),
+                message: format!("{error}。请刷新列表并重新选择目标，或改名另存。"),
             },
         }),
         Err(error) => Err(error),

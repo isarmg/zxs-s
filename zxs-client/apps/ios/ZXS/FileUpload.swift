@@ -8,14 +8,16 @@ struct UploadTarget {
     var name: String? = nil
     var revision: (id: String, number: UInt32)? = nil
 
+    private var location: String { name.map { folder + "/" + $0 } ?? folder }
+
     var description: String {
-        let location = name.map { folder + "/" + $0 } ?? folder
         return revision.map { location + " · 当前 v\($0.number)" } ?? location
     }
 
     func fields(sourceName: String, photo: Bool) -> [String: Any] {
         if let revision {
-            return ["kind": "version", "container_id": revision.id, "expected_version": revision.number]
+            let params: [String: Any] = ["expected_version": revision.number, "expected_path": location]
+            return ["kind": "version", "container_id": revision.id, "params": params]
         }
         let kind = photo && name == nil ? "photo" : "new"
         return ["kind": kind, "folder": folder, "name": name ?? sourceName]
