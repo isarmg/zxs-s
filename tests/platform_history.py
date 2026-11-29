@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 from subprocess import run
-import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from unicodedata import normalize
@@ -134,8 +133,6 @@ def main():
                 assert [normalize("NFC", child.name) for child in children] == [name]
                 assert children[0].read_bytes() == PAYLOADS[1]
                 assert not (workspace / ".zxs/case-move").exists()
-            if sys.platform == "darwin":
-                test_swift_bridge(root, f"http://127.0.0.1:{server.server_port}")
             check_initial_bundle(cli, workspace, server)
             assert not server.writes, server.writes
         finally:
@@ -173,17 +170,6 @@ def check_initial_bundle(cli, workspace, server):
             assert member.read_bytes() == contents
     track, = (entry for entry in cli("status")["entries"] if entry.get("container_id") == BUNDLE_ID)
     assert (track["path"], track["version"], track["bundle"], track["state"]) == (relative, 1, True, "clean")
-
-
-def test_swift_bridge(root, endpoint):
-    source = Path(__file__).resolve().parent
-    ios = source.parent / "zxs-client/apps/ios/ZXS"
-    library = Path(os.environ["ZXS_FFI_LIB"]).resolve()
-    executable = root / "apple-bridge"
-    run(["xcrun", "swiftc", "-import-objc-header", ios / "Bridge.h", ios / "Bridge.swift",
-         source / "apple_bridge.swift", "-L", library.parent, "-lzxs_ffi", "-Xlinker", "-rpath",
-         "-Xlinker", library.parent, "-o", executable], check=True, timeout=120)
-    run([executable, endpoint, ID, root / "swift-download"], check=True, timeout=20)
 
 
 if __name__ == "__main__":

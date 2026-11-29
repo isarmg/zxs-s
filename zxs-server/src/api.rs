@@ -19,7 +19,6 @@ use crate::{
     domain::{
         BUFFER, Blake3Hash, ContainerId, ContainerPage, Error, FileName, Filter, METADATA_LIMIT,
         RecycleFilter, RecycleId, RecyclePage, Result, SessionToken, VersionNum, invalid,
-        media_type,
     },
     service::State,
 };
@@ -28,17 +27,17 @@ type Shared = Arc<State>;
 
 pub fn router(state: Shared) -> Router {
     let protected = Router::new()
-        .route("/containers", get(list).post(writes::create))
+        .route("/containers", get(list).post(writes::upload))
         .route(
             "/containers/{id}",
             get(detail).patch(writes::patch).delete(writes::recycle),
         )
-        .route("/containers/{id}/versions", post(writes::append))
+        .route("/containers/{id}/versions", post(writes::upload))
         .route(
             "/containers/{id}/versions/{version}/payload",
-            get(payload::get).head(payload::head),
+            get(payload::send),
         )
-        .route("/recycle", get(recycle).delete(writes::purge_all))
+        .route("/recycle", get(recycle).delete(writes::purge))
         .route("/recycle/{id}", delete(writes::purge))
         .route("/recycle/{id}/restore", post(writes::restore))
         .route(
@@ -70,11 +69,10 @@ async fn authenticate(
 }
 
 fn token(headers: &HeaderMap) -> Result<SessionToken> {
-    let value = headers
+    let (scheme, token) = headers
         .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok()?.split_once(' '))
         .ok_or(Error::Unauthorized)?;
-    let value = value.to_str().map_err(|_| Error::Unauthorized)?;
-    let (scheme, token) = value.split_once(' ').ok_or(Error::Unauthorized)?;
     if !scheme.eq_ignore_ascii_case("bearer") {
         return Err(Error::Unauthorized);
     }
@@ -110,51 +108,29 @@ async fn recycle(
         .map(Json)
 }
 
-fn session_response(session: crate::domain::Session) -> Response {
-    let mut response = (StatusCode::CREATED, Json(session)).into_response();
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static("no-store"),
-    );
-    response
-}
-
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        let (status, code, message) = match self {
-            Self::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid_request", self.to_string()),
-            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized", self.to_string()),
-            Self::Missing(_) => (StatusCode::NOT_FOUND, "not_found", self.to_string()),
-            Self::Conflict(_) => (StatusCode::CONFLICT, "conflict", self.to_string()),
-            Self::FolderMoving(_) => (StatusCode::LOCKED, "folder_moving", self.to_string()),
-            Self::Recovery => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "recovery_required",
-                self.to_string(),
-            ),
-            Self::RecycleFull => (
-                StatusCode::INSUFFICIENT_STORAGE,
-                "recycle_storage_full",
-                self.to_string(),
-            ),
-            Self::RecycleOffline => (
-                StatusCode::INSUFFICIENT_STORAGE,
-                "recycle_storage_offline",
-                self.to_string(),
-            ),
-            Self::Io(ref error) if error.kind() == std::io::ErrorKind::StorageFull => (
-                StatusCode::INSUFFICIENT_STORAGE,
-                "storage_full",
-                "storage is full".into(),
-            ),
-            _ => {
-                tracing::error!(error = ?self, "request failed");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal",
-                    "storage operation failed".into(),
-                )
+        let (status, code) = match &self {
+            Self::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid_request"),
+            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            Self::Missing(_) => (StatusCode::NOT_FOUND, "not_found"),
+            Self::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
+            Self::FolderMoving(_) => (StatusCode::LOCKED, "folder_moving"),
+            Self::Recovery => (StatusCode::SERVICE_UNAVAILABLE, "recovery_required"),
+            Self::RecycleFull => (StatusCode::INSUFFICIENT_STORAGE, "recycle_storage_full"),
+            Self::RecycleOffline => (StatusCode::INSUFFICIENT_STORAGE, "recycle_storage_offline"),
+            Self::Io(error) if error.kind() == std::io::ErrorKind::StorageFull => {
+                (StatusCode::INSUFFICIENT_STORAGE, "storage_full")
             }
+            _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+        };
+        let message = match (&self, status) {
+            (_, StatusCode::INTERNAL_SERVER_ERROR) => {
+                tracing::error!(error = ?self, "request failed");
+                "storage operation failed".into()
+            }
+            (Self::Io(_), _) => "storage is full".into(),
+            _ => self.to_string(),
         };
         let mut response =
             (status, Json(json!({ "code": code, "message": message }))).into_response();

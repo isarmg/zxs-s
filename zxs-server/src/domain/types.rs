@@ -78,14 +78,15 @@ fn device_name(value: &str) -> bool {
         .trim_end_matches(' ')
         .to_ascii_uppercase();
     matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ["COM", "LPT"].iter().any(|prefix| {
-            base.strip_prefix(prefix).is_some_and(|n| {
+        || base
+            .strip_prefix("COM")
+            .or_else(|| base.strip_prefix("LPT"))
+            .is_some_and(|n| {
                 matches!(
                     n,
                     "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
                 )
             })
-        })
 }
 
 fn folder(value: &str) -> bool {
@@ -116,15 +117,8 @@ impl FolderPath {
     }
 
     pub fn parent(&self) -> Option<Self> {
-        if self.0 == "/" {
-            return None;
-        }
-        let (parent, _) = self.0.rsplit_once('/')?;
-        Some(if parent.is_empty() {
-            Self::root()
-        } else {
-            Self(parent.into())
-        })
+        let (parent, name) = self.0.rsplit_once('/')?;
+        (!name.is_empty()).then(|| Self(if parent.is_empty() { "/" } else { parent }.into()))
     }
 
     pub fn key(&self) -> String {
@@ -134,21 +128,18 @@ impl FolderPath {
     pub fn disk(&self) -> Result<DiskName> {
         let name = self
             .0
-            .trim_start_matches('/')
             .split('/')
-            .next()
-            .unwrap_or_default();
-        if name.is_empty() {
-            return Err(invalid("select a registered data disk"));
-        }
+            .nth(1)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| invalid("select a registered data disk"))?;
         DiskName::parse(name)
     }
 
     pub fn require_child(&self) -> Result<()> {
-        if self.parent().is_none_or(|parent| parent == Self::root()) {
-            return Err(invalid("disk roots are managed by init and sync-disks"));
-        }
-        Ok(())
+        self.0[1..]
+            .contains('/')
+            .then_some(())
+            .ok_or_else(|| invalid("disk roots are managed by init and sync-disks"))
     }
 }
 
@@ -190,10 +181,10 @@ impl VersionNum {
     }
 
     pub fn next(self) -> Result<Self> {
-        self.get()
+        self.0
             .checked_add(1)
+            .map(Self)
             .ok_or_else(|| super::Error::Conflict("version number exhausted".into()))
-            .and_then(Self::new)
     }
 }
 

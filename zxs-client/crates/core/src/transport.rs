@@ -23,7 +23,6 @@ use crate::domain::{
     Version, VersionNum, invalid,
 };
 
-pub use payload::DownloadCancellation;
 pub(crate) use payload::DownloadVersion;
 pub use progress::{TransferDirection, TransferObserver, TransferProgress};
 pub use writes::UploadFile;
@@ -34,7 +33,6 @@ pub struct Remote {
     endpoint: String,
     auth: Arc<Mutex<auth::Credentials>>,
     progress: Option<TransferObserver>,
-    download_cancelled: Option<DownloadCancellation>,
 }
 
 impl Remote {
@@ -58,7 +56,6 @@ impl Remote {
             endpoint,
             auth: Arc::default(),
             progress: None,
-            download_cancelled: None,
         })
     }
 

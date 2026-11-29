@@ -8,64 +8,50 @@ use crate::store::{
 
 use super::{Layout, Store, rename};
 
-enum Staging {
-    Upload,
-    CopiedContainer,
-    ExistingContainer,
-}
-
 impl Store {
     pub fn prepare_metadata(
         &self,
         pending: &Pending,
         restored: Option<&Detail>,
     ) -> Result<Option<StageGuard>> {
-        let (container, staging, first) = match &pending.change {
-            Change::Publish { commit } => {
-                let first = if commit.version.number == VersionNum::FIRST {
-                    VersionNum::FIRST
-                } else {
-                    container_meta(&self.paths.container(&commit.container))?.first_retained_version
-                };
-                (&commit.container, Staging::Upload, first)
+        let retained = |container: &Container| {
+            container_meta(&self.paths.container(container)).map(|meta| meta.first_retained_version)
+        };
+        let (container, first) = match &pending.change {
+            Change::Publish { commit } if commit.version.number == VersionNum::FIRST => {
+                (&commit.container, VersionNum::FIRST)
             }
+            Change::Publish { commit } => (&commit.container, retained(&commit.container)?),
             Change::Patch {
                 previous,
                 container,
-                staged,
-            } => {
-                let first = container_meta(&self.paths.container(previous))?.first_retained_version;
-                let staging = if *staged {
-                    Staging::CopiedContainer
-                } else {
-                    Staging::ExistingContainer
-                };
-                (container, staging, first)
-            }
+                ..
+            } => (container, retained(previous)?),
             Change::Restore { container, .. } => {
-                let first = restored
+                let version = restored
                     .and_then(|detail| detail.versions.first())
                     .ok_or(Error::Recovery)?;
-                (container, Staging::CopiedContainer, first.number)
+                (container, version.number)
             }
             Change::Prune {
                 container,
                 first_retained_version,
-            } => (
-                container,
-                Staging::ExistingContainer,
-                *first_retained_version,
-            ),
+            } => (container, *first_retained_version),
             _ => return Ok(None),
         };
         let tx = &pending.tx_id;
         let disk = self.paths.data_disk(&container.folder)?;
-        let guard = matches!(staging, Staging::ExistingContainer)
-            .then(|| self.stage(&disk, tx))
-            .transpose()?;
-        let path = match staging {
-            Staging::CopiedContainer => Layout::metadata(&self.paths.staged_tree(&disk, tx)),
-            Staging::Upload | Staging::ExistingContainer => self.paths.prepared_metadata(&disk, tx),
+        let guard = match &pending.change {
+            Change::Patch { staged: false, .. } | Change::Prune { .. } => {
+                Some(self.stage(&disk, tx)?)
+            }
+            _ => None,
+        };
+        let path = match &pending.change {
+            Change::Patch { staged: true, .. } | Change::Restore { .. } => {
+                Layout::metadata(&self.paths.staged_tree(&disk, tx))
+            }
+            _ => self.paths.prepared_metadata(&disk, tx),
         };
         atomic_json(&path, &container.metadata(first))?;
         Ok(guard)

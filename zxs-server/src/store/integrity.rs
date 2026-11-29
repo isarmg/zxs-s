@@ -21,13 +21,13 @@ impl Store {
 
     pub fn verify_archive(&self, disk: &DiskName, batch: &Path) -> Result<usize> {
         let (entry, meta) = self.archive_entry(disk, batch)?;
-        let path = Layout::recycled_container(batch, &entry.container.name);
+        let path = batch.join(entry.container.name.as_str());
         Ok(verified_versions(&path, &meta)?.len())
     }
 
     pub fn archive_snapshot(&self, disk: &DiskName, batch: &Path) -> Result<Recycled> {
         let (mut entry, meta) = self.archive_entry(disk, batch)?;
-        let path = Layout::recycled_container(batch, &entry.container.name);
+        let path = batch.join(entry.container.name.as_str());
         let versions = read_versions(&path, &meta)?;
         entry.container.tags = normalize_tags(entry.container.tags);
         entry.container.latest_blake3 = versions.last().map(|version| version.blake3.clone());
@@ -88,8 +88,7 @@ pub(super) fn verified_versions(path: &Path, meta: &ContainerMeta) -> Result<Vec
 
 fn verify_payloads(path: &Path, versions: &[Version]) -> Result<()> {
     for version in versions {
-        let directory = Layout::version(path, version.number);
-        let payload = Layout::payload_file(&directory, &version.name_at_commit);
+        let payload = Layout::payload(path, version);
         let (size, hash) = hash_file(File::open(&payload)?, io::sink(), version.size)?;
         if size != version.size || hash.finalize().to_hex().as_str() != version.blake3.as_str() {
             return Err(Error::CorruptPayload(payload));

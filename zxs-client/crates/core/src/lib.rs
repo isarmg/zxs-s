@@ -11,16 +11,12 @@ pub use domain::{
     Blake3Hash, Commit, CommitTarget, Container, ContainerId, ContainerPage, Detail, Error,
     FileName, FileState, Filter, Folder, FolderMove, FolderPath, LocalPath, METADATA_LIMIT,
     NewContainer, NewVersion, Patch, RecycleFilter, RecycleId, Restore, Result, Session,
-    SessionToken, Version, VersionNum, invalid, media_type,
+    SessionToken, Version, VersionNum, invalid,
 };
 pub use service::{
     Catalog, Checkout, CheckoutRequest, CheckoutResult, CommitOutcome, CommitRequest,
     ConflictChoice, SyncReport, Workspace,
 };
-pub use store::digest::file as file_digest;
 pub use store::workspace_location::{configured_workspace, select_workspace};
 pub use store::{Profile, random_hex};
-pub use transport::{
-    DownloadCancellation, Remote, TransferDirection, TransferObserver, TransferProgress, UploadFile,
-};
-pub use zip_bundle::{LocalBundle, zip_stem};
+pub use transport::{Remote, TransferDirection, TransferObserver, TransferProgress, UploadFile};

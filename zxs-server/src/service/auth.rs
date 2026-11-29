@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::{Error, Result, SessionToken, State, random};
+use super::{Error, Result, SessionToken, State, hex, random};
 use crate::domain::Session;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 
@@ -25,11 +25,7 @@ impl State {
         Argon2::default()
             .verify_password(password.as_bytes(), &stored)
             .map_err(|_| Error::Unauthorized)?;
-        let token = SessionToken::parse(
-            blake3::Hash::from_bytes(random::<32>()?)
-                .to_hex()
-                .to_string(),
-        )?;
+        let token = SessionToken::parse(hex(random::<32>()?))?;
         self.sessions
             .lock()
             .map_err(|_| Error::Recovery)?
@@ -38,28 +34,22 @@ impl State {
     }
 
     pub fn logout(&self, token: &SessionToken) -> Result<()> {
-        self.healthy()?;
-        if self
-            .sessions
-            .lock()
-            .map_err(|_| Error::Recovery)?
-            .remove(&blake3::hash(token.as_str().as_bytes()))
-        {
-            return Ok(());
-        }
-        Err(Error::Unauthorized)
+        self.check_session(token, true)
     }
 
     pub fn authorize(&self, token: &SessionToken) -> Result<()> {
+        self.check_session(token, false)
+    }
+
+    fn check_session(&self, token: &SessionToken, revoke: bool) -> Result<()> {
         self.healthy()?;
-        if self
-            .sessions
-            .lock()
-            .map_err(|_| Error::Recovery)?
-            .contains(&blake3::hash(token.as_str().as_bytes()))
-        {
-            return Ok(());
-        }
-        Err(Error::Unauthorized)
+        let digest = blake3::hash(token.as_str().as_bytes());
+        let mut sessions = self.sessions.lock().map_err(|_| Error::Recovery)?;
+        let active = if revoke {
+            sessions.remove(&digest)
+        } else {
+            sessions.contains(&digest)
+        };
+        active.then_some(()).ok_or(Error::Unauthorized)
     }
 }

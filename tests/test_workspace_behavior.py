@@ -4,7 +4,6 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
-from shutil import which
 import sqlite3
 import subprocess
 import sys
@@ -12,7 +11,7 @@ from time import monotonic, sleep
 from unittest import skipUnless
 from zipfile import ZipFile
 
-from behavior_support import ServerCase
+from behavior_support import ServerCase, tracing_available
 from smoke import CLIENT, proxy_requests
 from workspace_selection import ui
 
@@ -464,7 +463,7 @@ class WorkspaceBehavior(ServerCase):
                 row = next(row for row in t.cli(t.b, "status")["entries"] if row["container_id"] == cid)
                 self.assertEqual((row["state"], row["version"]), ("clean", 1))
 
-    @skipUnless(which("strace"), "strace is required to pause directory bundle expansion")
+    @skipUnless(tracing_available(), "working strace is required to pause directory bundle expansion")
     def test_bundle_sync_protects_a_private_file_created_during_expansion(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

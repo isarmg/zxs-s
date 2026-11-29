@@ -12,10 +12,10 @@
 | [二](#二仓库拓扑与依赖治理) | 仓库目录结构、直接依赖选型与 `vendor/` 离线剪裁规范 | 开发 / 构建 |
 | [三](#三服务端多盘存储架构-zxs-server) | 多物理盘布局、元数据格式、SQLite 索引、原子写与启动恢复 | 服务端开发 / 运维 |
 | [四](#四http11-通信契约8-组接口) | 鉴权方式、流式上传头约定与 8 组 HTTP 接口契约 | 全栈开发 |
-| [五](#五跨平台客户端与交互规范-zxs-client) | 桌面 CLI / Web UI、本地工作区、`.zip` 目录包、移动端与 UI 约束 | 客户端 / 移动端开发 |
+| [五](#五跨平台客户端与交互规范-zxs-client) | 桌面 CLI / Web UI、本地工作区、`.zip` 目录包、UI 约束 | 客户端开发 |
 | [六](#六离线运维与独立磁盘准备工具) | 服务端离线子命令与 `tools/zxs-prepare` 磁盘准备流程 | 运维 / 部署 |
 | [七](#七工程规范与静态门禁) | 四层架构、代码行数预算、静态门禁、锁序与测试要求 | 所有开发 |
-| [八](#八性能目标与交付里程碑) | 可测端到端性能目标与 S1–C3 交付准出标准 | 项目验收 |
+| [八](#八性能目标与交付里程碑) | 可测端到端性能目标与 S1–C2 交付准出标准 | 项目验收 |
 
 ---
 
@@ -28,15 +28,14 @@
 | **CPU 指令集** | **x86_64**：`x86-64-v3`（AVX2 + BMI2 + FMA + PCLMULQDQ，自建可开 `target-cpu=native`）<br>**ARM64**：Apple Silicon（M1+）/ ARMv8.2-A+（NEON + 硬件 CRC32） | 默认全开 SIMD 向量化，BLAKE3 与 ZIP 压缩无标量慢速回退；不构建 32 位或旧架构产物。 |
 | **服务端 OS** | **仅现代 Linux 6.6+ LTS**（`x86_64` / `aarch64`） | POSIX 语义一致（流读期间可直接原子重命名/移动目录）；原生支持 `--data-dir` 与 `--recycle-dir` 按一级子目录挂载多块独立物理 NVMe。 |
 | **桌面客户端 OS** | **Linux 6.6+** · **macOS 15+**（Apple Silicon） · **Windows 11 24H2+**（`x86_64-msvc`） | 单一纯同步客户端二进制（CLI + `127.0.0.1` 本机浏览器 UI），零重型 GUI 框架。 |
-| **移动客户端 OS** | **iOS 17+**（`aarch64-apple-ios`） · **Android 13+**（`aarch64-linux-android`） | 通过零依赖 C-ABI（`crates/ffi`）接入轻量原生壳，支持文件/版本提交、相册上传、媒体流播与文档查看。 |
-| **语言基线** | **Rust Edition 2024**（稳定版 `1.100.0`） | 本地与 CI 锁定统一工具链；标准库文件锁覆盖 Android，`DropGuard` 管理客户端发布与缓存临时文件。 |
+| **语言基线** | **Rust Edition 2024**（稳定版 `1.100.0`） | 本地与 CI 锁定统一工具链；`DropGuard` 管理客户端发布的临时文件。 |
 
 **发布标签与产物划分**
 
 | 标签前缀 | 包含产物 | 补充约定 |
 | :--- | :--- | :--- |
-| `v*`（联合发布） | Linux x86_64 服务端包 + 独立的 Linux x86_64 磁盘准备工具包 + 全套 5 个客户端包 | 协议或布局变更时按此同步升级。 |
-| `client-v*` | Linux x86_64、Windows x64、macOS ARM64、Android ARM64、iOS ARM64 | Android 正式包沿用同一发行密钥签名。 |
+| `v*`（联合发布） | Linux x86_64 服务端包 + 独立的 Linux x86_64 磁盘准备工具包 + 三个桌面客户端包 | 协议或布局变更时按此同步升级。 |
+| `client-v*` | Linux x86_64、Windows x64、macOS ARM64 | 桌面客户端独立发布。 |
 | `prepare-v*` | Linux x86_64、Windows x64、macOS ARM64 磁盘准备工具 | 独立维护与发布。 |
 
 ### 1.2 五条核心原则
@@ -50,14 +49,14 @@
 4. **单调线性版本与回收盘自动选盘**
    版本号单调递增，`prune` 仅清理保留范围前缀且必留最新版。删除容器时按 `statvfs` 选定可用空间最大的在线回收盘，平铺迁入 `<RECYCLE_DIR>/<回收盘>/<YYYY-MM-DD>_<recycle_id>/`（保留真实文件名，还原时由用户指定在线目标目录）。
 5. **服务端纯粹单文件 + 客户端 `.zxsignore` 整包收发**
-   服务端不感知也不解析 `.zip`。客户端将含 `.zxsignore` 的本地目录多核打包为标准 `.zip` 整包收发；移动应用打开目录包后在应用内浏览成员。
+   服务端不感知也不解析 `.zip`。客户端将含 `.zxsignore` 的本地目录多核打包为标准 `.zip` 整包收发。
 
 ### 1.3 反过度设计红线
 
 * **不做逻辑卷池化与掉盘降级状态机**：启动时按 `.zxs/disk.toml` 识别在线盘；在线数据盘直接呈现为根 `"/"` 下的一级目录，回收盘仅做 `statvfs` 最大剩余空间选盘；挂载变更在停服时完成，离线盘接回后重启识别。
 * **不做分块断点续传状态机与 `multipart`**：不建 `uploads/` 续传池、偏移锁与过期回收线程。
-* **不引入重型 GUI 与移动第三方框架**：桌面 UI 由 `zxs-cli ui` 托管零构建原生 ES2024 页面；iOS 用纯 SwiftUI，Android 用纯 SDK 原生 View（零 AndroidX / Material）。
-* **不做远端 `.zip` 局部拆包与服务端缩略图**：目录包上传、检出和移动端打开一律整包传输；HTTP `Range` 仅用于音视频原件播放；桌面检出在完整校验 ZIP 原件后本地识别类型；列表零缩略图。
+* **不引入重型 GUI**：桌面 UI 由 `zxs-cli ui` 托管零构建原生 ES2024 页面。
+* **不做远端 `.zip` 局部拆包与服务端缩略图**：目录包上传和检出一律整包传输；原件 HTTP 接口仍提供单区间 `Range`；桌面检出在完整校验 ZIP 原件后本地识别类型；列表零缩略图。
 * **客户端核心不引入异步运行时**：统一采用纯同步 I/O + `ureq` 连接池 + `rayon` 线程池。
 * **不做协议版本协商、分支版本图、后台自动同步守护进程、内置文档编辑器及未到阶段的空壳模块**。
 
@@ -73,8 +72,8 @@
 ├── zxs-design-document.md         # 本规格书
 ├── tools/zxs-prepare/             # 跨平台独立磁盘准备工具（CLI + 本机浏览器界面）
 ├── tests/
-│   ├── run.py                     # 分层运行 Rust、集成、桌面、浏览器与 Android 测试
-│   └── smoke.py                   # 服务端、CLI 与 C ABI 的端到端冒烟测试
+│   ├── run.py                     # 分层运行 Rust、集成、桌面与浏览器测试
+│   └── smoke.py                   # 服务端与桌面 CLI 的端到端冒烟测试
 │
 ├── zxs-server/                    # 【子项目 1：Linux 存储服务端单二进制】
 │   ├── .cargo/config.toml         # 锁定 ./vendor 离线源与 Linux 现代 CPU 参数
@@ -89,19 +88,16 @@
 │       ├── service/               # 上传发布、同盘/跨盘移动、多盘回收还原、认证与离线运维
 │       └── api/                   # axum HTTP/1.1 路由、鉴权与 Range 原件流
 │
-└── zxs-client/                    # 【子项目 2：跨平台客户端套件】
-    ├── .cargo/config.toml         # 锁定 ./vendor 离线源与全端现代 CPU 参数
-    ├── Cargo.toml                 # 纯同步 Workspace（core + cli + ffi）
+└── zxs-client/                    # 【子项目 2：跨平台桌面客户端】
+    ├── .cargo/config.toml         # 锁定 ./vendor 离线源与桌面 CPU 参数
+    ├── Cargo.toml                 # 纯同步 Workspace（core + cli）
     ├── Cargo.lock / VENDOR.toml / VENDOR.sha256
     ├── tools/sync_vendor.py       # 独立 vendor 同步与剪裁脚本
     ├── vendor/                    # 客户端离线依赖（零异步运行时、零重型 GUI 包）
     ├── crates/
-    │   ├── core/                  # 纯同步内核：domain / store(workspace.sqlite) / transport / zip_bundle / service
-    │   └── ffi/                   # 移动端 C ABI、传输进度回调与有界文档缓存
+    │   └── core/                  # 纯同步内核：domain / store(workspace.sqlite) / transport / zip_bundle / service
     └── apps/
-        ├── cli/                   # 桌面单二进制：完整 CLI + `zxs-cli ui`（内嵌原生 ES2024 页面）
-        ├── ios/                   # iOS 17+ SwiftUI 薄壳（Keychain + PhotosPicker + AVPlayer + QuickLook）
-        └── android/               # Android 13+ 纯 SDK 薄壳（Keystore AES-GCM + PhotoPicker + VideoView + ContentProvider）
+        └── cli/                   # 桌面单二进制：完整 CLI + `zxs-cli ui`（内嵌原生 ES2024 页面）
 ```
 
 ### 2.2 直接依赖选型与 `vendor/` 剪裁规则
@@ -205,12 +201,12 @@
 | 表名 | 关键列与索引 | 职责 |
 | :--- | :--- | :--- |
 | `folders` | `path_key`（PK，NFC+小写）、`parent_key`（建索引）、`path`（显示拼写） | 存全量目录树（含一级数据盘与空目录），支撑子目录字母序列表。 |
-| `containers` | `id`（PK）、`folder`/`folder_key`、`name`/`name_key`、`path_key`（UNIQUE）、`latest_blake3`、`data`；索引 `(folder_key, name_key, id)` | 支撑单目录与跨全盘自然字母序稳定分页、丢包认领与相册去重。 |
+| `containers` | `id`（PK）、`folder`/`folder_key`、`name`/`name_key`、`path_key`（UNIQUE）、`latest_blake3`、`data`；索引 `(folder_key, name_key, id)` | 支撑单目录与跨全盘自然字母序稳定分页与丢包认领。 |
 | `versions` | 容器版本明细（`size`、`blake3` 等） | 支撑详情查询、原件打开校验与回收空间估算。 |
 | `tags` | 容器逻辑标签映射 | 支撑全盘按标签筛选。 |
 | `recycle_bin` | 回收记录 + 所属 `recycle_disk` | 支撑跨在线回收盘统一倒序分页，还原与清理免扫描直达目标盘。 |
 
-* **会话与永久密码机制**：服务端仅在内存中维护已签发 `session_token` 的 BLAKE3 哈希集合（**永不过期**）。客户端永久安全保存服务器地址与密码（桌面 `0600` 文件、iOS Keychain、Android Keystore AES-256-GCM）；服务端重启返 `401` 时客户端静默重登并重试，**仅当服务端执行 `zxs reset-password` 或用户主动登出时才失效**。
+* **会话与永久密码机制**：服务端仅在内存中维护已签发 `session_token` 的 BLAKE3 哈希集合（**永不过期**）。客户端永久安全保存服务器地址与密码（Unix 桌面使用 `0600` 文件）；服务端重启返 `401` 时客户端静默重登并重试，**仅当服务端执行 `zxs reset-password` 或用户主动登出时才失效**。
 
 ### 3.4 原子写路径与跨盘事务
 
@@ -226,7 +222,7 @@
 
 目录移动在发布锁内核对目标索引和实体路径。发现目标已占用时，在写事务日志前返回 `409`。
 
-* **同物理数据盘（`src_disk == dst_disk`）**：若源与目标规范拼写完全相同、目录存在且未冻结则直接返回。否则在写锁内校验合法性（排除自身以支持纯大小写改名；整树移动限于盘内二级及以上子目录、禁止移入自身、子孙路径总长 `≤ 1024` 字节）→ 写 `inflight` → 补齐目标父目录 → 单次本盘 `rename`（打开中的流播句柄不受影响，容器 `.zxs` 随目录移动）→ 单事务更新 SQLite 路径前缀 → 删 `inflight`。
+* **同物理数据盘（`src_disk == dst_disk`）**：若源与目标规范拼写完全相同、目录存在且未冻结则直接返回。否则在写锁内校验合法性（排除自身以支持纯大小写改名；整树移动限于盘内二级及以上子目录、禁止移入自身、子孙路径总长 `≤ 1024` 字节）→ 写 `inflight` → 补齐目标父目录 → 单次本盘 `rename`（已打开的下载句柄不受影响，容器 `.zxs` 随目录移动）→ 单事务更新 SQLite 路径前缀 → 删 `inflight`。
 * **跨物理数据盘（`src_disk != dst_disk`）**：
   1. **冻结与预拷贝**：单容器移动先读源摘要；跨盘目录迁移一次只执行一项，先核对源/目标可用，再冻结与源树相交的新写入并返回 **`423 Locked`**（上级目录操作及搬入/搬出均视为相交；目标路径亦参与写入登记，确保目标回收等待已受理搬入），等待在途相交写入完成（源树仍可读，其余路径照常写）。整树迁移复制前核对盘上与索引源容器集合，有差异即报错保留源树。随后经 `std::fs::copy` + `sync_all` 拷至 `<dst_disk>/.zxs/staging/<tx_id>/tree/`，目标盘满返 `507`。
   2. **短暂写锁切换**：持写锁复核目标可用（单容器同时复核源状态并更新副本容器 `.zxs`）→ 写并刷盘 `inflight` → 补齐目标父目录 → 源盘 `rename` 将原目录移入 `<src_disk>/.zxs/purging/<tx_id>/` → 目标盘 `rename` 发布副本 → 单事务更新 SQLite → 删 `inflight` → 释锁、解除禁写并清扫暂存与待删目录。复制期间目标被占或单容器源版本变更返 `409`，先解除写入限制再清理临时副本。
@@ -258,7 +254,7 @@
 
 ### 公共约定
 
-* **统一请求头鉴权**：除 `POST /sessions` 外，全接口（含 `/payload` 媒体流播）统一且仅校验 `Authorization: Bearer <session_token>`，**彻底禁止 URL `?token=` 传参**（桌面 Rust 客户端、iOS `AVURLAssetHTTPHeaderFieldsKey`、Android `VideoView.setVideoURI` 均原生支持）。
+* **统一请求头鉴权**：除 `POST /sessions` 外，全接口（含 `/payload` 原件读取）统一且仅校验 `Authorization: Bearer <session_token>`，**彻底禁止 URL `?token=` 传参**。
 * **流式上传请求头**：控制参数经 `Zxs-Params: <Base64URL-no-pad(UTF-8 JSON)>` 传递，正文为 `application/octet-stream`，必带 `Content-Length: <u64>`，可选 `Zxs-Blake3: <64-hex>`（可编辑散文件先算摘要随头发送由服务端发布前强校验；私有暂存目录包可单遍流传并核对回执；均支持 `0` 字节空文件）。客户端读不到已声明长度的正文时中止上传并报告错误。
 
 ### 8 组接口总表
@@ -270,7 +266,7 @@
 | **3** | `POST /containers/{id}/versions` | `Zxs-Params: { expected_version, expected_path? }`，流式发布 `latest_version + 1`。版本或指定的完整容器路径不匹配，以及上传期间容器移动或改名，均返 `409`。 |
 | **4** | `PATCH /containers/{id}` | JSON `{ folder?, name?, tags? }`（目标禁止 `"/"`）；无实际变化直接返原摘要且保留 `updated_at`；同盘单次 `rename`，跨盘自动预拷切换（盘满返 `507`）。 |
 | **5** | `GET /containers`<br>`GET /containers/{id}` | • 列表分页：`?folder=&recursive=&tag=&q=&cursor=&limit=` 按 `(folder_key, name_key, id)` 升序返 `{ containers, next_cursor }`（`folder` 默认精确筛选，`/` 返空；配 `recursive=true` 含子树；省略则跨全盘检索；查询按 NFC+小写归一化；摘要含 `latest_blake3` 不含 `size`；翻页改名重复 ID 时前端以新项替换旧行）。<br>• 批量核对：`?ids=<id1>,<id2>`（单独使用，最多 100 个，缺项省略）。<br>• 详情：返回容器与升序 `versions`（含各版 `size` 与 `blake3`）。 |
-| **6** | `GET` / `HEAD` `/containers/{id}/versions/{v}/payload` | 读锁内一次查询路径与版本并打开句柄后释锁；同步 4 MiB 缓冲提供全量下载与单区间 `Range`（小响应走独立通道），附强 `ETag: "<blake3>"` 与 `nosniff`。 |
+| **6** | `GET` / `HEAD` `/containers/{id}/versions/{v}/payload` | 读锁内一次查询路径与版本并打开句柄后释锁；同步 4 MiB 缓冲提供全量下载与单区间 `Range`（小响应走独立通道），统一返回 `application/octet-stream`，附强 `ETag: "<blake3>"` 与 `nosniff`。 |
 | **7** | `DELETE /containers/{id}[?expected_version=<u32>]`<br>`GET /recycle`<br>`POST /recycle/{recycle_id}/restore`<br>`DELETE /recycle/{recycle_id}` & `DELETE /recycle` | • 回收：按最大剩余空间选在线回收盘；支持 `expected_version`（变更返 `409`）；无在线盘或满返 `507` 并注明原因。<br>• 列表：跨在线回收盘按 `(recycled_at DESC, recycle_id DESC)` 分页（省略源目录）。<br>• 还原：必填 `folder`，可选 `name`（默认回收项名），冲突返 `409`。<br>• 清理：彻底删单条或清空当前在线回收盘。 |
 | **8** | `GET /folders?folder=<path>[&recursive=true]`<br>`POST /folders`<br>`PATCH /folders`<br>`DELETE /folders?folder=<path>[&recursive=true]` | • 查询：`folder=/` 列出在线一级数据盘；盘内列直接子目录（含空目录，无 `count`）；加 `recursive=true` 返整棵后代目录树。<br>• 新建：补齐盘内缺失祖先，同拼写已存在返 `200`。<br>• 移动：`{ from, to }`，限于盘内子目录、禁移入自身、子孙限 1024B；同盘 `rename`，跨盘先冻结源树（相交写返 `423 Locked`）再预拷切换。<br>• 删除：默认仅删空目录；`recursive=true` 将子树容器拆项回收并清除目录树。 |
 
@@ -291,8 +287,8 @@
   * **回收站辨识与回执**：列表和单项彻底删除确认显示归档的最新版本号和标签。还原完成后的自动刷新保留成功提示。遇到口令失效时提示重连，当前浏览的远端目录已移走时退回根目录。
   * **工作区工具栏**：路径下方一行左侧依次放置「选择工作区」「创建 .zxsignore」和「提交当前目录」，同步与刷新位于右侧。
 * **文件传输进度与取消**：
-  * 按实际载荷字节实时采样完成比例与速率（目录提交、相册与同步批次逐件更新；准备、校验与安装阶段沿用操作状态，以最终结果定成败）。
-  * 终端写入交互式 `stderr`，桌面网页独立从回环服务读取进度，操作结果由实际回执确认。移动端经同步 C ABI 回调更新原生进度条，点击下载进度右侧 `×` 可在读流中取消当前下载并清理未完成文件。
+  * 按实际载荷字节实时采样完成比例与速率（目录提交与同步批次逐件更新；准备、校验与安装阶段沿用操作状态，以最终结果定成败）。
+  * 终端写入交互式 `stderr`，桌面网页独立从回环服务读取进度，操作结果由实际回执确认。
 
 ### 5.2 本地工作区 (`workspace.sqlite`) 核心机制
 
@@ -307,7 +303,7 @@
 #### 2. 历史版本恢复到工作区
 
 * 网页详情栏历史版本用首行的下载图标提供「恢复到工作区」，日期放在下一行；CLI 使用 `checkout <id> --version <N>`（迟到提示按原上下文显示）。容器已回收时标记远端不可用并保留本地内容。指定版本已裁剪时返回该版本不可用。
-* 桌面与移动端按**历史版 `name_at_commit` 或当前版容器现名**判断是否按 ZIP 识别（识别为目录包时，桌面要求目标目录带 `.zip` 后缀）。
+* 桌面端按**历史版 `name_at_commit` 或当前版容器现名**判断是否按 ZIP 识别（识别为目录包时，桌面要求目标目录带 `.zip` 后缀）。
 * 恢复旧版记为本地待提交修改（已有追踪项沿用原提交基线，首次恢复以当时读到的远端最新版为基线），`sync` 保留待提交内容，显式 `commit` 正常走版本前置校验发布新版；选择当前版按普通检出登记。
 * 同位置已追踪干净文件或重复恢复同一普通历史版时，BLAKE3 一致直接复用；仅改容器名称大小写时显式检出沿用已有本地路径拼写（含普通 ZIP 与目录包互转）。
 
@@ -342,28 +338,14 @@
   * 打包按 NFC 归一化路径与 `.zxsignore` 过滤（解析规则忽略开头 UTF-8 BOM，ZIP 内保留清单原始字节与非忽略空子目录 `dir/`，跳过符号链接）；**第 0 条目（偏移 0 字节）必须精确为普通文件 `.zxsignore`**（缺失则拒提）；其余条目按 NFC UTF-8 字节序排列、固定归零时间；`≤ 4 MiB` 条目按 `40–64 MiB` 有界窗口由 `rayon` 并行 `zlib-rs` Level-1 压缩合并，`> 4 MiB` 单路流写（超限自动 ZIP64）。
   * 桌面浏览通过工作区索引核对目录包类型、版本、BLAKE3 和历史恢复状态。检出所选 ZIP 时一次下载并校验整包，再在本地检查 `.zxsignore`。解包强校验归档结构与常规文件属性，实施 **Zip Bomb 防护**（条目上限 `200,000`、解压总字节默认上限 `64 GiB`、解包前校验目标盘剩余空间、拦截 `..` 与符号链接穿越），绝不触碰本地忽略文件。
 
-### 5.4 移动端原生薄壳 (`crates/ffi` + iOS 17+ / Android 13+)
-
-* **浏览、ZIP 工作区与双有界缓存**：
-  * `browse` 在根 `"/"` 仅请求 `GET /folders`，盘内读取目录与文件元数据。浏览普通目录首屏时，原目录已移走或改名则回到根目录，回执包含实际浏览路径 `folder`。ZIP 先按压缩包展示；点击打开时才下载校验整包原件（历史版按 `name_at_commit`、当前版按容器现名判断 ZIP 与系统预览类型）。
-  * Rust 在本机识别目录工作区并索引一次目录，翻页与打开成员复用本机索引与原件。显式刷新成功后切换目录索引和显示名称，返回文件列表成功后释放索引。普通 ZIP 直接交系统预览。
-  * 原件缓存与解压成员缓存各自独立维护，常规上限各为 **64 份 / 512 MiB**。重开原件时校验大小和 BLAKE3，预览名变更且无同名缓存时重新下载。成员从已校验的归档提取，使用同一次读取写出成员并计算 BLAKE3。缓存按原件版本和成员路径定位，长度与提取时记录的 BLAKE3 均匹配时复用。
-* **音视频流播与凭据管理**：
-  * 普通音视频 `open` 返回 `/payload` URL 与当前 Bearer 头（使用提交时媒体类型），直交 iOS `AVPlayer` / Android `VideoView` 原生流播。关闭播放器直接返回原列表，已加载内容可继续浏览。
-  * 仅在登录确认口令错误时清除已存凭据；主动退出清除本地凭据并最多用 2 秒尝试一次远端注销；iOS 存 Keychain，Android 存 Keystore AES-256-GCM 并接入 `OnBackInvokedCallback`。
-* **文件、版本与相册上传**：
-  * 数据盘及子目录右下角提供「上传」菜单（上传文件 / 上传照片和视频）。两类上传都要求当前目录仍存在，目录移动或改名后提示重新选择。已有文件可单选「上传新版本」，并按容器 ID、确认的完整路径和当时的版本号提交。原件移动或改名后，提示刷新列表并重新选择。ZIP 整件上传。App 逐项暂存私有临时目录，处理完即释放；单失败项可单独重试（来源失效提示重选）。
-  * 复用桌面冲突查询与 BLAKE3 认领规则：同内容认领，异内容逐项提示追加（用确认版本号）/ 改名另存 / 跳过；原容器已被回收、源名或另存名不合规时均支持当前批次改名重试；手工另存严格使用输入名。同名冲突回查要求目标目录的拼写与当前服务器一致。
-  * **相册上传防重名**：按 `name`、`name (2)`、`name (3)`… 先查同名候选比对 `latest_blake3`（摘要相同须按目录拼写与文件名复查仍匹配才跳过）；需上传时才读子目录避让占用名并取首个空闲名；单项失败不阻断同批其余项。
-
-### 5.5 跨端 UI 审美与交互硬约束（静谧精密风格）
+### 5.4 桌面 UI 审美与交互硬约束（静谧精密风格）
 
 | 维度 | 硬约束 |
 | :--- | :--- |
-| **品牌标识** | 橙色文件夹、存储与历史图案统一用于 iOS/Android 应用图标、Windows 客户端内嵌图标与开始菜单/应用列表、桌面网页标签页和侧栏，以及磁盘准备工具顶栏。 |
-| **色彩与主题** | 桌面、磁盘准备工具与移动端采用统一的冷灰画布、钴蓝主色和原生深浅色适配。色值集中在主题中，分别定义实心主色 `--accent`、文字主色 `--accent-text`、主色弱底 `--accent-soft` 与状态色。桌面网页的操作按钮常态透明无边框，主要操作用钴蓝色加粗文字，危险操作用警示色。磁盘准备工具和移动端的实心主按钮使用白色前景。普通文件和磁盘用中性图标，目录和可识别的目录包用主色图标。 |
+| **品牌标识** | 橙色文件夹、存储与历史图案统一用于 Windows 客户端内嵌图标与开始菜单/应用列表、桌面网页标签页和侧栏，以及磁盘准备工具顶栏。 |
+| **色彩与主题** | 桌面和磁盘准备工具采用统一的冷灰画布、钴蓝主色和原生深浅色适配。色值集中在主题中，分别定义实心主色 `--accent`、文字主色 `--accent-text`、主色弱底 `--accent-soft` 与状态色。桌面网页的操作按钮常态透明无边框，主要操作用钴蓝色加粗文字，危险操作用警示色。磁盘准备工具的实心主按钮使用白色前景。普通文件和磁盘用中性图标，目录和可识别的目录包用主色图标。 |
 | **排版与网格** | 系统无衬线 + 等宽字体栈；严格 **6 级字阶 × 3 字重（`400/500/600`）**；桌面主区域的路径、工具栏、表头和列表统一使用正文字号；**4px / 8px** 间距网格与同心圆角（`12 / 8 / 6 / 5px`）；版本、大小（`KiB/MiB/GiB`）、时间（`YYYY-MM-DD HH:mm`）启用 `tabular-nums`。 |
-| **图标与反馈** | 禁用 Unicode 杂项符（桌面用 `16×16` `1.5px` 内联 SVG，iOS 用 SF Symbols，Android 用 VectorDrawable）；禁用 `window.confirm`/`alert`；每视觉域最多 1 个主按钮；桌面传输进度位于左侧栏连接区上方，首行显示百分比与速率，次行显示已传输量与总量。强制颜色模式下沿用系统颜色。普通提示在连接区下方。 |
+| **图标与反馈** | 禁用 Unicode 杂项符（桌面用 `16×16` `1.5px` 内联 SVG）；禁用 `window.confirm`/`alert`；每视觉域最多 1 个主按钮；桌面传输进度位于左侧栏连接区上方，首行显示百分比与速率，次行显示已传输量与总量。强制颜色模式下沿用系统颜色。普通提示在连接区下方。 |
 | **列表与交互** | 列表零缩略图且仅展 `GET /containers` 字段（`size` 在历史版本显示）；文件行操作列提供移动/改名与回收（回收弹窗示完整路径）；目录浏览与全盘搜索解耦（根 `"/"` 展示一级磁盘图标并隐藏改名/删除，删非空目录弹窗提示进回收站）；已识别目录包使用完整 `.zip` 名；显式警示非法 `.zxsignore`、符号链接、`missing` 与 `404` 追踪项并提供一键处置；桌面支持 `/`, `↑/↓`, `Enter`, `Backspace`, `Esc` 键盘流。顶栏显示路径和操作，页面名称由导航标识并供读屏软件读取。文件详情栏仅展示历史版本及恢复入口，打开时与侧边导航等宽并占据第三列，中间列表相应缩窄。 |
 
 ---
@@ -401,14 +383,14 @@
 
 ### 7.1 四层单向依赖
 
-严格按 **`接入外壳层 (api / cli / ui) → 用例编排层 (service) → 基础设施层 (store / transport) → 纯领域层 (domain)`** 自上而下调用。磁盘布局路径由 `store/layout.rs` 及其子模块统一构造。移动预览缓存由 `crates/ffi/src/cache.rs` 管理。SQL 集中在 `store::db`，`domain` 层不执行 I/O。
+严格按 **`接入外壳层 (api / cli / ui) → 用例编排层 (service) → 基础设施层 (store / transport) → 纯领域层 (domain)`** 自上而下调用。磁盘布局路径由 `store/layout.rs` 及其子模块统一构造。SQL 集中在 `store::db`，`domain` 层不执行 I/O。
 
 ### 7.2 代码规模预算与模块红线
 
 | 维度 | 硬红线 | 校验方式 |
 | :--- | :--- | :--- |
-| **服务端业务代码总量** | **≤ 5,400 行** | `cargo fmt` + `python3 tests/check_line_budget.py`（统计非空非纯注释行，排除测试、第三方、配置与生成资源；自研子 crate 计入所属项目；`zxs-prepare` 独立统计；超限优先删重复与冗余分支） |
-| **客户端业务代码总量** | **≤ 12,000 行**（含 Rust、CLI、Web、Android、iOS） | 同上 |
+| **服务端业务代码总量** | **≤ 5,000 行** | `cargo fmt` + `python3 tests/check_line_budget.py`（统计非空非纯注释行，排除测试、第三方、配置与生成资源；自研子 crate 计入所属项目；`zxs-prepare` 独立统计；超限优先删重复与冗余分支） |
+| **客户端业务代码总量** | **≤ 10,000 行**（含 Rust、CLI、Web） | 同上 |
 | **单文件 / 单函数 / 结构** | 单文件业务代码 **≤ 350 行**（沿用总量统计口径）、单函数 **≤ 60 行**、最大缩进 **≤ 3 层**、函数参数 **≤ 4 个** | 人工复核 |
 | **模块组织** | Rust 统一用 `foo.rs` + `foo/bar.rs`（**禁止新建 `mod.rs`**）；桌面 Web 用原生 ES Modules | 同上 |
 
@@ -417,10 +399,10 @@
 ### 7.3 强类型、静态门禁与资源边界
 
 * **强类型与严格反序列化**：入口立即解析为 `ContainerId`、`DiskName`、`FolderPath`、`FileName`、`VersionNum`、`Blake3Hash`；状态机用互斥 `enum`；所有 JSON/TOML 输入结构体标 `#[serde(deny_unknown_fields)]`。
-* **编译静态门禁**：根 `Cargo.toml` 固化 `unsafe_code = "forbid"`（仅 `crates/ffi` 允许隔离 FFI `unsafe`），`deny` 全部 `unwrap_used`、`expect_used`、`panic`、`todo`、`dbg_macro`；CI 开启 `-D clippy::pedantic -D warnings`；错误链统一用 `thiserror`。
+* **编译静态门禁**：根 `Cargo.toml` 固化 `unsafe_code = "forbid"`，`deny` 全部 `unwrap_used`、`expect_used`、`panic`、`todo`、`dbg_macro`；CI 开启 `-D clippy::pedantic -D warnings`；错误链统一用 `thiserror`。
 * **RAII 守卫与锁序**：临时目录统一由 `StageGuard`、`TempDir` 或 `DropGuard` 托管。跨盘目录迁移与整树回收共用进程内路径登记，等待在途相交写入时释放登记锁与全局发布锁。全局 `RwLock` 读锁用于下载打开句柄与按 ID 定位路径，写锁用于发布与跨盘切换（锁内按本盘 `rename` → SQLite 写事务顺序执行）；收流、校验、跨盘复制与清盘全在锁外完成。
 * **有界内存**：大文件正文采用每块至多 **`4 MiB`** 的流式读写，已知短文件按大小缩减缓冲。单份元数据文件读取上限 **`1 MiB`**。可含前后两份元数据的在途日志读写上限 **`2 MiB + 4 KiB`**。
-* **统一词表与测试门禁**：全栈统一使用 `Container`、`Version`、`Folder`、`LocalPath`、`Recycle` 五个核心名词；服务端、客户端与准备工具各自维护 Rust 单元测试，由 `tests/smoke.py`（多数据盘 + 多回收盘）与系统集成测试覆盖准备中断、盘身份交接与三端路径边界。
+* **统一词表与测试门禁**：全栈统一使用 `Container`、`Version`、`Folder`、`LocalPath`、`Recycle` 五个核心名词；服务端、客户端与准备工具各自维护 Rust 单元测试，由 `tests/smoke.py`（多数据盘 + 多回收盘）与系统集成测试覆盖准备中断、盘身份交接与路径边界。
 
 ---
 
@@ -441,5 +423,4 @@
 | :---: | :---: | :--- |
 | **S1** | `zxs-server` | 完成 `vendor/` 剪裁、容器/版本/回收 `.zxs` 元文件、`init`/`sync-disks` 登记与盘身份识别、一级盘与 NFC 路径校验、`0444` 原件、本盘流式发布、同盘/跨盘移动与 `423` 冻结、多盘选盘回收与指定目录还原、在线盘 SQLite 索引、启动恢复、8 组 HTTP 接口及全部离线运维子命令。 |
 | **C1** | `zxs-client`（Core & CLI） | 完成独立 `vendor/`、纯同步 `crates/core` 与完整 `apps/cli`；联调多盘服务端跑通永久密码与重启静默重登、默认镜像与自定义路径、覆写前 BLAKE3 核验、`interrupted_checkout` 恢复、带 `expected_version` 同步删除、散文件预算 BLAKE3 与丢包认领、全工作区扫描（熔断与告警）、完整 `.zip` 目录包确定性打包、整包校验识别与防 Zip Bomb 保护。 |
-| **C2** | `zxs-client`（Web UI） | 在 `apps/cli` 完成 `ui` 子命令（`127.0.0.1` 回环 + 内嵌零 npm 原生 ES2024 页面，满足 §5.5 全部审美、暗黑模式、根盘视图、目录包展示、目录管理与回收站清理规范），三大桌面浏览器实测文件管理、目录提交、恢复历史版本与唤起本地编辑。 |
-| **C3** | `zxs-client`（Mobile） | 完成 `crates/ffi` 与 iOS 17+ / Android 13+ 原生薄壳，支持文件多选与显式版本提交、冲突处理、当前目录相册上传与逐项重试、原生音视频流播、ZIP 整包收发与本地浏览、Keychain / Keystore 凭据保存，完成局域网实机验收。 |
+| **C2** | `zxs-client`（Web UI） | 在 `apps/cli` 完成 `ui` 子命令（`127.0.0.1` 回环 + 内嵌零 npm 原生 ES2024 页面，满足 §5.4 全部审美、暗黑模式、根盘视图、目录包展示、目录管理与回收站清理规范），三大桌面浏览器实测文件管理、目录提交、恢复历史版本与唤起本地编辑。 |

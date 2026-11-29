@@ -6,13 +6,13 @@ import os
 
 ROOT = Path(__file__).resolve().parent.parent
 LIMITS = {
-    "zxs-server": (5_400, ("src",)),
-    "zxs-client": (12_000, ("apps", "crates")),
+    "zxs-server": (5_000, ("src",)),
+    "zxs-client": (10_000, ("apps", "crates")),
 }
 # One patched tiny_http line and eight lines in the client's vendor refresh rule.
 LOCAL_VENDOR_FIX_LINES = {"zxs-client": 9}
 SOURCE_SUFFIXES = {".rs", ".js", ".css", ".html", ".java", ".swift", ".c", ".cpp", ".h"}
-SKIP_DIRECTORIES = {"target", "build", ".gradle", ".cxx", "tests", "vendor"}
+SKIP_DIRECTORIES = {"target", "build", "tests", "vendor"}
 
 
 def source_files(directories):

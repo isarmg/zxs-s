@@ -23,10 +23,6 @@ use crate::{
     },
 };
 
-mod browse;
-
-pub use browse::LocalBundle;
-
 const ENTRY_LIMIT: usize = 200_000;
 const BYTE_LIMIT: u64 = 64 * 1024 * 1024 * 1024;
 

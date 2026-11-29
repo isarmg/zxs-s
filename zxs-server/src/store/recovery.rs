@@ -14,10 +14,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Layout, Store,
+    DiskKind, Layout, Store,
     fs_ops::{
-        atomic_bytes_limited, discard_temporary_dir, entries, mkdir, parent, read_json,
-        read_json_limited, remove_empty_folder, remove_file, rename, sync, sync_parent,
+        atomic_bytes_limited, entries, mkdir, parent, read_json, read_json_limited,
+        remove_empty_folder, remove_file, remove_tree_if_present, rename, sync, sync_parent,
     },
 };
 use crate::domain::{
@@ -46,7 +46,10 @@ impl Store {
     }
 
     pub fn journal(&self, pending: &Pending) -> PathBuf {
-        self.paths.pending(&pending.tx_id)
+        self.paths
+            .inflight()
+            .join(pending.tx_id.as_str())
+            .with_extension("json")
     }
 
     pub fn end(&self, pending: &Pending) -> Result<()> {
@@ -82,15 +85,14 @@ impl Store {
         let inflight = self.paths.inflight();
         // Confirm journal removals before discarding the data needed to replay them.
         sync(&inflight)?;
-        self.paths.spools().par_iter().try_for_each(|root| {
-            for path in entries(root)? {
-                discard_temporary_dir(&path)?;
-            }
-            Ok::<(), Error>(())
+        self.paths.spools().into_par_iter().try_for_each(|root| {
+            entries(&root)?
+                .iter()
+                .try_for_each(|path| remove_tree_if_present(path))
         })?;
         for path in entries(&inflight)? {
             match path.extension().and_then(OsStr::to_str) {
-                Some("items") => discard_temporary_dir(&path)?,
+                Some("items") => remove_tree_if_present(&path)?,
                 Some("tmp") => remove_file(&path)?,
                 _ => {}
             }
@@ -173,11 +175,7 @@ impl Store {
         }
         for number in first.get()..retained.get() {
             let version = Layout::version(&path, VersionNum::new(number)?);
-            if let Err(error) = fs::remove_dir_all(version)
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                return Err(error.into());
-            }
+            remove_tree_if_present(&version)?;
         }
         sync(&path)?;
         self.install_metadata(&path, container, tx)
@@ -201,7 +199,7 @@ impl Store {
                 return Err(Error::Recovery);
             }
         } else {
-            let stage = self.paths.staging(&disk, tx);
+            let stage = self.paths.stage(DiskKind::Data, &disk, tx);
             rename(&Layout::staged_version(&stage), &destination)?;
         }
         self.install_metadata(&path, container, tx)
@@ -226,16 +224,12 @@ impl Store {
         self.paths.data_disk(&container.folder)?;
         let source = self.paths.container(previous);
         let target = self.paths.container(container);
-        if source == target || target.try_exists()? {
-            require_container(&target, &container.id)?;
-            if source != target && source.try_exists()? {
-                return Err(Error::Recovery);
-            }
-        } else {
-            require_container(&source, &container.id)?;
-            mkdir(parent(&target)?)?;
-            rename(&source, &target)?;
-        }
+        relocate(
+            &source,
+            &target,
+            |path| require_container(path, &container.id).map(|_| ()),
+            || Ok(None),
+        )?;
         self.install_metadata(&target, container, tx)?;
         Ok(None)
     }
@@ -244,23 +238,49 @@ impl Store {
         self.paths.data_disk(to)?;
         let source = self.paths.folder(from);
         let destination = self.paths.folder(to);
-        if source == destination {
-            return require_folder(&source);
-        }
-        if destination.try_exists()? {
-            if source.try_exists()? {
-                return Err(Error::Recovery);
-            }
-            return require_folder(&destination);
-        }
-        require_folder(&source)?;
-        mkdir(parent(&destination)?)?;
-        rename(&source, &destination)
+        relocate(
+            &source,
+            &destination,
+            |path| require_directory(path, false),
+            || Ok(None),
+        )
+        .map(|_| ())
     }
 }
 
-fn require_folder(path: &Path) -> Result<()> {
-    if fs::symlink_metadata(path)?.is_dir() && !Layout::metadata(path).try_exists()? {
+// A published destination is reusable only once the staged or original source is gone.
+fn relocate(
+    source: &Path,
+    target: &Path,
+    validate: impl FnOnce(&Path) -> Result<()>,
+    detach: impl FnOnce() -> Result<Option<PathBuf>>,
+) -> Result<Option<PathBuf>> {
+    if source == target || target.try_exists()? {
+        if source != target && entry_exists(source)? {
+            return Err(Error::Recovery);
+        }
+        validate(target)?;
+        return Ok(None);
+    }
+    validate(source)?;
+    mkdir(parent(target)?)?;
+    let cleanup = detach()?;
+    rename(source, target)?;
+    Ok(cleanup)
+}
+
+fn entry_exists(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn require_directory(path: &Path, allow_container: bool) -> Result<()> {
+    if fs::symlink_metadata(path)?.is_dir()
+        && (allow_container || !Layout::metadata(path).try_exists()?)
+    {
         Ok(())
     } else {
         Err(Error::Recovery)

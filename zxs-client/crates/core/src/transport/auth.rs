@@ -31,24 +31,6 @@ impl Remote {
         self.current_token(None).map(|_| ())
     }
 
-    #[must_use]
-    pub fn uses_credentials(&self, server: &str, password: &str) -> bool {
-        self.endpoint() == server
-            && self
-                .credentials()
-                .is_ok_and(|auth| auth.password.as_deref() == Some(password))
-    }
-
-    /// Checks the cached credentials without waiting for an in-flight login.
-    #[must_use]
-    pub fn try_uses_credentials(&self, server: &str, password: &str) -> bool {
-        self.endpoint() == server
-            && self
-                .auth
-                .try_lock()
-                .is_ok_and(|auth| auth.password.as_deref() == Some(password))
-    }
-
     pub(crate) fn on_password_rejected(&self, notify: Observer) -> Result<()> {
         self.credentials()?.observer = Some(notify);
         Ok(())

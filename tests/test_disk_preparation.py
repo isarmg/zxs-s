@@ -4,12 +4,12 @@ from io import BytesIO
 import json
 from os import R_OK, access
 from pathlib import Path
-from shutil import which
 from subprocess import run
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from zipfile import ZipFile
 
+from behavior_support import tracing_available
 from smoke import PREPARE, SERVER, Test
 from workspace_selection import ui
 
@@ -207,7 +207,6 @@ class DiskPreparation(TestCase):
         with ZipFile(disk / "Records.zip/v000001/Records.zip") as archive:
             self.assertEqual(archive.read("Team-B/Private/note.txt"), b"original")
 
-    @skipUnless(which("strace"), "strace is required to observe source payload reads")
     def test_output_name_collision_precedes_copying_siblings(self):
         t = self.zxs
         disk = t.root / "conflict"
@@ -223,13 +222,16 @@ class DiskPreparation(TestCase):
         original = existing.read_bytes()
 
         trace = t.root / "collision.trace"
-        result = run(["strace", "-qq", "-y", "-s", "0", "-e", "trace=read",
-                      "-o", trace, PREPARE, "prepare", disk, "--bundle", directory.name],
-                     env=t.env, capture_output=True, text=True, timeout=60)
+        command = [PREPARE, "prepare", disk, "--bundle", directory.name]
+        traced = tracing_available()
+        if traced:
+            command[:0] = ["strace", "-qq", "-y", "-s", "0", "-e", "trace=read", "-o", trace]
+        result = run(command, env=t.env, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("输出名称冲突 Manual.zip 生成 Manual.zip", result.stderr)
-        self.assertFalse(any(f"<{raw}>" in call for call in trace.read_text().splitlines()),
-                         "prepare read the payload before rejecting the output name collision")
+        if traced:
+            self.assertFalse(any(f"<{raw}>" in call for call in trace.read_text().splitlines()),
+                             "prepare read the payload before rejecting the output name collision")
         self.assertEqual(raw.stat().st_size, size)
         self.assertEqual(existing.read_bytes(), original)
         self.assertFalse((disk / ".zxs/disk.toml").exists())
@@ -239,7 +241,7 @@ class DiskPreparation(TestCase):
         self.assertEqual((raw / "v000001/large.raw").stat().st_size, size)
         self.assertEqual((existing / "v000001/Manual.zip").read_bytes(), original)
 
-    @skipUnless(which("strace"), "strace is required for directory fsync fault injection")
+    @skipUnless(tracing_available(), "working strace is required for directory fsync fault injection")
     def test_prepare_and_resume_sync_the_pending_record_before_moving_originals(self):
         t = self.zxs
         trace = t.root / "prepare.trace"
@@ -317,7 +319,7 @@ class DiskPreparation(TestCase):
                 directory.mkdir(parents=True)
                 valid = length == 1024
                 command = [PREPARE, "prepare", raw_disk, "--mount-name", mount, "--bundle", selected]
-                traced = not valid and which("strace") is not None
+                traced = not valid and tracing_available()
                 if traced:
                     raw = raw_disk / "A/large.raw"
                     raw.parent.mkdir()

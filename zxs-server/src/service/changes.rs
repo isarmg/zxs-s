@@ -1,7 +1,7 @@
 use crate::{domain::FolderMove, store::Layout};
 
 use super::{
-    Change, Container, ContainerId, ContainerPage, Detail, Error, File, Filter, Patch, Pending,
+    Change, Container, ContainerId, ContainerPage, Detail, Error, File, Filter, Patch,
     RecycleFilter, RecycleId, RecycleInfo, RecyclePage, Recycled, Restore, Result, State, Store,
     Version, VersionNum, hex, new_tx_id, normalize_tags, now, publication::Prepared, random,
     uploads::check_expected,
@@ -39,26 +39,28 @@ impl State {
 
     pub fn patch(&self, id: &ContainerId, patch: Patch) -> Result<Container> {
         let tx_id = new_tx_id()?;
-        let (previous, mut container, source, target, write) = self.read_publication(|| {
+        let (previous, mut container, movement, write) = self.read_publication(|| {
             let previous = self.container(id)?;
-            let (container, source, target) = patch_target(&previous, patch)?;
+            let mut container = previous.clone();
+            container.folder = patch.folder.unwrap_or(container.folder);
+            container.name = patch.name.unwrap_or(container.name);
+            container.tags = patch.tags.map_or(container.tags, normalize_tags);
             self.available((&container.folder, &container.name), Some(id), false)?;
-            let write = self.writes.admit(&tx_id, &[&source, &target])?;
-            Ok((previous, container, source, target, write))
+            let movement = FolderMove {
+                from: previous.folder.child(previous.name.as_str())?,
+                to: container.folder.child(container.name.as_str())?,
+            };
+            let write = self.writes.admit(&tx_id, &[&movement.from, &movement.to])?;
+            Ok((previous, container, movement, write))
         })?;
         if previous == container {
             return Ok(previous);
         }
         container.updated_at = now();
-        let (mut stage, prepared) = self.store.prepare_move(
-            &FolderMove {
-                from: source,
-                to: target,
-            },
-            &tx_id,
-            |copied| super::Store::check_history(copied, &self.indexed_history(&previous)?),
-        );
-        let cleanup = self.serialize_publication(|| {
+        let (mut stage, prepared) = self.store.prepare_move(&movement, &tx_id, |copied| {
+            Store::check_history(copied, &self.indexed_history(&previous)?)
+        });
+        self.publish(write, || {
             if self.container(id)? != previous {
                 return Err(Error::Conflict(
                     "container changed during move preparation".into(),
@@ -66,19 +68,14 @@ impl State {
             }
             prepared?;
             self.available((&container.folder, &container.name), Some(id), false)?;
-            let pending = Pending {
-                tx_id,
-                change: Change::Patch {
-                    previous,
-                    container: container.clone(),
-                    staged: stage.is_some(),
-                },
+            let change = Change::Patch {
+                previous,
+                container: container.clone(),
+                staged: stage.is_some(),
             };
-            self.transact(&pending, stage.as_mut_slice(), Prepared::None)
-        });
-        drop(write);
-        Store::finish(cleanup?);
-        Ok(container)
+            let cleanup = self.transact(tx_id, change, stage.as_mut_slice(), Prepared::None)?;
+            Ok((container, cleanup))
+        })
     }
 
     pub fn recycle(&self, id: &ContainerId, expected: Option<VersionNum>) -> Result<Recycled> {
@@ -105,7 +102,7 @@ impl State {
             .select(history.payload_size())?;
         let entry = Recycled {
             recycle: RecycleInfo {
-                recycle_id: RecycleId::parse(hex(random()?))?,
+                recycle_id: RecycleId::parse(hex(random::<16>()?))?,
                 recycled_at: now(),
             },
             container: container.into(),
@@ -113,29 +110,25 @@ impl State {
         };
         let mut stage = self.store.stage_recycle(&entry.recycle_disk, &tx_id)?;
         let prepared = self.store.prepare_archive(&tx_id, &entry, &history);
-        let pending = Pending {
-            tx_id,
-            change: Change::Recycle {
-                source: container.folder.clone(),
-                entry: entry.clone(),
-            },
-        };
-        let cleanup = self.serialize_publication(|| {
+        self.publish(write, || {
             if self.container(id)? != *container {
                 return Err(Error::Conflict(
                     "container changed during recycle preparation".into(),
                 ));
             }
             prepared?;
-            self.transact(
-                &pending,
+            let change = Change::Recycle {
+                source: container.folder.clone(),
+                entry: entry.clone(),
+            };
+            let cleanup = self.transact(
+                tx_id,
+                change,
                 std::slice::from_mut(&mut stage),
                 Prepared::Archives(std::slice::from_ref(&entry)),
-            )
-        });
-        drop(write);
-        Store::finish(cleanup?);
-        Ok(entry)
+            )?;
+            Ok((entry, cleanup))
+        })
     }
 
     pub fn restore(&self, recycle_id: &RecycleId, restore: Restore) -> Result<Container> {
@@ -151,46 +144,40 @@ impl State {
             Ok((entry, container, write))
         })?;
         let disk = self.store.paths.data_disk(&container.folder)?;
-        let versions = self
-            .store
-            .stage(&disk, &tx_id)
-            .and_then(|staging| {
-                stage = Some(staging);
-                self.store
-                    .prepare_restore(&entry, &self.store.paths.staged_tree(&disk, &tx_id))
-            })
-            .or_else(|error| {
-                self.read_publication(|| self.db.recycled(recycle_id))?;
-                Err(error)
-            })?;
-        let published = self.serialize_publication(|| {
+        let versions = (|| {
+            stage = Some(self.store.stage(&disk, &tx_id)?);
+            self.store
+                .prepare_restore(&entry, &self.store.paths.staged_tree(&disk, &tx_id))
+        })()
+        .or_else(|error| {
+            self.read_publication(|| self.db.recycled(recycle_id))?;
+            Err(error)
+        })?;
+        self.publish(write, || {
             self.db.recycled(recycle_id)?;
             self.available((&container.folder, &container.name), None, false)?;
             container.updated_at = now();
             container.latest_blake3 = versions.last().map(|version| version.blake3.clone());
-            let pending = Pending {
-                tx_id,
-                change: Change::Restore {
-                    container: container.clone(),
-                    entry,
-                },
+            let change = Change::Restore {
+                container: container.clone(),
+                entry,
             };
             let restored = Detail {
                 container,
                 versions,
             };
-            let cleanup =
-                self.transact(&pending, stage.as_mut_slice(), Prepared::Restore(&restored))?;
+            let cleanup = self.transact(
+                tx_id,
+                change,
+                stage.as_mut_slice(),
+                Prepared::Restore(&restored),
+            )?;
             Ok((restored.container, cleanup))
-        });
-        drop(write);
-        let (container, cleanup) = published?;
-        Store::finish(cleanup);
-        Ok(container)
+        })
     }
 
     pub fn purge(&self, id: Option<&RecycleId>) -> Result<u64> {
-        let (count, cleanup) = self.serialize_publication(|| {
+        self.publish((), || {
             let entries;
             let (change, count, prepared) = if let Some(id) = id {
                 let entry = Box::new(self.db.recycled(id)?);
@@ -210,43 +197,10 @@ impl State {
                     Prepared::Archives(&entries),
                 )
             };
-            let pending = Pending {
-                tx_id: new_tx_id()?,
-                change,
-            };
-            Ok((count, self.transact(&pending, &mut [], prepared)?))
-        })?;
-        Store::finish(cleanup);
-        Ok(count)
+            Ok((
+                count,
+                self.transact(new_tx_id()?, change, &mut [], prepared)?,
+            ))
+        })
     }
-}
-
-fn patch_target(
-    previous: &Container,
-    patch: Patch,
-) -> Result<(Container, super::FolderPath, super::FolderPath)> {
-    let mut container = previous.clone();
-    if let Some(folder) = patch.folder {
-        container.folder = folder;
-    }
-    if let Some(name) = patch.name {
-        container.name = name;
-    }
-    if let Some(tags) = patch.tags {
-        container.tags = normalize_tags(tags);
-    }
-    let source = previous.folder.child(previous.name.as_str())?;
-    let destination = container.folder.child(container.name.as_str())?;
-    let nested = |path: &str, parent: &str| {
-        path.strip_prefix(parent)
-            .is_some_and(|part| part.starts_with('/'))
-    };
-    if nested(source.as_str(), destination.as_str())
-        || nested(destination.as_str(), source.as_str())
-    {
-        return Err(Error::Conflict(
-            "a container cannot move into or over its own directory".into(),
-        ));
-    }
-    Ok((container, source, destination))
 }

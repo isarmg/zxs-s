@@ -74,17 +74,16 @@ impl Writes {
             path: key,
         };
         // Existing writers can still acquire the publication lock while this waits.
-        drop(
-            self.completed
-                .wait_while(state, |active| {
-                    active
-                        .writes
-                        .values()
-                        .flatten()
-                        .any(|path| overlaps(&frozen.path, path))
-                })
-                .map_err(|_| Error::Recovery)?,
-        );
+        let _ready = self
+            .completed
+            .wait_while(state, |active| {
+                active
+                    .writes
+                    .values()
+                    .flatten()
+                    .any(|path| overlaps(&frozen.path, path))
+            })
+            .map_err(|_| Error::Recovery)?;
         Ok(frozen)
     }
 }

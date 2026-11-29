@@ -15,6 +15,8 @@ use std::{
     },
 };
 
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
 use crate::{
     domain::{
         Blake3Hash, Change, Commit, Container, ContainerId, ContainerPage, Detail, Error, FileName,
@@ -41,8 +43,8 @@ pub struct State {
     password_check: Mutex<()>,
     sessions: Mutex<HashSet<blake3::Hash>>,
     needs_recovery: AtomicBool,
-    transfers: Arc<tokio::sync::Semaphore>,
-    short_reads: Arc<tokio::sync::Semaphore>,
+    transfers: Arc<Semaphore>,
+    short_reads: Arc<Semaphore>,
     _disk_lock: File,
 }
 
@@ -66,8 +68,8 @@ impl State {
             password_check: Mutex::new(()),
             sessions: Mutex::default(),
             needs_recovery: AtomicBool::new(false),
-            transfers: Arc::new(tokio::sync::Semaphore::new(8)),
-            short_reads: Arc::new(tokio::sync::Semaphore::new(4)),
+            transfers: Arc::new(Semaphore::new(8)),
+            short_reads: Arc::new(Semaphore::new(4)),
             _disk_lock: lock,
         })
     }
@@ -84,10 +86,7 @@ impl State {
         Ok(true)
     }
 
-    pub async fn transfer(
-        &self,
-        download_size: Option<u64>,
-    ) -> Result<tokio::sync::OwnedSemaphorePermit> {
+    pub async fn transfer(&self, download_size: Option<u64>) -> Result<OwnedSemaphorePermit> {
         let permits = if download_size.is_some_and(|size| size <= 64 * 1024) {
             &self.short_reads
         } else {
@@ -131,12 +130,6 @@ impl State {
         call()
     }
 
-    fn serialize_publication<T>(&self, call: impl FnOnce() -> Result<T>) -> Result<T> {
-        let _guard = self.publication.write().map_err(|_| Error::Recovery)?;
-        self.healthy()?;
-        call()
-    }
-
     fn container(&self, id: &ContainerId) -> Result<Container> {
         self.db
             .container(id)?
@@ -154,15 +147,16 @@ impl State {
     }
 }
 
+fn elapsed() -> std::time::Duration {
+    std::time::UNIX_EPOCH.elapsed().unwrap_or_default()
+}
+
 fn now() -> u64 {
-    std::time::UNIX_EPOCH
-        .elapsed()
-        .unwrap_or_default()
-        .as_secs()
+    elapsed().as_secs()
 }
 
 fn new_tx_id() -> Result<TxId> {
-    TxId::parse(hex(random()?))
+    TxId::parse(hex(random::<16>()?))
 }
 
 fn random<const N: usize>() -> Result<[u8; N]> {
@@ -172,9 +166,9 @@ fn random<const N: usize>() -> Result<[u8; N]> {
     Ok(bytes)
 }
 
-fn hex(bytes: [u8; 16]) -> String {
+fn hex<const N: usize>(bytes: [u8; N]) -> String {
     use std::fmt::Write;
-    let mut text = String::with_capacity(32);
+    let mut text = String::with_capacity(2 * N);
     for byte in bytes {
         let _ = write!(text, "{byte:02x}");
     }
@@ -183,10 +177,7 @@ fn hex(bytes: [u8; 16]) -> String {
 
 fn new_container_id() -> Result<ContainerId> {
     let mut bytes = random::<16>()?;
-    let milliseconds = std::time::UNIX_EPOCH
-        .elapsed()
-        .unwrap_or_default()
-        .as_millis();
+    let milliseconds = elapsed().as_millis();
     bytes[..6].copy_from_slice(&milliseconds.to_be_bytes()[10..]);
     bytes[6] = (bytes[6] & 0x0f) | 0x70;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;

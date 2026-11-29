@@ -4,15 +4,6 @@ on:
     branches: ["**"]
   pull_request:
   workflow_call:
-    secrets:
-      ZXS_ANDROID_KEYSTORE_BASE64:
-        required: true
-      ZXS_ANDROID_KEYSTORE_PASSWORD:
-        required: true
-      ZXS_ANDROID_KEY_ALIAS:
-        required: true
-      ZXS_ANDROID_KEY_PASSWORD:
-        required: true
 
 permissions:
   contents: read
@@ -31,7 +22,7 @@ jobs:
       - run: rustc --version
       - name: Verify and build the server, client and disk preparation tool
         run: python3 tests/run.py --suite rust
-      - name: Exercise HTTP, storage, workspace, and mobile ABI behavior
+      - name: Exercise HTTP, storage, and desktop workspace behavior
         run: python3 tests/run.py --suite integration --suite desktop --recycle-parent /dev/shm
       - uses: actions/setup-node@v4
         with:
@@ -64,107 +55,3 @@ jobs:
       - name: Restore a historical version on Windows
         if: runner.os == 'Windows'
         run: python tests/run.py --suite desktop
-      - name: Build the iOS app for the simulator
-        if: runner.os == 'macOS'
-        run: |
-          rustup target add aarch64-apple-ios-sim
-          xcodebuild -project zxs-client/apps/ios/ZXS.xcodeproj -scheme ZXS \
-            -configuration Debug -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/zxs-ios" CODE_SIGNING_ALLOWED=NO build
-          test -x "$RUNNER_TEMP/zxs-ios/Build/Products/Debug-iphonesimulator/ZXS.app/ZXS"
-      - name: Launch the iOS application on a simulator
-        if: runner.os == 'macOS'
-        run: |
-          device=$(xcrun simctl list devices available --json | python3 -c \
-            'import json, sys; print(next(d["udid"] for devices in json.load(sys.stdin)["devices"].values() for d in devices if d["name"].startswith("iPhone")))')
-          xcrun simctl boot "$device"
-          trap 'xcrun simctl shutdown "$device"' EXIT
-          xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" "$RUNNER_TEMP/zxs-ios/Build/Products/Debug-iphonesimulator/ZXS.app"
-          launched=$(xcrun simctl launch "$device" local.zxs.mobile)
-          sleep 2
-          kill -0 "${launched##*: }"
-
-  android:
-    name: Android build and runtime smoke test
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-      - name: Set up Rust for Android
-        run: |
-          rustc --version
-          rustup target add aarch64-linux-android x86_64-linux-android
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-      - name: Install the Android SDK components
-        run: |
-          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0' \
-            'ndk;27.2.12479018' 'cmake;3.22.1'
-      - name: Assemble the Android app
-        if: github.ref_type != 'tag'
-        working-directory: zxs-client/apps/android
-        run: |
-          gradle --no-daemon :app:assembleDebug
-          test -s app/build/outputs/apk/debug/app-debug.apk
-      - name: Sign and verify the Android release
-        if: github.ref_type == 'tag'
-        working-directory: zxs-client/apps/android
-        env:
-          ZXS_ANDROID_KEYSTORE_BASE64: ${{ secrets.ZXS_ANDROID_KEYSTORE_BASE64 }}
-          ZXS_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ZXS_ANDROID_KEYSTORE_PASSWORD }}
-          ZXS_ANDROID_KEY_ALIAS: ${{ secrets.ZXS_ANDROID_KEY_ALIAS }}
-          ZXS_ANDROID_KEY_PASSWORD: ${{ secrets.ZXS_ANDROID_KEY_PASSWORD }}
-        run: |
-          : "${ZXS_ANDROID_KEYSTORE_BASE64:?Configure the ZXS_ANDROID_KEYSTORE_BASE64 secret}"
-          : "${ZXS_ANDROID_KEYSTORE_PASSWORD:?Configure the ZXS_ANDROID_KEYSTORE_PASSWORD secret}"
-          : "${ZXS_ANDROID_KEY_ALIAS:?Configure the ZXS_ANDROID_KEY_ALIAS secret}"
-          : "${ZXS_ANDROID_KEY_PASSWORD:?Configure the ZXS_ANDROID_KEY_PASSWORD secret}"
-          umask 077
-          ZXS_ANDROID_KEYSTORE_PATH=$(mktemp "$RUNNER_TEMP/zxs-android.XXXXXX")
-          export ZXS_ANDROID_KEYSTORE_PATH
-          trap 'rm -f "$ZXS_ANDROID_KEYSTORE_PATH"' EXIT
-          printf '%s' "$ZXS_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ZXS_ANDROID_KEYSTORE_PATH"
-          unset ZXS_ANDROID_KEYSTORE_BASE64
-          gradle --no-daemon :app:assembleRelease
-          apk=app/build/outputs/apk/release/app-release.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk"
-          cp "$apk" "$RUNNER_TEMP/zxs-s-Android-arm64.apk"
-      - uses: actions/upload-artifact@v4
-        if: github.ref_type == 'tag'
-        with:
-          name: release-android-arm64
-          path: ${{ runner.temp }}/zxs-s-Android-arm64.apk
-          if-no-files-found: error
-      - name: Build the server and emulator APK
-        run: |
-          (cd zxs-server && cargo build --offline --locked)
-          (cd tools/zxs-prepare && cargo build --offline --locked)
-          (cd zxs-client/apps/android && gradle --no-daemon -PzxsEmulator :app:assembleDebug)
-      - name: Check Android login, upload entry, download cancellation and reconnection
-        timeout-minutes: 10
-        run: |
-          image='system-images;android-35;google_apis;x86_64'
-          sdkmanager --install emulator "$image"
-          export ANDROID_AVD_HOME="$RUNNER_TEMP/zxs-avd"
-          mkdir -p "$ANDROID_AVD_HOME"
-          avdmanager create avd --name zxs --package "$image" <<< no
-          test -f "$ANDROID_AVD_HOME/zxs.ini"
-          sudo chown "$(id -u)" /dev/kvm
-          "$ANDROID_HOME/emulator/emulator" -avd zxs -no-window -no-audio \
-            -no-snapshot -no-boot-anim -gpu swiftshader_indirect -no-metrics > "$RUNNER_TEMP/zxs-emulator.log" 2>&1 &
-          emulator_pid=$!
-          trap 'tail -40 "$RUNNER_TEMP/zxs-emulator.log"; kill "$emulator_pid" 2>/dev/null || true' EXIT
-          timeout 120s adb wait-for-device
-          until [ "$(adb shell getprop sys.boot_completed)" = 1 ]; do sleep 2; done
-          adb shell input keyevent 82
-          python3 tests/run.py --suite android --android-apk zxs-client/apps/android/app/build/outputs/apk/debug/app-debug.apk

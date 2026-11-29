@@ -1,43 +1,42 @@
-use std::{
-    path::Path,
-    sync::{Mutex, MutexGuard},
-    time::Duration,
-};
+use std::{path::Path, time::Duration};
 
-use rusqlite::{Connection, Params, Row};
+use rusqlite::{Connection, Params, Row, types::ValueRef};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::{FIND_CONTAINER, FIND_VERSIONS};
+use super::FIND_VERSIONS;
 use crate::domain::{
-    Blake3Hash, Container, ContainerId, Detail, Error, FileName, FolderPath, Result, VersionNum,
+    Blake3Hash, Container, ContainerId, Detail, Error, FileName, FolderPath, Result, Version,
+    VersionNum,
 };
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct IndexedContainer {
+struct IndexedContainer<Id, Tags> {
     #[serde(rename = "container_id")]
-    id: ContainerId,
-    tags: Vec<String>,
+    id: Id,
+    tags: Tags,
     latest_version: VersionNum,
     created_at: u64,
     updated_at: u64,
 }
 
-pub(super) fn one<T: DeserializeOwned>(
+pub(super) fn one<T>(
     conn: &Connection,
     sql: &str,
     parameters: impl Params,
+    decode: impl FnOnce(&Row<'_>) -> Result<T>,
 ) -> Result<Option<T>> {
     let mut statement = conn.prepare_cached(sql)?;
     let mut rows = statement.query(parameters)?;
-    rows.next()?.map(|row| decode_json(row, 0)).transpose()
+    rows.next()?.map(decode).transpose()
 }
 
-pub(super) fn many<T: DeserializeOwned>(
+pub(super) fn many<T>(
     conn: &Connection,
     sql: &str,
     parameters: impl Params,
     limit: usize,
+    mut decode: impl FnMut(&Row<'_>) -> Result<T>,
 ) -> Result<(Vec<T>, bool)> {
     let mut statement = conn.prepare_cached(sql)?;
     let mut rows = statement.query(parameters)?;
@@ -45,9 +44,24 @@ pub(super) fn many<T: DeserializeOwned>(
     while result.len() < limit
         && let Some(row) = rows.next()?
     {
-        result.push(decode_json(row, 0)?);
+        result.push(decode(row)?);
     }
     Ok((result, rows.next()?.is_some()))
+}
+
+pub(super) fn all<T>(
+    conn: &Connection,
+    sql: &str,
+    parameters: impl Params,
+    decode: impl FnMut(&Row<'_>) -> Result<T>,
+) -> Result<Vec<T>> {
+    conn.prepare_cached(sql)?
+        .query_and_then(parameters, decode)?
+        .collect()
+}
+
+pub(super) fn from_json<T: DeserializeOwned>(row: &Row<'_>) -> Result<T> {
+    decode_json(row, 0)
 }
 
 fn decode_json<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> Result<T> {
@@ -64,56 +78,45 @@ pub(super) fn json(value: &impl Serialize) -> Result<String> {
 
 pub(super) fn container_data(container: &Container) -> Result<String> {
     json(&IndexedContainer {
-        id: container.id.clone(),
-        tags: container.tags.clone(),
+        id: &container.id,
+        tags: &container.tags,
         latest_version: container.latest_version,
         created_at: container.created_at,
         updated_at: container.updated_at,
     })
 }
 
-pub(super) fn container(
-    conn: &Connection,
-    sql: &str,
-    parameters: impl Params,
-) -> Result<Option<Container>> {
-    let mut statement = conn.prepare_cached(sql)?;
-    let mut rows = statement.query(parameters)?;
-    rows.next()?.map(container_row).transpose()
-}
-
-pub(super) fn detail(
-    conn: &Connection,
-    id: &ContainerId,
-    check: impl FnOnce(&Container) -> Result<()>,
-) -> Result<Option<Detail>> {
-    let tx = conn.unchecked_transaction()?;
-    let Some(container) = container(&tx, FIND_CONTAINER, [id.as_str()])? else {
-        return Ok(None);
-    };
-    check(&container)?;
-    history(&tx, container).map(Some)
+pub(super) fn container(conn: &Connection, id: &ContainerId) -> Result<Option<Container>> {
+    one(conn, super::FIND_CONTAINER, [id.as_str()], container_row)
 }
 
 pub(super) fn history(conn: &Connection, container: Container) -> Result<Detail> {
-    let (versions, _) = many(conn, FIND_VERSIONS, [container.id.as_str()], usize::MAX)?;
+    let versions = all(conn, FIND_VERSIONS, [container.id.as_str()], from_json)?;
     Ok(Detail {
         container,
         versions,
     })
 }
 
-pub(super) fn location(row: &rusqlite::Row<'_>) -> Result<(FolderPath, FileName)> {
+pub(super) fn payload(row: &Row<'_>) -> Result<(FolderPath, FileName, Version)> {
+    if row.get_ref(2)? == ValueRef::Null {
+        return Err(Error::Missing("version not found"));
+    }
+    let (folder, name) = location(row)?;
+    Ok((folder, name, decode_json(row, 2)?))
+}
+
+fn location(row: &Row<'_>) -> Result<(FolderPath, FileName)> {
     Ok((
         FolderPath::parse(row.get::<_, String>(0)?)?,
         FileName::parse(row.get::<_, String>(1)?)?,
     ))
 }
 
-pub(super) fn container_row(row: &rusqlite::Row<'_>) -> Result<Container> {
+pub(super) fn container_row(row: &Row<'_>) -> Result<Container> {
     let (folder, name) = location(row)?;
     let hash = Blake3Hash::parse(row.get::<_, String>(2)?)?;
-    let metadata: IndexedContainer = decode_json(row, 3)?;
+    let metadata: IndexedContainer<ContainerId, Vec<String>> = decode_json(row, 3)?;
     Ok(Container {
         id: metadata.id,
         folder,
@@ -126,9 +129,10 @@ pub(super) fn container_row(row: &rusqlite::Row<'_>) -> Result<Container> {
     })
 }
 
-pub(super) fn open(path: &Path) -> Result<Connection> {
+pub(super) fn open(path: &Path, setup: &str) -> Result<Connection> {
     let connection = Connection::open(path)?;
     connection.busy_timeout(Duration::from_secs(5))?;
+    connection.execute_batch(setup)?;
     Ok(connection)
 }
 
@@ -138,20 +142,4 @@ pub(super) fn index_empty(connection: &Connection) -> Result<bool> {
         [],
         |row| row.get(0),
     )?)
-}
-
-pub(super) fn available_reader(
-    readers: &[Mutex<Connection>],
-    start: usize,
-) -> Result<MutexGuard<'_, Connection>> {
-    if let Some(connection) = readers
-        .iter()
-        .cycle()
-        .skip(start)
-        .take(readers.len())
-        .find_map(|reader| reader.try_lock().ok())
-    {
-        return Ok(connection);
-    }
-    readers[start].lock().map_err(|_| Error::Recovery)
 }

@@ -6,15 +6,13 @@ use std::{
 };
 
 use crate::{
-    domain::{
-        Container, Detail, DiskName, Error, FolderPath, Pending, Recycled, Result, TxId, Version,
-    },
+    domain::{Container, Detail, Error, FolderPath, Pending, Recycled, Result, TxId, Version},
     store::integrity::verified_versions,
 };
 
 use super::{
-    Layout, RecycleManifest, Store, copy_tree, copy_tree_contents, discard_temporary_dir, mkdir,
-    parent, rename, require_container, sync,
+    Layout, RecycleManifest, Store, copy_tree, copy_tree_contents, mkdir, parent, relocate,
+    remove_tree_if_present, rename, require_container, sync,
 };
 use crate::store::{DiskKind, fs_ops::write_staged_json};
 
@@ -25,12 +23,24 @@ impl Store {
     }
 
     pub fn prepare_archive(&self, tx: &TxId, entry: &Recycled, expected: &Detail) -> Result<()> {
-        let archive = Archive::new(&self.paths, tx, entry);
         let source = self.paths.container(&expected.container);
+        let incoming =
+            self.paths
+                .incoming_entry(&entry.recycle_disk, tx, &entry.recycle.recycle_id);
+        let container = incoming.join(entry.container.name.as_str());
         let copy = || {
             require_container(&source, &entry.container.id)?;
-            archive.prepare(&source)?;
-            Self::check_history(&archive.container, expected)
+            mkdir(&incoming)?;
+            copy_tree_contents(&source, &container)?;
+            write_staged_json(
+                &Layout::metadata(&incoming),
+                &RecycleManifest {
+                    recycle_id: entry.recycle.recycle_id.clone(),
+                    recycled_at: entry.recycle.recycled_at,
+                    original_name: entry.container.name.clone(),
+                },
+            )?;
+            Self::check_history(&container, expected)
         };
         match copy() {
             Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound => Err(Error::Conflict(
@@ -52,42 +62,50 @@ impl Store {
     ) -> Result<Option<PathBuf>> {
         let mut staged = Vec::new();
         for entry in entries {
-            let archive = Archive::new(&self.paths, tx, entry);
-            if !replay || !archive.published(&self.paths)? {
-                staged.push(archive);
+            let disk = &entry.recycle_disk;
+            let target = self.paths.recycled_entry(entry);
+            let incoming = self
+                .paths
+                .incoming_entry(disk, tx, &entry.recycle.recycle_id);
+            if replay {
+                self.paths.require_recycle_disk(disk)?;
+                if target.try_exists()? {
+                    let (stored, _) = Self::read_recycled(disk, &target)?;
+                    if stored.recycle.recycle_id != entry.recycle.recycle_id
+                        || stored.container.id != entry.container.id
+                    {
+                        return Err(Error::Recovery);
+                    }
+                    continue;
+                }
+                require_container(
+                    &incoming.join(entry.container.name.as_str()),
+                    &entry.container.id,
+                )?;
             }
+            staged.push((disk, incoming, target));
         }
         // The first published archive proves the source was detached.
-        let detached = if staged.len() == entries.len() {
-            Some(self.detach_source(
-                &self.paths.folder(source),
-                &self.paths.data_disk(source)?,
-                tx,
-            )?)
-        } else {
-            None
-        };
+        let detached = (staged.len() == entries.len())
+            .then(|| self.detach_source(source, tx))
+            .transpose()?;
         let mut disks = BTreeSet::new();
-        for archive in staged {
-            fs::rename(&archive.incoming, &archive.final_path)?;
-            disks.insert(&archive.entry.recycle_disk);
+        for (disk, source, target) in staged {
+            fs::rename(source, target)?;
+            disks.insert(disk);
         }
         for disk in disks {
             sync(&self.paths.disk_root(DiskKind::Recycle, disk))?;
-            sync(&self.paths.incoming_operation(disk, tx))?;
+            sync(&self.paths.stage(DiskKind::Recycle, disk, tx))?;
         }
         Ok(detached)
     }
 
-    pub(super) fn detach_source(
-        &self,
-        source: &Path,
-        disk: &DiskName,
-        tx: &TxId,
-    ) -> Result<PathBuf> {
-        let detached = self.paths.live_trash(disk, tx);
+    pub(super) fn detach_source(&self, source: &FolderPath, tx: &TxId) -> Result<PathBuf> {
+        let disk = self.paths.data_disk(source)?;
+        let detached = self.paths.trash(DiskKind::Data, &disk, tx);
         if !detached.try_exists()? {
-            rename(source, &detached)?;
+            rename(&self.paths.folder(source), &detached)?;
         }
         Ok(detached)
     }
@@ -95,7 +113,7 @@ impl Store {
     pub fn finish(paths: Vec<PathBuf>) {
         use rayon::prelude::*;
         paths.into_par_iter().for_each(|path| {
-            if let Err(error) = discard_temporary_dir(&path) {
+            if let Err(error) = remove_tree_if_present(&path) {
                 tracing::warn!(path = %path.display(), %error, "temporary storage cleanup deferred");
             }
         });
@@ -103,7 +121,7 @@ impl Store {
 
     pub fn prepare_restore(&self, entry: &Recycled, copied: &Path) -> Result<Vec<Version>> {
         let batch = self.paths.recycled_entry(entry);
-        let source = Layout::recycled_container(&batch, &entry.container.name);
+        let source = batch.join(entry.container.name.as_str());
         copy_tree(&source, copied)?;
         let metadata = require_container(copied, &entry.container.id)?;
         if metadata.latest_version != entry.container.latest_version {
@@ -119,34 +137,27 @@ impl Store {
         tx: &TxId,
     ) -> Result<Option<PathBuf>> {
         let disk = self.paths.data_disk(&container.folder)?;
-        let destination = self.paths.container(container);
         let source = self.paths.staged_tree(&disk, tx);
-        if destination.try_exists()? {
-            if source.try_exists()? {
-                return Err(Error::Recovery);
-            }
-            Self::check_metadata(&destination, container)?;
-            return Ok(None);
-        }
-        Self::check_metadata(&source, container)?;
-        mkdir(parent(&destination)?)?;
-        let detached = self.trash_entry(entry, tx)?;
-        rename(&source, &destination)?;
-        Ok(Some(detached))
+        relocate(
+            &source,
+            &self.paths.container(container),
+            |path| Self::check_metadata(path, container),
+            || self.trash_entry(entry, tx).map(Some),
+        )
     }
 
     pub(super) fn detach_all(&self, op: &TxId, entries: &[Recycled]) -> Result<Vec<PathBuf>> {
         let mut disks = BTreeSet::new();
         for entry in entries {
             if disks.insert(&entry.recycle_disk) {
-                mkdir(&self.paths.trash(&entry.recycle_disk, op))?;
+                mkdir(&self.paths.trash(DiskKind::Recycle, &entry.recycle_disk, op))?;
             }
             let source = self.paths.recycled_entry(entry);
             fs::rename(source, self.paths.trash_entry(op, entry))?;
         }
         let mut cleanup = Vec::with_capacity(disks.len());
         for disk in disks {
-            let trash = self.paths.trash(disk, op);
+            let trash = self.paths.trash(DiskKind::Recycle, disk, op);
             sync(&trash)?;
             sync(&self.paths.disk_root(DiskKind::Recycle, disk))?;
             cleanup.push(trash);
@@ -162,53 +173,6 @@ impl Store {
             mkdir(parent(&destination)?)?;
             rename(&source, &destination)?;
         }
-        Ok(self.paths.trash(&entry.recycle_disk, op))
-    }
-}
-
-struct Archive<'a> {
-    entry: &'a Recycled,
-    incoming: PathBuf,
-    final_path: PathBuf,
-    container: PathBuf,
-}
-
-impl<'a> Archive<'a> {
-    fn new(layout: &Layout, op: &TxId, entry: &'a Recycled) -> Self {
-        let incoming = layout.incoming_entry(&entry.recycle_disk, op, &entry.recycle.recycle_id);
-        Self {
-            entry,
-            container: Layout::recycled_container(&incoming, &entry.container.name),
-            incoming,
-            final_path: layout.recycled_entry(entry),
-        }
-    }
-
-    fn published(&self, layout: &Layout) -> Result<bool> {
-        layout.require_recycle_disk(&self.entry.recycle_disk)?;
-        if !self.final_path.try_exists()? {
-            require_container(&self.container, &self.entry.container.id)?;
-            return Ok(false);
-        }
-        let (stored, _) = Store::read_recycled(&self.entry.recycle_disk, &self.final_path)?;
-        if stored.recycle.recycle_id != self.entry.recycle.recycle_id
-            || stored.container.id != self.entry.container.id
-        {
-            return Err(Error::Recovery);
-        }
-        Ok(true)
-    }
-
-    fn prepare(&self, source: &Path) -> Result<()> {
-        mkdir(&self.incoming)?;
-        copy_tree_contents(source, &self.container)?;
-        write_staged_json(
-            &Layout::metadata(&self.incoming),
-            &RecycleManifest {
-                recycle_id: self.entry.recycle.recycle_id.clone(),
-                recycled_at: self.entry.recycle.recycled_at,
-                original_name: self.entry.container.name.clone(),
-            },
-        )
+        Ok(self.paths.trash(DiskKind::Recycle, &entry.recycle_disk, op))
     }
 }

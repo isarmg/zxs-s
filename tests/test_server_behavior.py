@@ -3,7 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 import json
-from shutil import copytree, which
+from shutil import copytree
 import socket
 import sqlite3
 import subprocess
@@ -12,7 +12,7 @@ from time import monotonic, sleep, time
 from unittest import skipUnless
 from urllib.parse import unquote
 
-from behavior_support import ServerCase
+from behavior_support import ServerCase, tracing_available
 from smoke import EMPTY_HASH, PASSWORD, SERVER, context_connection, upload_headers
 
 
@@ -122,7 +122,12 @@ class ServerBehavior(ServerCase):
                 self.assertEqual(found, expected)
                 self.assertEqual(reply.get("Content-Range"), span)
                 self.assertEqual(reply["ETag"], f'"{commit["version"]["blake3"]}"')
+                self.assertEqual(reply["Accept-Ranges"], "bytes")
+                self.assertEqual(reply["Cache-Control"], "private, no-store")
+                self.assertEqual(reply["Referrer-Policy"], "no-referrer")
+                self.assertEqual(reply["X-Content-Type-Options"], "nosniff")
                 if length is not None:
+                    self.assertEqual(reply["Content-Type"], "application/octet-stream")
                     self.assertEqual(reply["Content-Length"], length)
                     self.assertTrue(unquote(reply["Content-Disposition"]).endswith("原件 1.txt"))
         t.http("PATCH", container, 200, {"folder": "/disk1/Archive/Reports", "name": "current.pdf"})
@@ -132,7 +137,8 @@ class ServerBehavior(ServerCase):
         self.assertTrue(unquote(headers["Content-Disposition"]).endswith("原件 1.txt"))
         self.assertEqual(headers["ETag"], f'"{commit["version"]["blake3"]}"')
         found, headers = t.http("GET", container + "/versions/2/payload", 200)
-        self.assertEqual((found, headers["Content-Type"]), (b"second version", "application/pdf"))
+        self.assertEqual((found, headers["Content-Type"]), (b"second version", "application/octet-stream"))
+        self.assertTrue(unquote(headers["Content-Disposition"]).endswith("current.pdf"))
         missing, _ = t.http("GET", container + "/versions/3/payload", 404)
         self.assertEqual(missing, {"code": "not_found", "message": "version not found"})
         missing, _ = t.http("GET", f"/containers/{'0' * 32}/versions/1/payload", 404)
@@ -141,6 +147,7 @@ class ServerBehavior(ServerCase):
         path = f"/containers/{empty['container']['container_id']}/versions/1/payload"
         found, headers = t.http("GET", path, 200)
         self.assertEqual((found, headers["Content-Length"]), (b"", "0"))
+        self.assertEqual(headers["Content-Type"], "application/octet-stream")
         self.assertEqual(t.http("GET", path, 416, headers={"Range": "bytes=0-0"})[1]["Content-Range"],
                          "bytes */0")
 
@@ -724,7 +731,7 @@ class ServerBehavior(ServerCase):
         self.assertFalse((t.data / "disk2/report.txt").exists())
         self.assertEqual(list((t.data / "disk2/.zxs/staging").iterdir()), [])
 
-    @skipUnless(which("strace"), "strace is required for replay sync failure injection")
+    @skipUnless(tracing_available(), "working strace is required for replay sync failure injection")
     def test_restore_replay_keeps_both_copies_if_mount_sync_fails(self):
         t = self.zxs
         name = "note.txt"
@@ -921,7 +928,7 @@ class ServerBehavior(ServerCase):
         original = t.archived(retained) / "kept.txt/v000001/kept.txt"
         self.assertEqual(original.read_bytes(), b"kept.txt")
 
-    @skipUnless(which("strace"), "strace is required for journal sync failure injection")
+    @skipUnless(tracing_available(), "working strace is required for journal sync failure injection")
     def test_restart_syncs_system_journal_before_discarding_staged_copies(self):
         t = self.zxs
         t.stop()

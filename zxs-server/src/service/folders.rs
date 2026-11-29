@@ -6,8 +6,8 @@ use crate::{
 };
 
 use super::{
-    Change, FolderPath, Pending, Result, StageGuard, State, invalid, new_tx_id, now,
-    publication::Prepared, writes::FolderOperation,
+    Change, FolderPath, Result, StageGuard, State, invalid, new_tx_id, now, publication::Prepared,
+    writes::FolderOperation,
 };
 
 impl State {
@@ -24,24 +24,23 @@ impl State {
             _ => return Err(invalid("expected a folder operation")),
         };
         self.folder_disk(folder)?;
-        let _write = self.writes.admit(&tx_id, &[folder])?;
+        let write = self.writes.admit(&tx_id, &[folder])?;
         let result = Folder {
             folder: folder.clone(),
         };
-        let created = self.serialize_publication(|| {
+        self.publish(write, || {
             if create {
                 if self.db.has_folder(&result.folder)? {
-                    return Ok(false);
+                    return Ok(((result, false), Vec::new()));
                 }
                 self.db.check_new_folder(&result.folder)?;
             } else {
                 self.db.check_delete_folder(&result.folder)?;
                 self.store.check_empty_folder(&result.folder)?;
             }
-            self.transact(&Pending { tx_id, change }, &mut [], Prepared::None)?;
-            Ok(create)
-        })?;
-        Ok((result, created))
+            let cleanup = self.transact(tx_id, change, &mut [], Prepared::None)?;
+            Ok(((result, create), cleanup))
+        })
     }
 
     pub fn move_folder(&self, movement: FolderMove) -> Result<Folder> {
@@ -66,10 +65,11 @@ impl State {
             (self.writes.admit(&tx_id, &[from, to])?, None)
         };
         let FolderMove { from, to } = movement;
-        let cleanup = self.serialize_publication(|| {
+        let result = Folder { folder: to.clone() };
+        self.publish((frozen, write), || {
             if from == to {
                 self.db.require_folder(&from)?;
-                return Ok(Vec::new());
+                return Ok((result, Vec::new()));
             }
             if cross_disk {
                 self.db.check_new_folder(&to)?;
@@ -79,20 +79,14 @@ impl State {
             if self.store.paths.folder(&to).try_exists()? {
                 return Err(Error::Conflict("target already exists on disk".into()));
             }
-            let pending = Pending {
-                tx_id,
-                change: Change::MoveFolder {
-                    from,
-                    to: to.clone(),
-                    staged: cross_disk,
-                },
+            let change = Change::MoveFolder {
+                from,
+                to,
+                staged: cross_disk,
             };
-            self.transact(&pending, stage.as_mut_slice(), Prepared::None)
-        });
-        drop(frozen);
-        drop(write);
-        Store::finish(cleanup?);
-        Ok(Folder { folder: to })
+            let cleanup = self.transact(tx_id, change, stage.as_mut_slice(), Prepared::None)?;
+            Ok((result, cleanup))
+        })
     }
 
     fn copy_folder(
@@ -165,17 +159,13 @@ impl State {
         let frozen = self.writes.freeze(&folder, FolderOperation::Recycle)?;
         let tx_id = new_tx_id()?;
         let archives = self.prepare_recycle_tree(&folder, &tx_id, &mut stages)?;
-        let pending = Pending {
-            tx_id,
-            change: Change::RecycleTree {
-                folder: folder.clone(),
-            },
+        let change = Change::RecycleTree {
+            folder: folder.clone(),
         };
-        let cleanup = self.serialize_publication(|| {
-            self.transact(&pending, &mut stages, Prepared::Archives(&archives))
-        });
-        drop(frozen);
-        Store::finish(cleanup?);
-        Ok(Folder { folder })
+        self.publish(frozen, || {
+            let cleanup =
+                self.transact(tx_id, change, &mut stages, Prepared::Archives(&archives))?;
+            Ok((Folder { folder }, cleanup))
+        })
     }
 }

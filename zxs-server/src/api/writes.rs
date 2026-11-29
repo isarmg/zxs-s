@@ -5,9 +5,12 @@ use zeroize::Zeroizing;
 
 use super::{
     Arc, AxState, Blake3Hash, ContainerId, HeaderMap, Json, METADATA_LIMIT, Path, Query, RecycleId,
-    Response, Result, Shared, StatusCode, VersionNum, blocking, invalid, token,
+    Response, Result, Shared, StatusCode, VersionNum, blocking, header, invalid, token,
 };
-use crate::service::{UploadHeaders, UploadIntent};
+use crate::{
+    domain::{Commit, Container, Patch, Recycled, Restore},
+    service::{UploadHeaders, UploadIntent},
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,40 +24,26 @@ pub async fn login(
 ) -> Result<Response> {
     let password = Zeroizing::new(checked(request)?.password);
     let session = blocking(move || state.login(&password)).await?;
-    Ok(super::session_response(session))
+    Ok((
+        StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(session),
+    )
+        .into_response())
 }
 
-pub async fn logout(AxState(state): AxState<Shared>, headers: HeaderMap) -> Result<Response> {
+pub async fn logout(AxState(state): AxState<Shared>, headers: HeaderMap) -> Result<StatusCode> {
     state.logout(&token(&headers)?)?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-pub async fn create(
-    AxState(state): AxState<Shared>,
-    headers: HeaderMap,
-    body: Body,
-) -> Result<Response> {
-    let intent = UploadIntent::Create(params(&headers)?);
-    upload(state, intent, &headers, body).await
-}
-
-pub async fn append(
-    AxState(state): AxState<Shared>,
-    Path(id): Path<ContainerId>,
-    headers: HeaderMap,
-    body: Body,
-) -> Result<Response> {
-    let intent = UploadIntent::Append(id, params(&headers)?);
-    upload(state, intent, &headers, body).await
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn patch(
     AxState(state): AxState<Shared>,
     Path(id): Path<ContainerId>,
-    body: ResultJson<crate::domain::Patch>,
-) -> Result<Response> {
+    body: ResultJson<Patch>,
+) -> Result<Json<Container>> {
     let patch = checked(body)?;
-    Ok(Json(blocking(move || state.patch(&id, patch)).await?).into_response())
+    blocking(move || state.patch(&id, patch)).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -67,46 +56,49 @@ pub async fn recycle(
     AxState(state): AxState<Shared>,
     Path(id): Path<ContainerId>,
     Query(guard): Query<RecycleGuard>,
-) -> Result<Response> {
-    Ok(Json(blocking(move || state.recycle(&id, guard.expected_version)).await?).into_response())
+) -> Result<Json<Recycled>> {
+    blocking(move || state.recycle(&id, guard.expected_version))
+        .await
+        .map(Json)
 }
 
 pub async fn restore(
     AxState(state): AxState<Shared>,
     Path(id): Path<RecycleId>,
-    body: ResultJson<crate::domain::Restore>,
-) -> Result<Response> {
+    body: ResultJson<Restore>,
+) -> Result<Json<Container>> {
     let restore = checked(body)?;
-    Ok(Json(blocking(move || state.restore(&id, restore)).await?).into_response())
+    blocking(move || state.restore(&id, restore))
+        .await
+        .map(Json)
 }
 
-pub async fn purge(AxState(state): AxState<Shared>, Path(id): Path<RecycleId>) -> Result<Response> {
-    delete(state, Some(id)).await
+pub async fn purge(
+    AxState(state): AxState<Shared>,
+    id: Option<Path<RecycleId>>,
+) -> Result<Json<serde_json::Value>> {
+    let purged = blocking(move || state.purge(id.as_deref())).await?;
+    Ok(Json(serde_json::json!({"purged": purged})))
 }
 
-pub async fn purge_all(AxState(state): AxState<Shared>) -> Result<Response> {
-    delete(state, None).await
-}
-
-async fn delete(state: Shared, id: Option<RecycleId>) -> Result<Response> {
-    let purged = blocking(move || state.purge(id.as_ref())).await?;
-    Ok(Json(serde_json::json!({"purged": purged})).into_response())
-}
-
-async fn upload(
-    state: Shared,
-    intent: UploadIntent,
-    headers: &HeaderMap,
+pub async fn upload(
+    AxState(state): AxState<Shared>,
+    id: Option<Path<ContainerId>>,
+    headers: HeaderMap,
     body: Body,
-) -> Result<Response> {
+) -> Result<(StatusCode, Json<Commit>)> {
+    let intent = match id {
+        Some(Path(id)) => UploadIntent::Append(id, params(&headers)?),
+        None => UploadIntent::Create(params(&headers)?),
+    };
     let hash = headers
         .contains_key("zxs-blake3")
-        .then(|| Blake3Hash::parse(required(headers, "zxs-blake3")?))
+        .then(|| Blake3Hash::parse(required(&headers, "zxs-blake3")?))
         .transpose()?;
-    let size = required(headers, "content-length")?
+    let size = required(&headers, "content-length")?
         .parse()
         .map_err(|_| invalid("invalid Content-Length"))?;
-    if !required(headers, "content-type")?.eq_ignore_ascii_case("application/octet-stream") {
+    if !required(&headers, "content-type")?.eq_ignore_ascii_case("application/octet-stream") {
         return Err(invalid("upload requires application/octet-stream"));
     }
     let mut upload = {
@@ -123,14 +115,13 @@ async fn upload(
         blocking(move || {
             let result = upload.receive(receiver);
             drop(permit);
-            result?;
-            Ok(upload)
+            result.map(|()| upload)
         })
     );
     input?;
     let upload = output?;
     let commit = blocking(move || state.finish_upload(*upload)).await?;
-    Ok((StatusCode::CREATED, Json(commit)).into_response())
+    Ok((StatusCode::CREATED, Json(commit)))
 }
 
 fn required<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str> {

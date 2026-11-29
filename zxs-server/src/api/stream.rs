@@ -25,37 +25,27 @@ pub async fn feed(mut body: Body, sender: Sender<Vec<u8>>, size: u64) -> Result<
         () = sender.closed() => return Ok(()),
     } {
         let frame = frame.map_err(|error| invalid(format!("upload body: {error}")))?;
-        if let Ok(bytes) = frame.into_data()
-            && !send_blocks(&mut buffer, &sender, &bytes, capacity).await
-        {
-            return Ok(());
+        let Ok(bytes) = frame.into_data() else {
+            continue;
+        };
+        let mut bytes = bytes.as_ref();
+        while !bytes.is_empty() {
+            if buffer.capacity() == 0 {
+                buffer.reserve_exact(capacity);
+            }
+            let count = bytes.len().min(BUFFER - buffer.len());
+            let (chunk, remaining) = bytes.split_at(count);
+            buffer.extend_from_slice(chunk);
+            bytes = remaining;
+            if buffer.len() == BUFFER && sender.send(std::mem::take(&mut buffer)).await.is_err() {
+                return Ok(());
+            }
         }
     }
     if !buffer.is_empty() {
         let _ = sender.send(buffer).await;
     }
     Ok(())
-}
-
-async fn send_blocks(
-    buffer: &mut Vec<u8>,
-    sender: &Sender<Vec<u8>>,
-    mut bytes: &[u8],
-    capacity: usize,
-) -> bool {
-    while !bytes.is_empty() {
-        if buffer.capacity() == 0 {
-            buffer.reserve_exact(capacity);
-        }
-        let count = bytes.len().min(BUFFER - buffer.len());
-        let (chunk, remaining) = bytes.split_at(count);
-        buffer.extend_from_slice(chunk);
-        bytes = remaining;
-        if buffer.len() == BUFFER && sender.send(std::mem::take(buffer)).await.is_err() {
-            return false;
-        }
-    }
-    true
 }
 
 type Chunk = io::Result<Bytes>;

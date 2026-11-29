@@ -1,5 +1,4 @@
 use std::{
-    fs,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
@@ -9,7 +8,7 @@ use crate::{
     store::StageGuard,
 };
 
-use super::{Store, copy_tree, mkdir, parent, rename};
+use super::{Store, copy_tree, relocate, require_directory};
 
 impl Store {
     // Return a partial stage so the caller can release its write permit before cleanup.
@@ -44,27 +43,13 @@ impl Store {
         to: &FolderPath,
         tx: &TxId,
     ) -> Result<Option<PathBuf>> {
-        let disk = self.paths.data_disk(to)?;
-        let staged = self.paths.staged_tree(&disk, tx);
+        let staged = self.paths.staged_tree(&self.paths.data_disk(to)?, tx);
         let target = self.paths.folder(to);
-        let tree = match fs::symlink_metadata(&staged) {
-            Ok(tree) => tree,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                if !fs::symlink_metadata(&target)?.is_dir() {
-                    return Err(Error::Recovery);
-                }
-                return Ok(None);
-            }
-            Err(error) => return Err(error.into()),
-        };
-        if !tree.is_dir() || target.try_exists()? {
-            return Err(Error::Recovery);
-        }
-        mkdir(parent(&target)?)?;
-        // With the copy ready, retire the old path before the target becomes visible.
-        let detached =
-            self.detach_source(&self.paths.folder(from), &self.paths.data_disk(from)?, tx)?;
-        rename(&staged, &target)?;
-        Ok(Some(detached))
+        relocate(
+            &staged,
+            &target,
+            |path| require_directory(path, true),
+            || self.detach_source(from, tx).map(Some),
+        )
     }
 }

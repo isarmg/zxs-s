@@ -844,12 +844,3 @@ dependencies = [
  "winsafe",
  "zip",
 ]
-
-[[package]]
-name = "zxs-ffi"
-version = "0.1.14"
-dependencies = [
- "serde",
- "serde_json",
- "zxs-core",
-]

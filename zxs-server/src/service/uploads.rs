@@ -4,8 +4,8 @@ use tokio::sync::mpsc::Receiver;
 
 use super::{
     Blake3Hash, Change, Commit, Container, ContainerId, Error, File, NewContainer, NewVersion,
-    Pending, Result, StageGuard, State, Store, TxId, Version, VersionNum, new_container_id,
-    new_tx_id, normalize_tags, now, publication::Prepared, writes::WritePermit,
+    Result, StageGuard, State, TxId, Version, VersionNum, new_container_id, new_tx_id,
+    normalize_tags, now, publication::Prepared, writes::WritePermit,
 };
 
 pub enum UploadIntent {
@@ -120,31 +120,31 @@ impl State {
     }
 
     pub fn finish_upload(&self, mut upload: Upload) -> Result<Commit> {
-        let version = upload.metadata(now())?;
+        let version = Version {
+            number: upload.next,
+            created_at: now(),
+            name_at_commit: upload.container.name.clone(),
+            size: upload.headers.size,
+            blake3: upload.headers.hash.take().ok_or(Error::Recovery)?,
+        };
         upload.staging.save_version(&version)?;
-        let published = self.serialize_publication(|| {
+        self.publish(upload.write, || {
             let mut container = self.publication_target(&upload.container, &upload.base)?;
             container.latest_version = upload.next;
             container.latest_blake3 = Some(version.blake3.clone());
             container.updated_at = now();
             let commit = Commit { container, version };
-            let pending = Pending {
-                tx_id: upload.tx_id,
-                change: Change::Publish {
-                    commit: Box::new(commit.clone()),
-                },
+            let change = Change::Publish {
+                commit: Box::new(commit.clone()),
             };
             let cleanup = self.transact(
-                &pending,
+                upload.tx_id,
+                change,
                 std::slice::from_mut(&mut upload.staging),
                 Prepared::None,
             )?;
             Ok((commit, cleanup))
-        });
-        drop(upload.write);
-        let (commit, cleanup) = published?;
-        Store::finish(cleanup);
-        Ok(commit)
+        })
     }
 
     fn publication_target(&self, container: &Container, base: &Base) -> Result<Container> {
@@ -177,16 +177,6 @@ pub(super) fn check_expected(latest: VersionNum, expected: VersionNum) -> Result
 }
 
 impl Upload {
-    fn metadata(&self, stamp: u64) -> Result<Version> {
-        Ok(Version {
-            number: self.next,
-            created_at: stamp,
-            name_at_commit: self.container.name.clone(),
-            size: self.headers.size,
-            blake3: self.headers.hash.clone().ok_or(Error::Recovery)?,
-        })
-    }
-
     pub fn receive(&mut self, chunks: Receiver<Vec<u8>>) -> Result<()> {
         let path = self.staging.payload(&self.container.name);
         self.headers.hash = Some(transfer::receive(

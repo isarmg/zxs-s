@@ -12,8 +12,8 @@ use std::{
 use rayon::prelude::*;
 
 use super::{
-    Change, ContainerId, File, FileName, FolderPath, NewContainer, Pending, Result, State, Store,
-    invalid, new_tx_id, publication::Prepared,
+    Change, ContainerId, File, FileName, FolderPath, NewContainer, Result, State, Store, invalid,
+    new_tx_id, publication::Prepared,
 };
 
 impl State {
@@ -24,16 +24,16 @@ impl State {
         }
         let mut removed = 0;
         for (id, first_retained_version, to_remove) in candidates {
-            let pending = Pending {
-                tx_id: new_tx_id()?,
-                change: Change::Prune {
-                    container: self.container(&id)?,
-                    first_retained_version,
-                },
+            let change = Change::Prune {
+                container: self.container(&id)?,
+                first_retained_version,
             };
-            let cleanup =
-                self.serialize_publication(|| self.transact(&pending, &mut [], Prepared::None))?;
-            Store::finish(cleanup);
+            self.publish((), || {
+                Ok((
+                    (),
+                    self.transact(new_tx_id()?, change, &mut [], Prepared::None)?,
+                ))
+            })?;
             removed += to_remove;
         }
         Ok(removed)
@@ -71,25 +71,20 @@ pub fn verify(store: &Store) -> Result<usize> {
     let archives = archives
         .par_iter()
         .map(|(disk, path)| verify_count(path, store.verify_archive(disk, path)));
-    let (count, damaged) = live.chain(archives).reduce(
-        || (0, 0),
-        |(count, damaged), (checked, errors)| (count + checked, damaged + errors),
-    );
-    if damaged != 0 {
-        return Err(invalid("storage includes damaged containers"));
-    }
+    let count = live
+        .chain(archives)
+        .reduce(|| Some(0), |left, right| Some(left? + right?))
+        .ok_or_else(|| invalid("storage includes damaged containers"))?;
     store.check_indexed_paths()?;
     Ok(count)
 }
 
-fn verify_count(path: &Path, result: Result<usize>) -> (usize, usize) {
-    match result {
-        Ok(count) => (count, 0),
-        Err(error) => {
+fn verify_count(path: &Path, result: Result<usize>) -> Option<usize> {
+    result
+        .inspect_err(|error| {
             tracing::error!(path = %path.display(), %error, "container verification failed");
-            (0, 1)
-        }
-    }
+        })
+        .ok()
 }
 
 #[derive(Default)]
@@ -160,9 +155,12 @@ mod tests {
         os::unix::{ffi::OsStrExt, fs::symlink},
     };
 
-    use crate::{domain::Error, test_support::TestDir};
+    use crate::{
+        domain::{Error, Pending},
+        test_support::TestDir,
+    };
 
-    use super::{Change, FolderPath, Import, Pending, Result, collect, fs, new_tx_id, verify};
+    use super::{Change, FolderPath, Import, Result, collect, fs, new_tx_id, verify};
 
     #[test]
     fn verify_keeps_unfinished_storage_and_reports_pending_transactions() -> Result<()> {

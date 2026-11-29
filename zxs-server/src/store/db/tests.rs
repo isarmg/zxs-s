@@ -11,8 +11,7 @@ use crate::{
 };
 
 use super::{
-    Db, LIST_CONTAINERS, SCHEMA, SUBTREE_CONTAINERS, apply_change, container_listing,
-    put_container_with_ancestors,
+    Db, LIST_CONTAINERS, SCHEMA, SUBTREE_CONTAINERS, add_container, apply_change, container_listing,
 };
 
 fn listing_fixture() -> Result<Connection> {
@@ -45,7 +44,7 @@ fn rename_does_not_rewrite_unchanged_tags() -> Result<()> {
         created_at: 1,
         updated_at: 1,
     };
-    put_container_with_ancestors(&tx, &previous)?;
+    add_container(&tx, &previous, true)?;
     let changes = tx.total_changes();
     let container = Container {
         name: FileName::parse("new.txt")?,
@@ -66,6 +65,64 @@ fn rename_does_not_rewrite_unchanged_tags() -> Result<()> {
         tx.query_row("SELECT count(*) FROM tags", [], |r| r.get::<_, u64>(0))?,
         2
     );
+    Ok(())
+}
+
+#[test]
+fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<()> {
+    let connection = Connection::open_in_memory()?;
+    connection.execute_batch(SCHEMA)?;
+    let tx = connection.unchecked_transaction()?;
+    let folder = FolderPath::parse("/disk/Work")?;
+    let id = ContainerId::parse("a".repeat(32))?;
+    add_container(
+        &tx,
+        &Container {
+            id: id.clone(),
+            folder: folder.clone(),
+            name: FileName::parse("Report.txt")?,
+            tags: Vec::new(),
+            latest_version: VersionNum::FIRST,
+            latest_blake3: Some(Blake3Hash::parse("b".repeat(64))?),
+            created_at: 1,
+            updated_at: 1,
+        },
+        true,
+    )?;
+    let alias = FolderPath::parse("/disk/Work/report.TXT")?;
+    let expected = "the path is occupied by a container: /disk/Work/Report.txt";
+    assert!(matches!(super::paths::container_slot(&tx, &alias, None),
+        Err(Error::Conflict(message)) if message == expected));
+    assert!(matches!(super::paths::folder_target(&tx, &alias, None),
+        Err(Error::Conflict(message)) if message == expected));
+    assert!(
+        matches!(super::paths::folder_target(&tx, &alias.child("child")?, None),
+        Err(Error::Conflict(message)) if message == "a container occupies ancestor /disk/Work/Report.txt")
+    );
+    super::paths::container_slot(&tx, &alias, Some(&id))?;
+
+    let renamed = FolderPath::parse("/disk/work")?;
+    assert!(matches!(super::paths::folder_target(&tx, &renamed, None),
+        Err(Error::Conflict(message)) if message == "folder already exists as /disk/Work"));
+    assert!(
+        matches!(super::paths::container_slot(&tx, &renamed, Some(&id)),
+        Err(Error::Conflict(message)) if message == "the path is occupied by folder /disk/Work")
+    );
+    super::paths::folder_target(&tx, &renamed, Some(&folder))?;
+    Ok(())
+}
+
+#[test]
+fn pagination_peeks_at_the_next_row_without_decoding_it() -> Result<()> {
+    let connection = Connection::open_in_memory()?;
+    let sql = "SELECT '1' AS data UNION ALL SELECT 'not JSON'";
+    let (page, more) = super::rows::many(&connection, sql, [], 1, super::rows::from_json::<u32>)?;
+    assert_eq!(page, vec![1]);
+    assert!(more);
+    assert!(matches!(
+        super::rows::all(&connection, sql, [], super::rows::from_json::<u32>),
+        Err(Error::Json(_))
+    ));
     Ok(())
 }
 

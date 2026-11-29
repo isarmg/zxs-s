@@ -1,31 +1,18 @@
-use axum::{body::Body, http::HeaderValue};
+use axum::{
+    body::Body,
+    http::{HeaderValue, Method},
+};
 
 use super::{
     Arc, AxState, ContainerId, Error, FileName, HeaderMap, Path, Response, Result, Shared,
-    StatusCode, VersionNum, blocking, header, media_type,
+    StatusCode, VersionNum, blocking, header,
 };
 
-pub async fn get(
+pub async fn send(
     AxState(state): AxState<Shared>,
-    Path(path): Path<(ContainerId, VersionNum)>,
+    Path((id, number)): Path<(ContainerId, VersionNum)>,
+    method: Method,
     headers: HeaderMap,
-) -> Result<Response> {
-    send(state, path, headers, false).await
-}
-
-pub async fn head(
-    AxState(state): AxState<Shared>,
-    Path(path): Path<(ContainerId, VersionNum)>,
-    headers: HeaderMap,
-) -> Result<Response> {
-    send(state, path, headers, true).await
-}
-
-async fn send(
-    state: Shared,
-    (id, number): (ContainerId, VersionNum),
-    headers: HeaderMap,
-    head: bool,
 ) -> Result<Response> {
     let (version, file) = {
         let state = Arc::clone(&state);
@@ -61,7 +48,7 @@ async fn send(
     set(
         &mut response,
         header::CONTENT_TYPE,
-        media_type(&version.name_at_commit),
+        "application/octet-stream",
     )?;
     set(&mut response, header::CONTENT_LENGTH, &length.to_string())?;
     set(
@@ -69,7 +56,7 @@ async fn send(
         header::CONTENT_DISPOSITION,
         &disposition(&version.name_at_commit),
     )?;
-    if !head && length > 0 {
+    if method == Method::GET && length > 0 {
         let permit = state.transfer(Some(length)).await?;
         *response.body_mut() = super::stream::download(file, start, length, permit);
     }
@@ -93,29 +80,16 @@ fn range(headers: &HeaderMap, size: u64) -> std::result::Result<Option<(u64, u64
     if !unit.eq_ignore_ascii_case("bytes") {
         return Ok(None);
     }
-    if size == 0 || value.contains(',') {
-        return Err(());
-    }
+    let last = size.checked_sub(1).ok_or(())?;
     let (left, right) = value.split_once('-').ok_or(())?;
-    if left.is_empty() {
-        let suffix = number(right)?;
-        return if suffix == 0 {
-            Err(())
-        } else {
-            Ok(Some((size.saturating_sub(suffix), size - 1)))
-        };
-    }
-    let start = number(left)?;
-    let end = if right.is_empty() {
-        size - 1
+    let (start, end) = if left.is_empty() {
+        (size.saturating_sub(number(right)?), last)
+    } else if right.is_empty() {
+        (number(left)?, last)
     } else {
-        number(right)?.min(size - 1)
+        (number(left)?, number(right)?.min(last))
     };
-    if start > end {
-        Err(())
-    } else {
-        Ok(Some((start, end)))
-    }
+    (start <= end).then_some(Some((start, end))).ok_or(())
 }
 
 fn number(text: &str) -> std::result::Result<u64, ()> {

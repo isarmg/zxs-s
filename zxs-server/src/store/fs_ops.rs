@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::{Layout, RegisteredDisk};
+use super::{DiskKind, Layout, RegisteredDisk};
 use crate::domain::{
     Container, ContainerMeta, Detail, DiskName, Error, FileName, METADATA_LIMIT, Recycled, Result,
     TxId, Version, VersionNum, invalid, normalize_tags,
@@ -29,12 +29,10 @@ pub struct Store {
 
 impl Store {
     pub fn lock(&self) -> Result<File> {
-        let file = OpenOptions::new()
+        let file = private_output()
             .read(true)
-            .write(true)
             .create(true)
             .truncate(false)
-            .mode(0o600)
             .open(self.paths.lock())?;
         match file.try_lock() {
             Ok(()) => Ok(file),
@@ -60,11 +58,11 @@ impl Store {
 
     pub fn save_config(&self, config: &Config) -> Result<()> {
         let text = toml::to_string(config).map_err(|err| Error::Config(err.to_string()))?;
-        atomic_bytes(&self.paths.config(), text.as_bytes())
+        atomic_bytes_limited(&self.paths.config(), text.as_bytes(), METADATA_LIMIT)
     }
 
     pub fn stage(&self, disk: &DiskName, tx: &TxId) -> Result<StageGuard> {
-        StageGuard::create(self.paths.staging(disk, tx))
+        StageGuard::create(self.paths.stage(DiskKind::Data, disk, tx))
     }
 
     pub fn stage_upload(&self, disk: &DiskName, tx: &TxId) -> Result<StageGuard> {
@@ -74,15 +72,13 @@ impl Store {
     }
 
     pub fn stage_recycle(&self, disk: &DiskName, tx: &TxId) -> Result<StageGuard> {
-        StageGuard::create(self.paths.incoming_operation(disk, tx))
+        StageGuard::create(self.paths.stage(DiskKind::Recycle, disk, tx))
     }
 
     pub fn stage_plan(&self, tx: &TxId, entries: &[Recycled]) -> Result<StageGuard> {
         let stage = StageGuard::create(self.paths.tree_archives(tx))?;
-        let file = OpenOptions::new()
-            .write(true)
+        let file = private_output()
             .create_new(true)
-            .mode(0o600)
             .open(self.paths.tree_archive_plan(tx))?;
         let mut output = BufWriter::new(file);
         serde_json::to_writer(&mut output, entries)?;
@@ -93,10 +89,11 @@ impl Store {
     }
 
     pub fn discard_index(&self) -> Result<()> {
-        for suffix in ["wal", "shm"] {
-            remove_file(&self.paths.index_sidecar(suffix))?;
+        let index = self.paths.index();
+        for extension in ["sqlite-wal", "sqlite-shm"] {
+            remove_file(&index.with_extension(extension))?;
         }
-        remove_file(&self.paths.index())
+        remove_file(&index)
     }
 
     pub fn snapshot(&self, path: &Path) -> Result<Detail> {
@@ -146,7 +143,7 @@ pub(super) fn read_version_files(path: &Path) -> Result<Vec<Version>> {
 
 fn validate_version(dir: &Path, number: VersionNum) -> Result<Version> {
     let version: Version = read_json(&Layout::metadata(dir))?;
-    let payload = Layout::payload_file(dir, &version.name_at_commit);
+    let payload = dir.join(version.name_at_commit.as_str());
     let metadata = fs::symlink_metadata(payload)?;
     if version.number != number
         || !metadata.is_file()
@@ -177,7 +174,7 @@ impl StageGuard {
     }
 
     pub fn payload(&self, name: &FileName) -> PathBuf {
-        Layout::payload_file(&Layout::staged_version(&self.path), name)
+        Layout::staged_version(&self.path).join(name.as_str())
     }
     pub fn save_version(&self, version: &Version) -> Result<()> {
         write_staged_json(
@@ -193,7 +190,7 @@ impl StageGuard {
 impl Drop for StageGuard {
     fn drop(&mut self) {
         if !self.journaled
-            && let Err(error) = discard_temporary_dir(&self.path)
+            && let Err(error) = remove_tree_if_present(&self.path)
         {
             tracing::error!(?error, "staging cleanup failed");
         }
@@ -251,7 +248,7 @@ fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
 }
 
 pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    atomic_bytes(path, &serde_json::to_vec(value)?)
+    atomic_bytes_limited(path, &serde_json::to_vec(value)?, METADATA_LIMIT)
 }
 
 pub(super) fn write_staged_json(path: &Path, value: &impl Serialize) -> Result<()> {
@@ -260,26 +257,23 @@ pub(super) fn write_staged_json(path: &Path, value: &impl Serialize) -> Result<(
     sync_parent(path)
 }
 
-pub(super) fn atomic_bytes(path: &Path, value: &[u8]) -> Result<()> {
-    atomic_bytes_limited(path, value, METADATA_LIMIT)
-}
-
 pub(super) fn atomic_bytes_limited(path: &Path, value: &[u8], limit: usize) -> Result<()> {
-    let temp = Layout::temporary(path);
+    let temp = path.with_extension("tmp");
     write_metadata(&temp, value, limit)?;
     rename(&temp, path)
+}
+
+fn private_output() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.write(true).mode(0o600);
+    options
 }
 
 fn write_metadata(path: &Path, value: &[u8], limit: usize) -> Result<()> {
     if value.len() > limit {
         return Err(invalid(format!("metadata exceeds {limit} bytes")));
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut file = private_output().create(true).truncate(true).open(path)?;
     file.write_all(value)?;
     file.sync_all()?;
     Ok(())
@@ -299,8 +293,7 @@ pub fn mkdir(path: &Path) -> Result<()> {
 }
 
 pub fn sync(path: &Path) -> Result<()> {
-    File::open(path)?.sync_all()?;
-    Ok(())
+    File::open(path)?.sync_all().map_err(Into::into)
 }
 
 pub fn sync_parent(path: &Path) -> Result<()> {
@@ -316,7 +309,7 @@ pub fn rename(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn discard_temporary_dir(path: &Path) -> Result<()> {
+pub fn remove_tree_if_present(path: &Path) -> Result<()> {
     // Startup also cleans any temporary directories that reappear after a crash.
     match fs::remove_dir_all(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

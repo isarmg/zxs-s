@@ -15,11 +15,11 @@ use std::{
     },
 };
 
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, Params, Transaction, params};
 
 use crate::domain::{
-    Change, Commit, Container, ContainerId, Detail, Error, Pending, Recycled, Result, Version,
-    VersionNum, invalid,
+    Change, Commit, Container, ContainerId, Detail, Error, FolderPath, Pending, Recycled, Result,
+    Version, VersionNum, invalid,
 };
 use rows::json;
 
@@ -49,8 +49,6 @@ const FIND_PAYLOAD: &str = "SELECT c.folder,c.name,v.data FROM containers c LEFT
 const FIND_VERSIONS: &str = "SELECT data FROM versions WHERE id=?1 ORDER BY version";
 const FIND_RECYCLED: &str = "SELECT data FROM recycle_bin WHERE id=?1";
 const LIST_RECYCLED: &str = "SELECT data FROM recycle_bin WHERE (recycled_at,id)<(?1,?2) ORDER BY recycled_at DESC,id DESC LIMIT ?3";
-const FIND_FOLDER: &str = "SELECT path FROM folders WHERE path_key=?1";
-const FIND_PATH: &str = "SELECT id,folder||'/'||name FROM containers WHERE path_key=?1";
 macro_rules! container_listing_sql {
     ($from:literal, $tag:literal) => {
         concat!(
@@ -100,26 +98,18 @@ fn container_listing(read: &Connection, tag: Option<&str>) -> Result<&'static st
 
 pub struct Db {
     writer: Mutex<Connection>,
-    readers: [Mutex<Connection>; 8],
+    readers: Vec<Mutex<Connection>>,
     cursor: AtomicUsize,
 }
 
 impl Db {
     pub fn open(path: &Path) -> Result<(Self, bool)> {
-        let writer = rows::open(path)?;
-        writer.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
-        )?;
+        let setup = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;";
+        let writer = rows::open(path, setup)?;
         let empty = rows::index_empty(&writer)?;
         let readers = (0..8)
-            .map(|_| {
-                let connection = rows::open(path)?;
-                connection.execute_batch("PRAGMA query_only=ON;")?;
-                Ok(Mutex::new(connection))
-            })
-            .collect::<Result<Vec<_>>>()?
-            .try_into()
-            .map_err(|_| Error::Recovery)?;
+            .map(|_| rows::open(path, "PRAGMA query_only=ON;").map(Mutex::new))
+            .collect::<Result<_>>()?;
         Ok((
             Self {
                 writer: Mutex::new(writer),
@@ -137,7 +127,16 @@ impl Db {
 
     fn read(&self) -> Result<MutexGuard<'_, Connection>> {
         let start = self.cursor.fetch_add(1, Ordering::Relaxed) % self.readers.len();
-        rows::available_reader(&self.readers, start)
+        self.readers
+            .iter()
+            .cycle()
+            .skip(start)
+            .take(self.readers.len())
+            .find_map(|reader| reader.try_lock().ok())
+            .map_or_else(
+                || self.readers[start].lock().map_err(|_| Error::Recovery),
+                Ok,
+            )
     }
 }
 
@@ -147,7 +146,11 @@ fn write_index(
 ) -> Result<()> {
     let tx = writer.unchecked_transaction()?;
     change(&tx)?;
-    tx.commit()?;
+    tx.commit().map_err(Into::into)
+}
+
+fn execute(tx: &Transaction<'_>, sql: &str, parameters: impl Params) -> Result<()> {
+    tx.prepare_cached(sql)?.execute(parameters)?;
     Ok(())
 }
 
@@ -171,49 +174,52 @@ fn put_tags(tx: &Transaction<'_>, c: &Container) -> Result<()> {
     Ok(())
 }
 
-fn put_container_with_ancestors(tx: &Transaction<'_>, c: &Container) -> Result<()> {
-    paths::put_ancestors(tx, &c.folder)?;
-    put_container(tx, c, true)?;
+fn add_container(tx: &Transaction<'_>, c: &Container, create_ancestors: bool) -> Result<()> {
+    if create_ancestors {
+        paths::put_ancestors(tx, &c.folder)?;
+    } else {
+        // Rebuild has already indexed all directories found on disk.
+        paths::container_slot(tx, &c.folder.child(c.name.as_str())?, None)?;
+    }
+    put_container(tx, c, create_ancestors)?;
     put_tags(tx, c)
 }
 
 pub fn put_detail(tx: &Transaction<'_>, detail: &Detail) -> Result<()> {
-    let c = &detail.container;
-    // The rebuild has already inserted every directory the scan found.
-    paths::container_slot(tx, &c.folder.child(c.name.as_str())?, None)?;
-    put_container(tx, c, false)?;
-    put_tags(tx, c)?;
+    add_container(tx, &detail.container, false)?;
     put_versions(tx, detail)
 }
 
 fn put_versions(tx: &Transaction<'_>, detail: &Detail) -> Result<()> {
-    for v in &detail.versions {
-        put_version(tx, &detail.container.id, v)?;
-    }
-    Ok(())
+    detail
+        .versions
+        .iter()
+        .try_for_each(|v| put_version(tx, &detail.container.id, v))
 }
 
 fn put_version(tx: &Transaction<'_>, id: &ContainerId, version: &Version) -> Result<()> {
-    tx.prepare_cached("INSERT INTO versions VALUES(?1,?2,?3) ON CONFLICT(id,version) DO UPDATE SET data=excluded.data")?
-        .execute(params![id.as_str(), version.number.get(), json(version)?])?;
-    Ok(())
+    execute(
+        tx,
+        "INSERT INTO versions VALUES(?1,?2,?3) ON CONFLICT(id,version) DO UPDATE SET data=excluded.data",
+        params![id.as_str(), version.number.get(), json(version)?],
+    )
 }
 
 pub fn put_recycle(tx: &Transaction<'_>, entry: &Recycled) -> Result<()> {
-    tx.prepare_cached("INSERT OR REPLACE INTO recycle_bin VALUES(?1,?2,?3,?4)")?
-        .execute(params![
-            entry.recycle.recycle_id.as_str(),
-            entry.recycle.recycled_at,
-            entry.recycle_disk.as_str(),
-            json(entry)?
-        ])?;
-    Ok(())
+    let sql = "INSERT OR REPLACE INTO recycle_bin VALUES(?1,?2,?3,?4)";
+    let parameters = params![
+        entry.recycle.recycle_id.as_str(),
+        entry.recycle.recycled_at,
+        entry.recycle_disk.as_str(),
+        json(entry)?
+    ];
+    execute(tx, sql, parameters)
 }
 
 fn put_commit(tx: &Transaction<'_>, commit: &Commit) -> Result<()> {
     let c = &commit.container;
     if commit.version.number == VersionNum::FIRST {
-        put_container_with_ancestors(tx, c)?;
+        add_container(tx, c, true)?;
     } else {
         tx.prepare_cached("UPDATE containers SET latest_blake3=?1,data=?2 WHERE id=?3")?
             .execute(params![
@@ -226,11 +232,8 @@ fn put_commit(tx: &Transaction<'_>, commit: &Commit) -> Result<()> {
 }
 
 fn remove_recycle(tx: &Transaction<'_>, entry: &Recycled) -> Result<()> {
-    tx.execute(
-        "DELETE FROM recycle_bin WHERE id=?1",
-        [entry.recycle.recycle_id.as_str()],
-    )?;
-    Ok(())
+    let sql = "DELETE FROM recycle_bin WHERE id=?1";
+    execute(tx, sql, [entry.recycle.recycle_id.as_str()])
 }
 
 pub fn apply_change(
@@ -258,67 +261,46 @@ pub fn apply_change(
             Ok(())
         }
         Change::Recycle { entry, .. } => {
-            detach(tx, &pending.change)?;
+            let sql = "DELETE FROM containers WHERE id=?1";
+            execute(tx, sql, [entry.container.id.as_str()])?;
             put_recycle(tx, entry)
         }
-        Change::RecycleTree { .. } => {
-            detach(tx, &pending.change)?;
-            for entry in tree_entries {
-                put_recycle(tx, entry)?;
-            }
-            Ok(())
+        Change::RecycleTree { folder, .. } => {
+            remove_subtree(tx, folder)?;
+            tree_entries
+                .iter()
+                .try_for_each(|entry| put_recycle(tx, entry))
         }
         Change::Restore { entry, .. } => {
             let detail = restored.ok_or(Error::Recovery)?;
             remove_recycle(tx, entry)?;
-            put_container_with_ancestors(tx, &detail.container)?;
+            add_container(tx, &detail.container, true)?;
             put_versions(tx, detail)
         }
         Change::Prune {
             container,
             first_retained_version,
-        } => {
-            tx.execute(
-                "DELETE FROM versions WHERE id=?1 AND version<?2",
-                params![container.id.as_str(), first_retained_version.get()],
-            )?;
-            Ok(())
-        }
+        } => execute(
+            tx,
+            "DELETE FROM versions WHERE id=?1 AND version<?2",
+            params![container.id.as_str(), first_retained_version.get()],
+        ),
         Change::CreateFolder { folder } => paths::put_ancestors(tx, folder),
         Change::MoveFolder { from, to, .. } => paths::move_folder(tx, from, to),
         Change::Purge { entry } => remove_recycle(tx, entry),
-        Change::PurgeAll { .. } => {
-            tx.execute("DELETE FROM recycle_bin", [])?;
-            Ok(())
-        }
+        Change::PurgeAll { .. } => execute(tx, "DELETE FROM recycle_bin", []),
         Change::DeleteFolder { folder } => {
-            tx.execute("DELETE FROM folders WHERE path_key=?1", [folder.key()])?;
-            Ok(())
+            execute(tx, "DELETE FROM folders WHERE path_key=?1", [folder.key()])
         }
     }
 }
 
-pub fn detach(tx: &Transaction<'_>, change: &Change) -> Result<()> {
-    match change {
-        Change::Recycle { entry, .. } => {
-            tx.execute(
-                "DELETE FROM containers WHERE id=?1",
-                [entry.container.id.as_str()],
-            )?;
-        }
-        Change::RecycleTree { folder, .. } => {
-            let key = folder.key();
-            let (start, end) = paths::descendants(&key);
-            tx.execute(
-                "DELETE FROM containers WHERE folder_key=?1 OR (folder_key>=?2 AND folder_key<?3)",
-                params![key, start, end],
-            )?;
-            tx.execute(
-                "DELETE FROM folders WHERE path_key=?1 OR (path_key>=?2 AND path_key<?3)",
-                params![key, start, end],
-            )?;
-        }
-        _ => return Err(Error::Recovery),
-    }
-    Ok(())
+fn remove_subtree(tx: &Transaction<'_>, folder: &FolderPath) -> Result<()> {
+    let key = folder.key();
+    let (start, end) = paths::descendants(&key);
+    let parameters = params![key, start, end];
+    let items = "DELETE FROM containers WHERE folder_key=?1 OR (folder_key>=?2 AND folder_key<?3)";
+    let folders = "DELETE FROM folders WHERE path_key=?1 OR (path_key>=?2 AND path_key<?3)";
+    execute(tx, items, parameters)?;
+    execute(tx, folders, parameters)
 }

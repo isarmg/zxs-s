@@ -82,7 +82,11 @@ fn run(args: Args) -> Result<()> {
     if matches!(args.command, Command::Init) {
         return init(&args.data_dir, args.recycle_dir.as_deref());
     }
-    let (mut store, mut config, lock) = configured(&args.data_dir)?;
+    let mut store = Store {
+        paths: Layout::new(args.data_dir.canonicalize()?, PathBuf::new()),
+    };
+    let lock = store.lock()?;
+    let mut config = store.config()?;
     if matches!(args.command, Command::ResetPassword) {
         let _lock = lock;
         config.password_hash = service::password_hash(&password()?)?;
@@ -99,21 +103,18 @@ fn run(args: Args) -> Result<()> {
     store.bind_online(&config)?;
     let open = |store, rebuild| State::open(store, config, lock, rebuild);
     match args.command {
-        Command::Serve { listen } => run_online(open(store, true)?, listen, threads),
+        Command::Serve { listen } => return run_online(open(store, true)?, listen, threads),
         Command::SyncDisks => {
             if open(store, false)?.sync_disks()? {
                 println!("Disk registrations updated");
             } else {
                 println!("No new disks to register");
             }
-            Ok(())
         }
         Command::Import { source, folder } => {
             store.paths.data_disk(&folder)?;
             let items = Import::scan(&source, &folder)?;
-            let state = open(store, true)?;
-            println!("Imported {} containers", state.import(items)?);
-            Ok(())
+            println!("Imported {} containers", open(store, true)?.import(items)?);
         }
         Command::Prune {
             keep_last,
@@ -122,21 +123,16 @@ fn run(args: Args) -> Result<()> {
             let id = container.map(ContainerId::parse).transpose()?;
             let keep = NonZeroUsize::new(keep_last)
                 .ok_or_else(|| invalid("keep-last must be at least 1"))?;
-            let state = open(store, true)?;
-            println!("Pruned {} versions", state.prune(keep, id)?);
-            Ok(())
+            println!("Pruned {} versions", open(store, true)?.prune(keep, id)?);
         }
-        Command::Verify => {
-            println!("Verified {} versions", service::verify(&store)?);
-            Ok(())
-        }
+        Command::Verify => println!("Verified {} versions", service::verify(&store)?),
         Command::RebuildIndex => {
             let _state = open(store, true)?;
             println!("Index rebuilt");
-            Ok(())
         }
-        Command::Init | Command::ResetPassword => Err(Error::Recovery),
+        Command::Init | Command::ResetPassword => return Err(Error::Recovery),
     }
+    Ok(())
 }
 
 fn run_online(state: State, listen: Option<SocketAddr>, threads: usize) -> Result<()> {
@@ -179,15 +175,6 @@ fn init(data: &Path, recycle: Option<&Path>) -> Result<()> {
     State::initialize(store, config, lock)?;
     println!("Storage initialized");
     Ok(())
-}
-
-fn configured(data: &Path) -> Result<(Store, Config, fs::File)> {
-    let store = Store {
-        paths: Layout::new(data.canonicalize()?, PathBuf::new()),
-    };
-    let lock = store.lock()?;
-    let config = store.config()?;
-    Ok((store, config, lock))
 }
 
 fn bind_recycle(store: &mut Store, config: &Config, recycle: Option<&Path>) -> Result<()> {
@@ -238,12 +225,9 @@ fn password() -> Result<Zeroizing<String>> {
     {
         return Err(invalid("provide the password on standard input"));
     }
-    if password.ends_with('\n') {
-        password.pop();
-    }
-    if password.ends_with('\r') {
-        password.pop();
-    }
+    let line = password.strip_suffix('\n').unwrap_or(&password);
+    let length = line.strip_suffix('\r').unwrap_or(line).len();
+    password.truncate(length);
     if password.len() > METADATA_LIMIT {
         return Err(invalid("password metadata exceeds 1 MiB"));
     }

@@ -87,7 +87,8 @@ fn replay_publish_before_and_after_payload_rename() -> Result<()> {
         assert!(
             !store
                 .paths
-                .staging(
+                .stage(
+                    DiskKind::Data,
                     &commit.container.folder.disk()?,
                     &TxId::parse("b".repeat(32))?
                 )
@@ -318,11 +319,7 @@ fn replay_recycle_tree_after_archive_publication() -> Result<()> {
         &pending.tx_id,
         &entry.recycle.recycle_id,
     );
-    let detached = store.detach_source(
-        &store.paths.folder(&folder),
-        &folder.disk()?,
-        &pending.tx_id,
-    )?;
+    let detached = store.detach_source(&folder, &pending.tx_id)?;
     // The process could stop after any archive rename, before either parent was synced.
     fs::rename(&incoming, &batch)?;
     store.paths.data_disks.clear();
@@ -358,7 +355,7 @@ fn replay_clear_recycle_after_the_last_batch_was_renamed() -> Result<()> {
         },
         "e",
     )?;
-    let trash = store.paths.trash(&disk, &pending.tx_id);
+    let trash = store.paths.trash(DiskKind::Recycle, &disk, &pending.tx_id);
     mkdir(&trash.join("already-renamed"))?;
     store.start(&pending)?;
 
@@ -456,14 +453,17 @@ fn replay_cross_disk_move_after_source_detach_and_after_publication() -> Result<
             to: to.clone(),
         },
         &pending.tx_id,
-        |copy| Store::inspect_tree(copy, |path| Store::verify_versions(path).map(|_| ())),
+        |copy| {
+            let copied = copy.join(commit.container.name.as_str());
+            assert_eq!(Store::verify_versions(&copied)?, 1);
+            Ok(())
+        },
     );
     prepared?;
     let mut stage = stage.ok_or(crate::domain::Error::Recovery)?;
     store.start(&pending)?;
     stage.mark_journaled();
-    let detached =
-        store.detach_source(&store.paths.folder(&from), &from.disk()?, &pending.tx_id)?;
+    let detached = store.detach_source(&from, &pending.tx_id)?;
     assert_eq!(
         store.apply(&pending, None)?,
         std::slice::from_ref(&detached)

@@ -15,11 +15,6 @@ jobs:
   verify:
     if: github.ref_type == 'tag' && !startsWith(github.ref_name, 'prepare-v')
     uses: ./.github/workflows/ci.yml
-    secrets:
-      ZXS_ANDROID_KEYSTORE_BASE64: ${{ secrets.ZXS_ANDROID_KEYSTORE_BASE64 }}
-      ZXS_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ZXS_ANDROID_KEYSTORE_PASSWORD }}
-      ZXS_ANDROID_KEY_ALIAS: ${{ secrets.ZXS_ANDROID_KEY_ALIAS }}
-      ZXS_ANDROID_KEY_PASSWORD: ${{ secrets.ZXS_ANDROID_KEY_PASSWORD }}
 
   build:
     name: Build ${{ matrix.target }}
@@ -100,26 +95,6 @@ jobs:
           ./tools/package_windows_installer.ps1 -Wix (Join-Path $wix 'wix.exe')
           $installer = Get-Item dist/zxs-s-Windows-x64.msi
           if ($installer.Length -eq 0) { throw 'The MSI is empty.' }
-      - name: Package the unsigned iOS device app
-        if: matrix.target == 'aarch64-apple-darwin' && !startsWith(github.ref_name, 'prepare-v')
-        run: |
-          rustup target add aarch64-apple-ios
-          version=$(python -c 'from tools.package_release import version_of; print(version_of("zxs-client"))')
-          IFS=. read -r major minor patch <<< "$version"
-          build_version="$((major + 1)).$minor.$patch"
-          build="$RUNNER_TEMP/zxs-ios-device"
-          xcodebuild -project zxs-client/apps/ios/ZXS.xcodeproj -scheme ZXS \
-            -configuration Release -destination 'generic/platform=iOS' \
-            MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build_version" \
-            -derivedDataPath "$build" CODE_SIGNING_ALLOWED=NO build
-          app="$build/Build/Products/Release-iphoneos/ZXS.app"
-          test "$(xcrun lipo -archs "$app/ZXS")" = arm64
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$version"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "$build_version"
-          payload="$RUNNER_TEMP/zxs-ios-package/Payload"
-          mkdir -p "$payload" dist
-          ditto "$app" "$payload/ZXS.app"
-          ditto -c -k --norsrc --keepParent "$payload" dist/zxs-s-iOS-arm64-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
@@ -164,8 +139,6 @@ jobs:
               "zxs-cli-$version-x86_64-unknown-linux-gnu.tar.gz"
               "zxs-cli-$version-aarch64-apple-darwin.tar.gz"
               "zxs-s-Windows-x64.msi"
-              "zxs-s-Android-arm64.apk"
-              "zxs-s-iOS-arm64-unsigned.ipa"
             )
             if [[ "$GITHUB_REF_NAME" == v* ]]; then
               prepare_version=$(cd "$GITHUB_WORKSPACE" && python3 -c 'from tools.package_release import version_of; print(version_of("tools/zxs-prepare"))')

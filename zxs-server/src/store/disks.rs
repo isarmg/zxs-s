@@ -161,35 +161,24 @@ impl Store {
         for disk in &self.paths.recycle_disks {
             let path = self.paths.disk_root(DiskKind::Recycle, &disk.name);
             let stats = rustix::fs::statvfs(&path).map_err(std::io::Error::from)?;
-            targets.push(Capacity {
-                name: disk.name.clone(),
-                bytes: stats.f_bavail.saturating_mul(stats.f_frsize),
-            });
+            let free = stats.f_bavail.saturating_mul(stats.f_frsize);
+            targets.push((disk.name.clone(), free));
         }
         Ok(RecycleTargets(targets))
     }
 }
 
-struct Capacity {
-    name: DiskName,
-    bytes: u64,
-}
-
-pub struct RecycleTargets(Vec<Capacity>);
+pub struct RecycleTargets(Vec<(DiskName, u64)>);
 
 impl RecycleTargets {
     pub fn select(&mut self, bytes: u64) -> Result<DiskName> {
-        if self.0.is_empty() {
-            return Err(Error::RecycleOffline);
-        }
-        let best = self
+        let (disk, free) = self
             .0
             .iter_mut()
-            .filter(|disk| disk.bytes >= bytes)
-            .max_by_key(|disk| disk.bytes)
-            .ok_or(Error::RecycleFull)?;
-        best.bytes -= bytes;
-        Ok(best.name.clone())
+            .max_by_key(|(_, free)| *free)
+            .ok_or(Error::RecycleOffline)?;
+        *free = free.checked_sub(bytes).ok_or(Error::RecycleFull)?;
+        Ok(disk.clone())
     }
 }
 
@@ -199,7 +188,24 @@ mod tests {
 
     use crate::test_support::{TestDir, prepare_disk};
 
-    use super::{Config, Result, fs};
+    use super::{Config, DiskName, Error, RecycleTargets, Result, fs};
+
+    #[test]
+    fn recycle_selects_the_most_space_and_accounts_for_prior_allocations() -> Result<()> {
+        let first = DiskName::parse("rec1")?;
+        let second = DiskName::parse("rec2")?;
+        let mut targets = RecycleTargets(vec![(first.clone(), 50), (second.clone(), 80)]);
+        assert!(matches!(targets.select(81), Err(Error::RecycleFull)));
+        assert_eq!(targets.select(40)?, second);
+        assert_eq!(targets.select(45)?, first);
+        assert_eq!(targets.select(40)?, second);
+        assert!(matches!(targets.select(6), Err(Error::RecycleFull)));
+        assert!(matches!(
+            RecycleTargets(Vec::new()).select(0),
+            Err(Error::RecycleOffline)
+        ));
+        Ok(())
+    }
 
     #[test]
     fn missing_recycle_root_does_not_block_registration() -> Result<()> {

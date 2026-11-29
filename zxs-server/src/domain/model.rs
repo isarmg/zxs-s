@@ -5,20 +5,44 @@ use super::{
     RecycleId, Result, SessionToken, TxId, VersionNum, cursor,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Container {
-    #[serde(rename = "container_id")]
-    pub id: ContainerId,
-    pub folder: FolderPath,
-    pub name: FileName,
-    pub tags: Vec<String>,
-    pub latest_version: VersionNum,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub latest_blake3: Option<Blake3Hash>,
-    pub created_at: u64,
-    pub updated_at: u64,
+// Active and archived summaries share the wire fields and differ only in
+// whether a folder is present. Separate strict serde types keep that distinction.
+macro_rules! define_container_summary {
+    ($summary:ident $(, $folder:ident)?) => {
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $summary {
+            #[serde(rename = "container_id")]
+            pub id: ContainerId,
+            $(pub $folder: FolderPath,)?
+            pub name: FileName,
+            pub tags: Vec<String>,
+            pub latest_version: VersionNum,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pub latest_blake3: Option<Blake3Hash>,
+            pub created_at: u64,
+            pub updated_at: u64,
+        }
+
+        impl $summary {
+            pub fn at($($folder: FolderPath,)? name: FileName, meta: ContainerMeta) -> Self {
+                Self {
+                    id: meta.id,
+                    $($folder,)?
+                    name,
+                    tags: meta.tags,
+                    latest_version: meta.latest_version,
+                    latest_blake3: None,
+                    created_at: meta.created_at,
+                    updated_at: meta.updated_at,
+                }
+            }
+        }
+    };
 }
+
+define_container_summary!(Container, folder);
+define_container_summary!(ArchivedContainer);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,19 +57,6 @@ pub struct ContainerMeta {
 }
 
 impl Container {
-    pub fn at(folder: FolderPath, name: FileName, meta: ContainerMeta) -> Self {
-        Self {
-            id: meta.id,
-            folder,
-            name,
-            tags: meta.tags,
-            latest_version: meta.latest_version,
-            latest_blake3: None,
-            created_at: meta.created_at,
-            updated_at: meta.updated_at,
-        }
-    }
-
     pub fn metadata(&self, first_retained_version: VersionNum) -> ContainerMeta {
         ContainerMeta {
             id: self.id.clone(),
@@ -131,33 +142,7 @@ pub struct Recycled {
     pub recycle_disk: DiskName,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ArchivedContainer {
-    #[serde(rename = "container_id")]
-    pub id: ContainerId,
-    pub name: FileName,
-    pub tags: Vec<String>,
-    pub latest_version: VersionNum,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub latest_blake3: Option<Blake3Hash>,
-    pub created_at: u64,
-    pub updated_at: u64,
-}
-
 impl ArchivedContainer {
-    pub fn at(name: FileName, meta: ContainerMeta) -> Self {
-        Self {
-            id: meta.id,
-            name,
-            tags: meta.tags,
-            latest_version: meta.latest_version,
-            latest_blake3: None,
-            created_at: meta.created_at,
-            updated_at: meta.updated_at,
-        }
-    }
-
     pub fn restore(&self, restore: Restore) -> Container {
         Container {
             id: self.id.clone(),
@@ -187,23 +172,22 @@ impl From<&Container> for ArchivedContainer {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct Filter {
     pub ids: Option<String>,
     pub folder: Option<FolderPath>,
-    #[serde(default)]
     pub recursive: bool,
     pub tag: Option<String>,
     pub q: Option<String>,
-    #[serde(default, deserialize_with = "cursor::decode")]
+    #[serde(deserialize_with = "cursor::decode")]
     pub cursor: Option<ContainerCursor>,
     pub limit: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct RecycleFilter {
-    #[serde(default, deserialize_with = "cursor::decode")]
+    #[serde(deserialize_with = "cursor::decode")]
     pub cursor: Option<RecycleCursor>,
     pub limit: Option<u64>,
 }
@@ -318,4 +302,62 @@ pub fn tree_recycle(
         container: container.into(),
         recycle_disk,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{ArchivedContainer, Container, ContainerMeta, FileName, FolderPath, Result};
+
+    #[test]
+    fn summaries_preserve_wire_fields_and_restore_metadata() -> Result<()> {
+        let metadata = json!({
+            "container_id": "2026040900112233445566778899aabb",
+            "tags": ["work"],
+            "first_retained_version": 2,
+            "latest_version": 3,
+            "created_at": 100,
+            "updated_at": 120
+        });
+        let meta: ContainerMeta = serde_json::from_value(metadata.clone())?;
+        let folder = FolderPath::parse("/disk/Plans")?;
+        let name = FileName::parse("estimate.pdf")?;
+        let live = Container::at(folder.clone(), name.clone(), meta.clone());
+        let archived = ArchivedContainer::at(name, meta.clone());
+
+        let archive_wire = json!({
+            "container_id": "2026040900112233445566778899aabb",
+            "name": "estimate.pdf",
+            "tags": ["work"],
+            "latest_version": 3,
+            "created_at": 100,
+            "updated_at": 120
+        });
+        let mut live_wire = archive_wire.clone();
+        live_wire["folder"] = json!("/disk/Plans");
+        assert_eq!(serde_json::to_value(&archived)?, archive_wire);
+        assert_eq!(serde_json::to_value(&live)?, live_wire);
+        assert_eq!(
+            serde_json::to_value(live.metadata(meta.first_retained_version))?,
+            metadata
+        );
+
+        assert!(serde_json::from_value::<Container>(archive_wire.clone()).is_err());
+        assert!(serde_json::from_value::<ArchivedContainer>(live_wire.clone()).is_err());
+        assert_eq!(
+            serde_json::from_value::<Container>(live_wire.clone())?,
+            live
+        );
+        assert_eq!(
+            serde_json::from_value::<ArchivedContainer>(archive_wire)?,
+            archived
+        );
+        live_wire["first_retained_version"] = json!(2);
+        assert!(serde_json::from_value::<Container>(live_wire).is_err());
+
+        let restore = super::Restore { folder, name: None };
+        assert_eq!(archived.restore(restore), live);
+        Ok(())
+    }
 }

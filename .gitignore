@@ -1,8 +1,5 @@
 **/target/
-**/.gradle/
-**/.cxx/
 **/build/
-**/local.properties
 **/.DS_Store
 **/__pycache__/
 /tests/node_modules/

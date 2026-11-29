@@ -8,7 +8,7 @@ mod tests;
 mod worktree;
 
 pub use apply::{Checkout, plan_bundle, plan_retirement};
-pub use archive::{Bundle, LocalBundle};
+pub use archive::Bundle;
 pub use pack::pack;
 pub(crate) use rules::{ScannedMember, check_source, collect, init_bundle, manifest_path};
 pub use worktree::{finish_bundle, remove_empty, retain_members};

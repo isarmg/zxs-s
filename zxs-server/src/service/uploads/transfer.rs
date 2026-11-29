@@ -27,11 +27,7 @@ pub(super) fn receive(
     Ok(actual)
 }
 
-pub(super) fn consume(
-    mut chunks: Receiver<Vec<u8>>,
-    mut output: impl Write,
-    size: u64,
-) -> Result<Blake3Hash> {
+fn consume(mut chunks: Receiver<Vec<u8>>, mut output: impl Write, size: u64) -> Result<Blake3Hash> {
     let mut hasher = blake3::Hasher::new();
     let mut remaining = size;
     while let Some(chunk) = chunks.blocking_recv() {

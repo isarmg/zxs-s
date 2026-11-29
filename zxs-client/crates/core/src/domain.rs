@@ -1,12 +1,10 @@
 mod local;
 mod model;
-mod net;
 mod types;
 pub(crate) use types::file_name_key;
 
 pub use local::*;
 pub use model::*;
-pub use net::media_type;
 pub use types::*;
 
 #[derive(Debug, thiserror::Error)]
@@ -27,8 +25,6 @@ pub enum Error {
     CheckoutConflict,
     #[error("上次检出中断，请核对或备份改动后重新检出")]
     CheckoutInterrupted,
-    #[error("下载已取消")]
-    DownloadCancelled,
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
     #[error("workspace index: {0}")]
@@ -52,7 +48,6 @@ impl Error {
             | Self::CommitConflict(..)
             | Self::CheckoutConflict
             | Self::CheckoutInterrupted => 409,
-            Self::DownloadCancelled => 499,
             Self::Http(_) => 502,
             _ => 500,
         }

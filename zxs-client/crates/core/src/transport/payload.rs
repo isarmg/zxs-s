@@ -1,12 +1,10 @@
-use std::{fs::File, io, path::Path, sync::Arc};
+use std::{fs::File, io, path::Path};
 
 use super::{
-    Blake3Hash, Body, Container, ContainerId, Error, Method, Read, Remote, Response, Result,
-    Version, VersionNum, invalid, progress::TransferDirection, remote_error,
+    Blake3Hash, Body, Container, ContainerId, Method, Read, Remote, Response, Result, Version,
+    VersionNum, invalid, progress::TransferDirection, remote_error,
 };
 use crate::store::digest;
-
-pub type DownloadCancellation = Arc<dyn Fn() -> bool + Send + Sync>;
 
 pub(crate) struct DownloadVersion {
     pub number: VersionNum,
@@ -40,40 +38,12 @@ fn download_size(response: &Response<Body>, version: &DownloadVersion) -> Result
 }
 
 impl Remote {
-    /// Checks for cancellation before requesting a download and between body reads.
-    #[must_use]
-    pub fn with_download_cancellation(mut self, cancelled: Option<DownloadCancellation>) -> Self {
-        self.download_cancelled = cancelled;
-        self
-    }
-
-    fn check_download_cancelled(&self) -> Result<()> {
-        if self
-            .download_cancelled
-            .as_ref()
-            .is_some_and(|cancelled| cancelled())
-        {
-            return Err(Error::DownloadCancelled);
-        }
-        Ok(())
-    }
-
-    /// # Errors
-    /// Returns an error if the client cannot obtain a session for playback.
-    pub fn media_request(&self, id: &ContainerId, version: VersionNum) -> Result<(String, String)> {
-        Ok((
-            format!("{}{}", self.endpoint(), path(id, version)),
-            format!("Bearer {}", self.current_token(None)?),
-        ))
-    }
-
     fn copy_payload(
         &self,
         id: &ContainerId,
         version: &DownloadVersion,
         output: &File,
     ) -> Result<()> {
-        self.check_download_cancelled()?;
         let response = self.authorized(Method::GET, &path(id, version.number), |request| {
             self.send(request, ())
         })?;
@@ -88,10 +58,7 @@ impl Remote {
             TransferDirection::Download,
             size,
         );
-        let (length, hash) =
-            digest::copy_cancellable(&mut reader, output, digest::buffer_size(size), || {
-                self.check_download_cancelled().is_err()
-            })?;
+        let (length, hash) = digest::copy(&mut reader, output, digest::buffer_size(size))?;
         if size != length {
             return Err(
                 io::Error::new(io::ErrorKind::UnexpectedEof, "payload is truncated").into(),
@@ -100,16 +67,8 @@ impl Remote {
         if hash != version.blake3 {
             return Err(invalid("download failed BLAKE3 verification"));
         }
-        self.check_download_cancelled()?;
         reader.verified();
-        self.check_download_cancelled()
-    }
-
-    /// # Errors
-    ///
-    /// Returns an error if the destination exists, the stream fails, or the payload does not match its metadata.
-    pub fn download_new(&self, id: &ContainerId, version: &Version, path: &Path) -> Result<()> {
-        self.download_version(id, &version.into(), path)
+        Ok(())
     }
 
     pub(crate) fn download_version(
@@ -122,18 +81,13 @@ impl Remote {
         let result = self
             .copy_payload(id, version, &file)
             .and_then(|()| Ok(file.sync_all()?));
-        let result = self.check_download_cancelled().and(result);
         drop(file);
         if result.is_err() {
             let _ = std::fs::remove_file(path);
         }
         result
     }
-
-    /// # Errors
-    ///
-    /// Returns an error if the container or requested version cannot be found or decoded.
-    pub fn version(
+    pub(crate) fn version(
         &self,
         id: &ContainerId,
         number: Option<VersionNum>,

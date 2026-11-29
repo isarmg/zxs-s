@@ -1,11 +1,9 @@
 mod cursor;
 mod model;
 pub use cursor::{ContainerCursor, RecycleCursor};
-mod net;
 mod types;
 
 pub use model::*;
-pub use net::media_type;
 pub use types::*;
 
 #[derive(Debug, thiserror::Error)]

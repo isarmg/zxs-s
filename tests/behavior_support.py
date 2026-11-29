@@ -1,11 +1,34 @@
 """Isolated real-server fixtures for the behavior tests."""
 
+from functools import cache
+from os import devnull
 from pathlib import Path
+from shutil import which
+from subprocess import run
+import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from urllib.parse import urlencode
 
 from smoke import Test, upload_headers
+
+
+@cache
+def tracing_available():
+    """Skip tracing-only assertions when this host forbids ptrace."""
+    tracer = which("strace")
+    if tracer is None:
+        return False
+    result = run([tracer, "-qq", "-o", devnull, sys.executable, "-c", "pass"],
+                 capture_output=True, text=True, timeout=10)
+    if result.returncode == 0:
+        return True
+    detail = result.stderr
+    if ("ptrace" in detail.lower()
+            and ("Operation not permitted" in detail or "Permission denied" in detail)):
+        return False
+    result.check_returncode()
+    return False
 
 
 class ServerCase(TestCase):

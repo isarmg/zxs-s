@@ -41,11 +41,8 @@ impl Layout {
         if self.data_disks.iter().any(|disk| disk.name == name) {
             return Ok(name);
         }
-        if let Some(disk) = self
-            .data_disks
-            .iter()
-            .find(|disk| disk.name.key() == name.key())
-        {
+        let key = name.key();
+        if let Some(disk) = self.data_disks.iter().find(|disk| disk.name.key() == key) {
             return Err(Error::Conflict(format!(
                 "disk is registered as {}",
                 disk.name
@@ -62,33 +59,27 @@ impl Layout {
     pub fn lock(&self) -> PathBuf {
         self.system().join(".lock")
     }
-    pub fn index_sidecar(&self, suffix: &str) -> PathBuf {
-        self.system().join(format!("index.sqlite-{suffix}"))
-    }
     pub fn index(&self) -> PathBuf {
         self.system().join("index.sqlite")
     }
     pub fn inflight(&self) -> PathBuf {
         self.system().join("inflight")
     }
-    pub fn pending(&self, op: &TxId) -> PathBuf {
-        self.inflight().join(op.as_str()).with_extension("json")
-    }
     pub fn spools(&self) -> Vec<PathBuf> {
-        self.data_disks
-            .iter()
-            .flat_map(|disk| {
+        [
+            (DiskKind::Data, &self.data_disks),
+            (DiskKind::Recycle, &self.recycle_disks),
+        ]
+        .into_iter()
+        .flat_map(|(kind, disks)| {
+            disks.iter().flat_map(move |disk| {
                 [
-                    self.staging_root(&disk.name),
-                    self.live_trash_root(&disk.name),
+                    self.staging_root(kind, &disk.name),
+                    self.purging(kind, &disk.name),
                 ]
             })
-            .chain(
-                self.recycle_disks
-                    .iter()
-                    .flat_map(|disk| [self.incoming(&disk.name), self.purging(&disk.name)]),
-            )
-            .collect()
+        })
+        .collect()
     }
     pub fn require_recycle_disk(&self, name: &DiskName) -> Result<()> {
         if self.recycle_disks.iter().any(|disk| disk.name == *name) {
@@ -97,14 +88,17 @@ impl Layout {
             Err(invalid(format!("recycle disk unavailable: {name}")))
         }
     }
-    pub fn staging_root(&self, disk: &DiskName) -> PathBuf {
-        self.disk_root(DiskKind::Data, disk).join(".zxs/staging")
+    fn staging_root(&self, kind: DiskKind, disk: &DiskName) -> PathBuf {
+        self.disk_root(kind, disk).join(match kind {
+            DiskKind::Data => ".zxs/staging",
+            DiskKind::Recycle => ".zxs/incoming",
+        })
     }
-    pub fn staging(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
-        self.staging_root(disk).join(tx.as_str())
+    pub fn stage(&self, kind: DiskKind, disk: &DiskName, tx: &TxId) -> PathBuf {
+        self.staging_root(kind, disk).join(tx.as_str())
     }
     pub fn folder(&self, folder: &FolderPath) -> PathBuf {
-        self.data.join(relative_folder(folder))
+        self.data.join(folder.as_str().trim_start_matches('/'))
     }
     pub fn folder_at(&self, path: &Path) -> Result<FolderPath> {
         let relative = path
@@ -134,35 +128,22 @@ impl Layout {
         Ok((folder, FileName::parse(name)?))
     }
     pub fn container_at(&self, folder: &FolderPath, name: &FileName) -> PathBuf {
-        self.data.join(relative_folder(folder)).join(name.as_str())
+        self.folder(folder).join(name.as_str())
     }
     pub fn container(&self, container: &Container) -> PathBuf {
         self.container_at(&container.folder, &container.name)
     }
-    pub fn incoming(&self, disk: &DiskName) -> PathBuf {
-        self.disk_root(DiskKind::Recycle, disk)
-            .join(".zxs/incoming")
-    }
-    pub fn incoming_operation(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
-        self.incoming(disk).join(tx.as_str())
-    }
     pub fn incoming_entry(&self, disk: &DiskName, tx: &TxId, id: &RecycleId) -> PathBuf {
-        self.incoming_operation(disk, tx).join(id.as_str())
+        self.stage(DiskKind::Recycle, disk, tx).join(id.as_str())
     }
     pub fn staged_tree(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
-        self.staging(disk, tx).join("tree")
+        self.stage(DiskKind::Data, disk, tx).join("tree")
     }
     pub fn staged_version(stage: &Path) -> PathBuf {
         stage.join("version")
     }
     pub fn prepared_metadata(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
-        self.staging(disk, tx).join("container.json")
-    }
-    pub fn live_trash_root(&self, disk: &DiskName) -> PathBuf {
-        self.disk_root(DiskKind::Data, disk).join(".zxs/purging")
-    }
-    pub fn live_trash(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
-        self.live_trash_root(disk).join(tx.as_str())
+        self.stage(DiskKind::Data, disk, tx).join("container.json")
     }
     pub fn tree_archives(&self, tx: &TxId) -> PathBuf {
         self.inflight().join(tx.as_str()).with_extension("items")
@@ -170,14 +151,14 @@ impl Layout {
     pub fn tree_archive_plan(&self, tx: &TxId) -> PathBuf {
         self.tree_archives(tx).join("plan.json")
     }
-    pub fn purging(&self, disk: &DiskName) -> PathBuf {
-        self.disk_root(DiskKind::Recycle, disk).join(".zxs/purging")
+    fn purging(&self, kind: DiskKind, disk: &DiskName) -> PathBuf {
+        self.disk_root(kind, disk).join(".zxs/purging")
     }
-    pub fn trash(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
-        self.purging(disk).join(tx.as_str())
+    pub fn trash(&self, kind: DiskKind, disk: &DiskName, tx: &TxId) -> PathBuf {
+        self.purging(kind, disk).join(tx.as_str())
     }
     pub fn trash_entry(&self, tx: &TxId, entry: &Recycled) -> PathBuf {
-        self.trash(&entry.recycle_disk, tx)
+        self.trash(DiskKind::Recycle, &entry.recycle_disk, tx)
             .join(entry.recycle.recycle_id.as_str())
     }
     pub fn recycled_entry(&self, entry: &Recycled) -> PathBuf {
@@ -188,31 +169,15 @@ impl Layout {
         self.disk_root(DiskKind::Recycle, disk)
             .join(format!("{date}_{}", recycle.recycle_id))
     }
-    pub fn recycled_container(entry: &Path, name: &FileName) -> PathBuf {
-        entry.join(name.as_str())
-    }
     pub fn metadata(directory: &Path) -> PathBuf {
         directory.join(".zxs")
     }
     pub fn version(container: &Path, v: VersionNum) -> PathBuf {
         container.join(format!("v{:06}", v.get()))
     }
-    pub fn payload_file(dir: &Path, file: &FileName) -> PathBuf {
-        dir.join(file.as_str())
-    }
     pub fn payload(container: &Path, version: &Version) -> PathBuf {
-        Self::payload_file(
-            &Self::version(container, version.number),
-            &version.name_at_commit,
-        )
+        Self::version(container, version.number).join(version.name_at_commit.as_str())
     }
-    pub fn temporary(path: &Path) -> PathBuf {
-        path.with_extension("tmp")
-    }
-}
-
-fn relative_folder(folder: &FolderPath) -> &str {
-    folder.as_str().trim_start_matches('/')
 }
 
 fn recycle_date(unix_seconds: u64) -> String {
@@ -230,21 +195,10 @@ fn recycle_date(unix_seconds: u64) -> String {
         year += 1;
         day -= length;
     }
+    let mut months = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    months[1] += u64::from(leap(year));
     let mut month = 1;
-    for length in [
-        31,
-        28 + u64::from(leap(year)),
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ] {
+    for length in months {
         if day < length {
             break;
         }

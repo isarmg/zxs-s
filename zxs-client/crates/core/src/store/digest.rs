@@ -4,7 +4,7 @@ use std::{
     path::Path,
 };
 
-use crate::domain::{BUFFER, Blake3Hash, Error, Result};
+use crate::domain::{BUFFER, Blake3Hash, Result};
 
 /// Computes BLAKE3 without loading the entire file into memory.
 ///
@@ -19,21 +19,16 @@ pub(crate) fn buffer_size(size: u64) -> usize {
     usize::try_from(size).unwrap_or(BUFFER).clamp(8192, BUFFER)
 }
 
-pub fn copy(input: impl Read, output: impl Write, size: usize) -> Result<(u64, Blake3Hash)> {
-    copy_cancellable(input, output, size, || false)
-}
-
-pub fn copy_cancellable(
+pub fn copy(
     mut input: impl Read,
     mut output: impl Write,
     size: usize,
-    cancelled: impl Fn() -> bool,
 ) -> Result<(u64, Blake3Hash)> {
     let mut buffer = vec![0; size];
     let mut digest = blake3::Hasher::new();
     let mut total = 0;
     loop {
-        let count = read_block(&mut input, &mut buffer, &cancelled)?;
+        let count = read_block(&mut input, &mut buffer)?;
         if count == 0 {
             break;
         }
@@ -47,16 +42,9 @@ pub fn copy_cancellable(
     ))
 }
 
-fn read_block(
-    input: &mut impl Read,
-    buffer: &mut [u8],
-    cancelled: impl Fn() -> bool,
-) -> Result<usize> {
+fn read_block(input: &mut impl Read, buffer: &mut [u8]) -> Result<usize> {
     let mut filled = 0;
     while filled < buffer.len() {
-        if cancelled() {
-            return Err(Error::DownloadCancelled);
-        }
         match input.read(&mut buffer[filled..]) {
             Ok(0) => break,
             Ok(count) => filled += count,

@@ -6,12 +6,11 @@
 
 ## 一、桌面客户端与工作区命令（`zxs-cli`）
 
-### 1. 工作区、本机配置与移动端缓存位置
+### 1. 工作区与本机配置位置
 
 - **工作区默认路径**：Windows 默认使用系统桌面下的 `zxs-s-workspace`；macOS 和 Linux 默认使用启动时的当前目录。
 - **切换与搬移**：可在 `zxs-cli ui` 的「工作区 → 选择工作区」中选定任意已有目录并持久保存。命令行显式传入 `--workspace <目录>` 优先级最高；尚未保存工作区位置时可用环境变量 `ZXS_WORKSPACE` 指定默认值。搬移工作区时先关闭客户端与编辑器，用系统文件管理器移动含 `.zxs/` 在内的整个目录，再重新选择新位置。
 - **桌面本机配置目录**：Linux `~/.config/zxs/`（或 `$XDG_CONFIG_HOME/zxs`）· macOS `~/Library/Application Support/ZXS/` · Windows `%APPDATA%\ZXS\`（可用 `ZXS_CONFIG_DIR` 覆盖），存放 `profile.json`（`0600` 权限）与 `workspace-location.json`。
-- **移动端凭据与缓存**：iOS 使用 Keychain、Android 使用系统 Keystore（AES-256-GCM）保存凭据；应用私有 `cache/documents/` 与 `members/` 分别缓存原件与解压的 ZIP 成员，常规上限各为 64 份 / 512 MiB，重开时校验长度与 BLAKE3。已安装早期调试签名版 Android APK 的设备，首次切换正式版前需先卸载旧应用。
 
 ### 2. 常用子命令速查
 
@@ -53,11 +52,11 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 
 ---
 
-## 三、从源码离线构建与发版签名
+## 三、从源码离线构建与发布
 
 ### 1. 构建基线与桌面/服务端编译
 
-仓库通过 `rust-toolchain.toml` 锁定 **Rust 1.100.0**，服务端与客户端各自锁定离线 `vendor/`（`zxs-prepare` 复用客户端 `vendor/`），全程无需联网下载 crate。需要本机 C 编译器与链接器；`x86_64` 默认启用 `x86-64-v3` 基线。目标系统基线：服务端 Linux 6.6+；桌面端 Linux 6.6+、macOS 15+（Apple Silicon）、Windows 11 24H2+（MSVC）。
+仓库通过 `rust-toolchain.toml` 锁定 **Rust 1.100.0**，服务端与客户端各自锁定离线 `vendor/`（`zxs-prepare` 复用客户端 `vendor/`），全程无需联网下载 crate。需要本机 C 编译器与链接器；`x86_64` 默认启用 `x86-64-v3` 基线。目标系统基线：服务端 Linux 6.6+（amd64 / arm64）；桌面端 Linux 6.6+、macOS 15+（Apple Silicon）、Windows 11 24H2+（MSVC）。
 
 ```sh
 (cd zxs-server && cargo build --release --offline --locked)
@@ -65,18 +64,11 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 (cd tools/zxs-prepare && cargo build --release --offline --locked)
 ```
 
-### 2. 移动客户端构建
+### 2. 依赖校验、测试与发行标签
 
-- **iOS 17+**：在 Apple Silicon Mac 上执行 `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`，用 Xcode 打开 `zxs-client/apps/ios/ZXS.xcodeproj`（真机运行需配置签名团队）。
-- **Android 13+**：安装 Android SDK 35、Build Tools `35.0.0`、NDK `27.2.12479018`、CMake `3.22.1`、JDK 17、Gradle 8.9 及 `rustup target add aarch64-linux-android`，使用 Android Studio 打开 `zxs-client/apps/android` 或在该目录执行 `gradle :app:assembleDebug`。
-
-### 3. 依赖校验、测试与发行标签
-
-- **依赖同步**：需 Python 3.11+。运行各自目录下的 `python3 tools/sync_vendor.py --check` 校验离线依赖；升级依赖时先更新 `Cargo.lock` 再运行各自的 `tools/sync_vendor.py`。
-- **测试执行**：根目录运行 `python3 tests/run.py`（支持 `--suite rust|integration|desktop|browser|android`），详见 [测试说明](../tests/README.md)。CI 对全部工程强制执行 `cargo clippy --all-targets --all-features -- -D clippy::pedantic -D warnings`。
-- **发行标签与签名**：
-  - 标签须与对应 `Cargo.toml` 版本一致。`v*` 联合发布 5 个客户端包、Linux x86_64 服务端包和单独的 Linux x86_64 磁盘准备工具包。`client-v*` 发布 5 个客户端包。`prepare-v*` 发布三平台磁盘准备工具包。桌面客户端、服务端与准备工具的归档内含 `BUILD.txt`，记录版本、提交与编译器信息。
-  - GitHub Actions 构建正式签名 Android APK 需配置仓库 Secrets：`ZXS_ANDROID_KEYSTORE_BASE64`（签名密钥库 Base64）、`ZXS_ANDROID_KEYSTORE_PASSWORD`、`ZXS_ANDROID_KEY_ALIAS` 与 `ZXS_ANDROID_KEY_PASSWORD`，每次发布沿用同一密钥库与别名以支持覆盖升级。
+- **依赖同步**：需 Python 3.11+。运行各自目录下的 `python3 tools/sync_vendor.py --check` 校验离线依赖和平台裁剪。裁剪按 Cargo 解析出的目标和功能进行：服务端只保留 Linux amd64 / arm64，客户端的清单也覆盖磁盘准备工具。升级依赖时先更新相关 `Cargo.lock`，再运行对应的 `tools/sync_vendor.py`。
+- **测试执行**：根目录运行 `python3 tests/run.py`（支持 `--suite rust|integration|desktop|browser`），详见 [测试说明](../tests/README.md)。CI 对全部工程强制执行 `cargo clippy --all-targets --all-features -- -D clippy::pedantic -D warnings`。
+- **发行标签**：标签须与对应 `Cargo.toml` 版本一致。`v*` 联合发布 3 个桌面客户端包、Linux x86_64 服务端包和单独的 Linux x86_64 磁盘准备工具包。`client-v*` 发布 3 个桌面客户端包。`prepare-v*` 发布三平台磁盘准备工具包。桌面客户端、服务端与准备工具的归档内含 `BUILD.txt`，记录版本、提交与编译器信息。
 
 ---
 
@@ -91,11 +83,11 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 | `POST /sessions` | JSON `{"password":"…"}` → `201` 返回内存会话 `token`。 |
 | `DELETE /sessions/current` | 销毁当前内存会话 → `204`。 |
 | `POST /containers` | 上传首版。`Zxs-Params` 包含 `folder`、`name`，可选 `tags` 和 `require_folder`。`require_folder` 默认为 `false`，设为 `true` 时在受理和发布时都要求目标目录存在且拼写一致。成功返回 `201` 和 `{container, version}`。 |
-| `POST /containers/{id}/versions` | 追加新版。`Zxs-Params` 包含 `expected_version`，可选 `expected_path`。桌面和移动端均发送已确认的完整路径，文件移动或改名时返回 `409`。成功返回 `201` 和 `{container, version}`。 |
+| `POST /containers/{id}/versions` | 追加新版。`Zxs-Params` 包含 `expected_version`，可选 `expected_path`。桌面客户端发送已确认的完整路径，文件移动或改名时返回 `409`。成功返回 `201` 和 `{container, version}`。 |
 | `PATCH /containers/{id}` | JSON 可选 `folder`、`name`、`tags` → 返回更新后的容器摘要。 |
 | `GET /containers` | 支持 `folder`、`recursive`、`tag`、`q`、`cursor`、`limit` 分页查询（含 `latest_blake3`）；或单独传逗号分隔 `ids` 批量查询最多 100 项。 |
 | `GET /containers/{id}` | 返回 `container` 与升序排列的 `versions` 列表（含每版 `size` 与 `blake3`）。 |
-| `GET` \| `HEAD /containers/{id}/versions/{version}/payload` | 下载完整原件或单区间 `Range` 流播，附强 BLAKE3 `ETag`（非法区间返 `416`）。 |
+| `GET` \| `HEAD /containers/{id}/versions/{version}/payload` | 读取完整原件或单区间 `Range`，统一使用 `application/octet-stream`，附强 BLAKE3 `ETag`（非法区间返 `416`）。 |
 | `DELETE /containers/{id}` | 移入回收站（可选 `expected_version`）→ 返回 `{recycle, recycle_disk, container}`。 |
 | `GET /recycle` | 支持 `cursor`、`limit`，返回当前在线回收盘上的 `entries` 与 `next_cursor`。 |
 | `POST /recycle/{id}/restore` | JSON 必填 `folder`、可选 `name` → 返回还原后的容器摘要。 |

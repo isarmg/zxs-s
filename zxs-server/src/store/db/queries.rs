@@ -1,7 +1,7 @@
 use rusqlite::params;
 
 use super::{
-    Db, FIND_CONTAINER, FIND_PAYLOAD, FIND_RECYCLED, LIST_DESCENDANTS, LIST_FOLDERS, LIST_RECYCLED,
+    Db, FIND_PAYLOAD, FIND_RECYCLED, LIST_DESCENDANTS, LIST_FOLDERS, LIST_RECYCLED,
     LOOKUP_CONTAINERS, SUBTREE_CONTAINERS, container_listing, paths, rows,
 };
 use crate::domain::{
@@ -12,7 +12,7 @@ use crate::domain::{
 
 impl Db {
     pub fn container(&self, id: &ContainerId) -> Result<Option<Container>> {
-        rows::container(&*self.read()?, FIND_CONTAINER, [id.as_str()])
+        rows::container(&*self.read()?, id)
     }
 
     pub fn payload(
@@ -21,15 +21,9 @@ impl Db {
         version: VersionNum,
     ) -> Result<(FolderPath, FileName, Version)> {
         let read = self.read()?;
-        let mut query = read.prepare_cached(FIND_PAYLOAD)?;
-        let mut records = query.query(params![id.as_str(), version.get()])?;
-        let row = records
-            .next()?
-            .ok_or(Error::Missing("container not found"))?;
-        let data: Option<String> = row.get(2)?;
-        let data = data.ok_or(Error::Missing("version not found"))?;
-        let (folder, name) = rows::location(row)?;
-        Ok((folder, name, serde_json::from_str(&data)?))
+        let parameters = params![id.as_str(), version.get()];
+        rows::one(&read, FIND_PAYLOAD, parameters, rows::payload)?
+            .ok_or(Error::Missing("container not found"))
     }
 
     pub fn detail(&self, id: &ContainerId) -> Result<Option<Detail>> {
@@ -41,12 +35,23 @@ impl Db {
         id: &ContainerId,
         check: impl FnOnce(&Container) -> Result<()>,
     ) -> Result<Option<Detail>> {
-        rows::detail(&*self.read()?, id, check)
+        let read = self.read()?;
+        let tx = read.unchecked_transaction()?;
+        let Some(container) = rows::container(&tx, id)? else {
+            return Ok(None);
+        };
+        check(&container)?;
+        rows::history(&tx, container).map(Some)
     }
 
     pub fn recycled(&self, id: &RecycleId) -> Result<Recycled> {
-        rows::one(&*self.read()?, FIND_RECYCLED, [id.as_str()])?
-            .ok_or(Error::Missing("recycle entry not found"))
+        rows::one(
+            &*self.read()?,
+            FIND_RECYCLED,
+            [id.as_str()],
+            rows::from_json,
+        )?
+        .ok_or(Error::Missing("recycle entry not found"))
     }
 
     pub fn containers(&self, filter: Filter) -> Result<ContainerPage> {
@@ -75,10 +80,7 @@ impl Db {
             return Err(invalid("cursor does not belong to this directory"));
         }
         let (limit, read_limit) = page_limits(filter.limit);
-        let read = self.read()?;
-        let mut statement =
-            read.prepare_cached(container_listing(&read, filter.tag.as_deref())?)?;
-        let mut result = statement.query(params![
+        let parameters = params![
             cursor_folder,
             cursor.map_or_default(|c| c.name.key()),
             cursor.map_or("", |c| c.id.as_str()),
@@ -88,14 +90,10 @@ impl Db {
             read_limit,
             first,
             end,
-        ])?;
-        let mut containers = Vec::new();
-        while containers.len() < limit
-            && let Some(row) = result.next()?
-        {
-            containers.push(rows::container_row(row)?);
-        }
-        let more = result.next()?.is_some();
+        ];
+        let read = self.read()?;
+        let sql = container_listing(&read, filter.tag.as_deref())?;
+        let (containers, more) = rows::many(&read, sql, parameters, limit, rows::container_row)?;
         let next_cursor = containers
             .last()
             .filter(|_| more)
@@ -130,12 +128,7 @@ impl Db {
         }
         let encoded = serde_json::to_string(&ids)?;
         let read = self.read()?;
-        let mut statement = read.prepare_cached(LOOKUP_CONTAINERS)?;
-        let mut result = statement.query([encoded])?;
-        let mut containers = Vec::new();
-        while let Some(row) = result.next()? {
-            containers.push(rows::container_row(row)?);
-        }
+        let containers = rows::all(&read, LOOKUP_CONTAINERS, [encoded], rows::container_row)?;
         Ok(ContainerPage {
             containers,
             next_cursor: None,
@@ -148,22 +141,17 @@ impl Db {
         paths::require_folder(&tx, parent)?;
         let key = parent.key();
         let (first, last) = paths::descendants(&key);
-        let mut statement = tx.prepare_cached(if recursive {
-            LIST_DESCENDANTS
+        let parameters = params![key, first, last];
+        let (sql, parameters) = if recursive {
+            (LIST_DESCENDANTS, parameters)
         } else {
-            LIST_FOLDERS
-        })?;
-        let mut result = if recursive {
-            statement.query([key, first, last])?
-        } else {
-            statement.query([key])?
+            (LIST_FOLDERS, &parameters[..1])
         };
-        let mut folders = Vec::new();
-        while let Some(row) = result.next()? {
-            folders.push(Folder {
+        let folders = rows::all(&tx, sql, parameters, |row| {
+            Ok(Folder {
                 folder: FolderPath::parse(row.get::<_, String>(0)?)?,
-            });
-        }
+            })
+        })?;
         Ok(FolderPage { folders })
     }
 
@@ -177,7 +165,13 @@ impl Db {
             None => (i64::MAX, ""),
         };
         let parameters = params![at, id, read_limit];
-        let (entries, more) = rows::many(&*self.read()?, LIST_RECYCLED, parameters, limit)?;
+        let (entries, more) = rows::many(
+            &*self.read()?,
+            LIST_RECYCLED,
+            parameters,
+            limit,
+            rows::from_json,
+        )?;
         let next_cursor = entries
             .last()
             .filter(|_| more)
@@ -190,8 +184,7 @@ impl Db {
     }
 
     pub fn check_new_folder(&self, folder: &FolderPath) -> Result<()> {
-        let read = self.read()?;
-        paths::folder_target(&read, folder, None)
+        paths::folder_target(&*self.read()?, folder, None)
     }
 
     pub fn has_folder(&self, folder: &FolderPath) -> Result<bool> {
@@ -202,27 +195,16 @@ impl Db {
         }
     }
 
-    pub fn check_move_folder(&self, from: &FolderPath, to: &FolderPath) -> Result<()> {
-        let read = self.read()?;
-        paths::check_move(&read, from, to)
-    }
-
-    pub fn check_delete_folder(&self, folder: &FolderPath) -> Result<()> {
-        let read = self.read()?;
-        paths::check_delete(&read, folder)
-    }
-
     pub fn subtree_containers(&self, folder: &FolderPath) -> Result<Vec<Container>> {
         let key = folder.key();
         let (first, last) = paths::descendants(&key);
         let read = self.read()?;
-        let mut statement = read.prepare_cached(SUBTREE_CONTAINERS)?;
-        let mut rows = statement.query(params![key, first, last])?;
-        let mut containers = Vec::new();
-        while let Some(row) = rows.next()? {
-            containers.push(rows::container_row(row)?);
-        }
-        Ok(containers)
+        rows::all(
+            &read,
+            SUBTREE_CONTAINERS,
+            [key, first, last],
+            rows::container_row,
+        )
     }
 
     // The caller holds a subtree freeze while reusing this container snapshot.

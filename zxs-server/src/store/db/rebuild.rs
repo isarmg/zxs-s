@@ -1,6 +1,6 @@
-use std::fs;
+use std::{fs, path::PathBuf};
 
-use rusqlite::{Connection, OpenFlags, Transaction};
+use rusqlite::{Connection, OpenFlags, Row, Transaction};
 
 use super::{Db, SCHEMA, rows, write_index};
 use crate::{
@@ -33,13 +33,14 @@ impl Db {
             }
             Ok(())
         });
-        match compare {
-            Some(_) => result.and(
+        if compare.is_some() {
+            result.and(
                 writer
                     .execute_batch("DETACH DATABASE previous;")
                     .map_err(Error::from),
-            ),
-            None => result,
+            )
+        } else {
+            result
         }
     }
 }
@@ -66,53 +67,50 @@ pub(in crate::store) fn check_indexed_paths(paths: &Layout) -> Result<()> {
     Ok(())
 }
 
-fn compare_indexed_paths(paths: &Layout, index: &Connection, comparing: bool) -> Result<()> {
-    check_versions(paths, index, comparing)?;
-    check_archives(paths, index, comparing)
+fn compare_indexed_paths(paths: &Layout, index: &Connection, rebuilding: bool) -> Result<()> {
+    let (versions, archives) = if rebuilding {
+        (MISSING_VERSIONS, MISSING_ARCHIVES)
+    } else {
+        (INDEXED_VERSIONS, INDEXED_ARCHIVES)
+    };
+    let mut versions = index.prepare(versions)?;
+    versions
+        .query_and_then([], |row| check_version(paths, row, rebuilding))?
+        .collect::<Result<()>>()?;
+    index
+        .prepare(archives)?
+        .query_and_then([], |row| check_archive(paths, row, rebuilding))?
+        .collect()
 }
 
-fn check_versions(paths: &Layout, index: &Connection, comparing: bool) -> Result<()> {
-    let mut versions = index.prepare(if comparing {
-        MISSING_VERSIONS
-    } else {
-        INDEXED_VERSIONS
-    })?;
-    let mut rows = versions.query([])?;
-    while let Some(row) = rows.next()? {
-        let folder = FolderPath::parse(row.get::<_, String>(0)?)?;
-        let disk = folder.disk()?;
-        if !paths.data_disks.iter().any(|online| online.name == disk) {
-            continue;
-        }
-        let name = FileName::parse(row.get::<_, String>(1)?)?;
-        let number = VersionNum::new(row.get(2)?)?;
-        let version = Layout::version(&paths.container_at(&folder, &name), number);
-        if comparing || !fs::symlink_metadata(&version).is_ok_and(|meta| meta.is_dir()) {
-            return Err(Error::IncompleteHistory(version));
-        }
+fn check_version(paths: &Layout, row: &Row<'_>, rebuilding: bool) -> Result<()> {
+    let folder = FolderPath::parse(row.get::<_, String>(0)?)?;
+    let disk = folder.disk()?;
+    if !paths.data_disks.iter().any(|online| online.name == disk) {
+        return Ok(());
     }
-    Ok(())
+    let name = FileName::parse(row.get::<_, String>(1)?)?;
+    let number = VersionNum::new(row.get(2)?)?;
+    let path = Layout::version(&paths.container_at(&folder, &name), number);
+    check_path(path, rebuilding, fs::Metadata::is_dir)
 }
 
-fn check_archives(paths: &Layout, index: &Connection, comparing: bool) -> Result<()> {
-    let mut archives = index.prepare(if comparing {
-        MISSING_ARCHIVES
-    } else {
-        INDEXED_ARCHIVES
-    })?;
-    let mut rows = archives.query([])?;
-    while let Some(row) = rows.next()? {
-        let disk = DiskName::parse(row.get::<_, String>(2)?)?;
-        if paths.recycle_disks.iter().any(|online| online.name == disk) {
-            let recycle = RecycleInfo {
-                recycle_id: RecycleId::parse(row.get::<_, String>(0)?)?,
-                recycled_at: row.get(1)?,
-            };
-            let manifest = Layout::metadata(&paths.recycle_batch(&disk, &recycle));
-            if comparing || !fs::symlink_metadata(&manifest).is_ok_and(|meta| meta.is_file()) {
-                return Err(Error::IncompleteHistory(manifest));
-            }
-        }
+fn check_archive(paths: &Layout, row: &Row<'_>, rebuilding: bool) -> Result<()> {
+    let disk = DiskName::parse(row.get::<_, String>(2)?)?;
+    if !paths.recycle_disks.iter().any(|online| online.name == disk) {
+        return Ok(());
+    }
+    let recycle = RecycleInfo {
+        recycle_id: RecycleId::parse(row.get::<_, String>(0)?)?,
+        recycled_at: row.get(1)?,
+    };
+    let path = Layout::metadata(&paths.recycle_batch(&disk, &recycle));
+    check_path(path, rebuilding, fs::Metadata::is_file)
+}
+
+fn check_path(path: PathBuf, rebuilding: bool, matches: fn(&fs::Metadata) -> bool) -> Result<()> {
+    if rebuilding || !fs::symlink_metadata(&path).as_ref().is_ok_and(matches) {
+        return Err(Error::IncompleteHistory(path));
     }
     Ok(())
 }
