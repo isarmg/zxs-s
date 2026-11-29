@@ -37,14 +37,17 @@ pub(super) fn many<T: DeserializeOwned>(
     conn: &Connection,
     sql: &str,
     parameters: impl Params,
-) -> Result<Vec<T>> {
+    limit: usize,
+) -> Result<(Vec<T>, bool)> {
     let mut statement = conn.prepare_cached(sql)?;
     let mut rows = statement.query(parameters)?;
     let mut result = Vec::new();
-    while let Some(row) = rows.next()? {
+    while result.len() < limit
+        && let Some(row) = rows.next()?
+    {
         result.push(decode_json(row, 0)?);
     }
-    Ok(result)
+    Ok((result, rows.next()?.is_some()))
 }
 
 fn decode_json<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> Result<T> {
@@ -93,7 +96,8 @@ pub(super) fn detail(
 }
 
 pub(super) fn history(conn: &Connection, container: Container) -> Result<Detail> {
-    many(conn, FIND_VERSIONS, [container.id.as_str()]).map(|versions| Detail {
+    let (versions, _) = many(conn, FIND_VERSIONS, [container.id.as_str()], usize::MAX)?;
+    Ok(Detail {
         container,
         versions,
     })

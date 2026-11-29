@@ -281,18 +281,23 @@ fn invalid_manifest_reports_its_source_path() -> Result<()> {
     let note = root.join("events/February/note.txt");
     let manifest = root.join("events/February/.zxsignore");
     fs::write(&note, b"original")?;
-    fs::write(&manifest, b"\xff\xfe#\0\n\0")?;
 
     let selected = ["events/January".into(), "events/February".into()];
-    let error = prepare(root, None, &selected)
-        .err()
-        .ok_or_else(|| invalid("预期拒绝 UTF-16 清单"))?
-        .to_string();
-    assert!(error.contains(&manifest.canonicalize()?.display().to_string()));
-    assert!(error.contains("UTF-8"));
-    assert_eq!(fs::read(&note)?, b"original");
-    assert!(matches!(scan(root, "")?.status, Status::Data));
-    assert!(!root.join(".zxs/prepare/tree").exists());
+    for (contents, diagnostic) in [
+        (b"\xff\xfe#\0\n\0".as_slice(), "UTF-8"),
+        (b"logs\\\n".as_slice(), "dangling"),
+    ] {
+        fs::write(&manifest, contents)?;
+        let error = prepare(root, None, &selected)
+            .err()
+            .ok_or_else(|| invalid("预期拒绝无效清单"))?
+            .to_string();
+        assert!(error.contains(&manifest.canonicalize()?.display().to_string()));
+        assert!(error.contains(diagnostic));
+        assert_eq!(fs::read(&note)?, b"original");
+        assert!(matches!(scan(root, "")?.status, Status::Data));
+        assert!(!root.join(".zxs/prepare/tree").exists());
+    }
 
     fs::write(&manifest, b"")?;
     assert_eq!(prepare(root, None, &selected)?.containers, 2);

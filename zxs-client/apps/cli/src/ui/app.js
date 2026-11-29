@@ -132,7 +132,7 @@ async function refresh(checkSession = true, version = getDialogVersion()) {
   const { view, workspace, folder, selectedFile, detailRequest } = state;
   if (session && setConnection(session)) return select(view, view === "workspace" && session.workspace === workspace ? folder : undefined);
   if (await load(false, version) && selectedFile && detailRequest === state.detailRequest) {
-    await detail(selectedFile.container_id);
+    await detail(selectedFile.container_id, false, false, version);
   }
 }
 
@@ -171,7 +171,8 @@ async function syncLocal() {
   if (!result || origin.target !== getTarget()) return;
   state.bundleWarnings = result.bundle_warnings;
   if (!result.password_rejected && !result.inventory_incomplete) {
-    await refresh(false, origin.dialog);
+    // Keep the completed sync result when its follow-up refresh fails.
+    await refresh(false, null).catch(() => {});
   }
   if (origin.target !== getTarget()) return;
   const counts = [];

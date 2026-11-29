@@ -176,10 +176,8 @@ impl Db {
             ),
             None => (i64::MAX, ""),
         };
-        let mut entries: Vec<Recycled> =
-            rows::many(&*self.read()?, LIST_RECYCLED, params![at, id, read_limit])?;
-        let more = entries.len() > limit;
-        entries.truncate(limit);
+        let parameters = params![at, id, read_limit];
+        let (entries, more) = rows::many(&*self.read()?, LIST_RECYCLED, parameters, limit)?;
         let next_cursor = entries
             .last()
             .filter(|_| more)

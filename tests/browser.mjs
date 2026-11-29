@@ -2288,6 +2288,81 @@ test("directory sync retains completed files when a later page loses authenticat
 test("directory sync shows partial progress after a later inventory page returns 502", { timeout: 30_000 },
   t => checkDirectorySyncPageFailure(t, false));
 
+async function checkPostSyncRefreshFailure(t, moved) {
+  let failedDetail;
+  const fixture = await startFixture(t, { secondDisk: moved, observeServer: moved ? undefined : (request, response) => {
+    if (request.method !== "GET" || request.url !== failedDetail) return;
+    response.writeHead(502, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ message: "fixture history refresh unavailable" }));
+  } });
+  const { browser, entrance, folder, mirror, source } = fixture;
+  const { containers: [file] } = await fixture.cliAsync(source, "ls", "/" + folder);
+  const path = `${folder}/另一个文件.txt`;
+  const updated = "second published version";
+  await rm(join(mirror, folder, ".zxsignore"));
+  await writeFile(join(source, path), "first published version");
+  const { data: { container } } = await fixture.cliAsync(source, "commit", path);
+  await fixture.cliAsync(mirror, "checkout", file.container_id);
+  await fixture.cliAsync(mirror, "checkout", container.container_id);
+  await writeFile(join(source, path), updated);
+  await fixture.cliAsync(source, "commit", path);
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const history = fileDetails(page, file.name);
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await button(file.name).click();
+  await history.waitFor();
+
+  const before = moved && await holdApiResponse(page,
+    request => request.action === "list" && request.filter.folder === "/" + folder);
+  if (!moved) failedDetail = `/containers/${file.container_id}`;
+  const replyTo = (action, status) => page.waitForResponse(reply => reply.url().endsWith("/api") &&
+    reply.status() === status && reply.request().postDataJSON().action === action);
+  try {
+    const synced = replyTo("sync", 200);
+    const ignored = moved ? replyTo("list", 404) : replyTo("detail", 502);
+    await button("同步此目录").click();
+    assert.equal((await (await synced).json()).updated, 1);
+    assert.equal(await readFile(join(mirror, path), "utf8"), updated);
+    if (before) {
+      assert.equal(await before.response, 200);
+      const destination = "/disk1/其他客户端移动";
+      await fixture.cliAsync(source, "mv-folder", "/" + folder, destination);
+      const { containers } = await fixture.cliAsync(source, "ls", destination);
+      assert.ok(containers.some(entry => entry.container_id === file.container_id));
+      before.release();
+    }
+    await ignored;
+    await page.locator("#notice").getByText("已同步 1 项到本地工作区。", { exact: true }).waitFor();
+    assert.ok(await dialog.isHidden());
+    assert.equal(requests("sync").length, 1);
+    if (moved) {
+      assert.equal(await page.locator("#crumbs [aria-current=location]").textContent(), "根目录");
+      assert.ok(await history.isHidden());
+    } else {
+      assert.ok(await history.isVisible());
+      await button("刷新").click();
+      await dialog.getByRole("alert").getByText(/fixture history refresh unavailable/).waitFor();
+    }
+  } finally {
+    if (before) {
+      before.release();
+      await page.unrouteAll({ behavior: "wait" });
+    }
+  }
+}
+
+test("a successful directory sync keeps its result when another client moves the folder during refresh", { timeout: 30_000 },
+  t => checkPostSyncRefreshFailure(t, true));
+test("a successful directory sync survives an optional history refresh failure", { timeout: 30_000 },
+  t => checkPostSyncRefreshFailure(t, false));
+
 test("directory sync refreshes the displayed current version without rechecking the session", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror } = fixture;

@@ -1422,6 +1422,37 @@ class WorkspaceBehavior(ServerCase):
                                   [(path, 1, "clean") for path in paths])
             self.assertEqual(payloads, [])
 
+            renamed.mkdir()
+            occupied_note = renamed / note.name
+            occupied_bundle = renamed / local.name
+            occupied_bundle.mkdir()
+            occupied_member = occupied_bundle / "local.txt"
+            occupied_note.write_bytes(b"unrelated note")
+            occupied_member.write_bytes(b"unrelated file")
+
+            report = t.cli(t.b, "sync", expected=1)
+            self.assertEqual(report["updated"], 0)
+            self.assertCountEqual([issue["path"] for issue in report["issues"]], paths)
+            self.assertEqual(payloads, [])
+            self.assertEqual(note.read_bytes(), b"first note")
+            self.assertEqual((local / "member.txt").read_bytes(), b"first version")
+            self.assertEqual(occupied_note.read_bytes(), b"unrelated note")
+            self.assertEqual(occupied_member.read_bytes(), b"unrelated file")
+            tracked = [row for row in t.cli(t.b, "status")["entries"] if row["container_id"]]
+            self.assertCountEqual([(row["path"], row["version"]) for row in tracked],
+                                  [(path, 1) for path in paths])
+            self.assertTrue(all("本地目标已被占用" in issue["reason"] for issue in report["issues"]))
+
+            occupied_note.unlink()
+            occupied_member.unlink()
+            occupied_bundle.rmdir()
+            self.assertEqual(t.cli(t.b, "sync")["updated"], 2)
+            self.assertFalse(note.exists())
+            self.assertFalse(local.exists())
+            self.assertEqual(occupied_note.read_bytes(), b"second note")
+            self.assertEqual((occupied_bundle / "member.txt").read_bytes(), b"second version")
+            self.assertEqual((occupied_bundle / "private.local").read_bytes(), b"workspace only")
+
     def test_workspace_operations_follow_unicode_case_only_rename(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

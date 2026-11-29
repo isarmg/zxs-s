@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeSet,
     fs::{self, File},
-    io::{Read, Seek, Write},
+    io::{self, Read, Seek, Write},
     path::Path,
 };
 
@@ -29,12 +29,18 @@ pub fn pack(source: &Entry, output: impl Write) -> Result<()> {
     let text = manifest(source)?;
     let mut rules = GitignoreBuilder::new("");
     let patterns = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let rule_error = |error: ignore::Error| {
+        invalid(format!(
+            "{} · {error}",
+            source.path.join(MANIFEST).display()
+        ))
+    };
     for line in patterns.nfc().collect::<String>().lines() {
-        rules.add_line(None, line)?;
+        rules.add_line(None, line).map_err(rule_error)?;
     }
     let mut bundle = Bundle {
         zip: ZipWriter::new_stream(output),
-        rules: rules.build()?,
+        rules: rules.build().map_err(rule_error)?,
         entries: 1,
         bytes: text.len() as u64,
     };
@@ -66,10 +72,9 @@ fn manifest(source: &Entry) -> Result<String> {
         return Err(invalid(format!("{MANIFEST} 必须是普通文件")));
     }
     let mut text = String::new();
-    File::open(&path)?
-        .take(MANIFEST_LIMIT + 1)
-        .read_to_string(&mut text)
-        .map_err(|error| invalid(format!("{} · {error}", path.display())))?;
+    File::open(&path)
+        .and_then(|file| file.take(MANIFEST_LIMIT + 1).read_to_string(&mut text))
+        .map_err(|error| io::Error::new(error.kind(), format!("{} · {error}", path.display())))?;
     if text.len() as u64 > MANIFEST_LIMIT {
         return Err(invalid(format!("{MANIFEST} 超过 1 MiB")));
     }

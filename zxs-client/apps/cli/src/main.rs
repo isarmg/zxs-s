@@ -109,18 +109,8 @@ fn execute_remote(root: &std::path::Path, remote: &Remote, command: Command) -> 
             limit,
             ..Filter::default()
         })?),
-        Command::Checkout(args) => {
-            let workspace = Workspace::open(root)?;
-            let result = workspace.checkout(remote, args.into())?;
-            warn_bundle_conflicts(&workspace);
-            emit(result)
-        }
-        Command::Commit(args) => {
-            let workspace = Workspace::open(root)?;
-            let result = workspace.commit(remote, &args.into())?;
-            warn_bundle_conflicts(&workspace);
-            emit(result)
-        }
+        Command::Checkout(args) => emit(Workspace::open(root)?.checkout(remote, args.into())?),
+        Command::Commit(args) => emit(Workspace::open(root)?.commit(remote, &args.into())?),
         Command::Mkdir { folder } => emit(remote.create_folder(&Folder { folder })?.0),
         Command::MvFolder { from, to } => {
             let (moved, report) = Workspace::move_folder(root, remote, &FolderMove { from, to })?;
@@ -173,13 +163,6 @@ fn sync_outcome(report: &zxs_core::SyncReport) -> Result<()> {
         Ok(())
     } else {
         Err(invalid(format!("同步有 {} 项失败", report.issues.len())))
-    }
-}
-
-fn warn_bundle_conflicts(workspace: &Workspace) {
-    match workspace.bundle_warnings() {
-        Ok(paths) => warn_invalid_manifests(paths.iter().map(LocalPath::as_str)),
-        Err(error) => eprintln!("zxs-cli: 检查 .zxsignore 时遇到错误 {error}"),
     }
 }
 
