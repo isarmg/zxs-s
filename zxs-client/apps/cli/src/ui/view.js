@@ -36,10 +36,7 @@ function renderColumns(viewName) {
   $("table-widths").replaceChildren(...widths);
 }
 
-function columnClass(key) {
-  const right = { version: "cell-number", time: "cell-time", action: "cell-action" };
-  return key + "-column meta numeric " + (right[key] || "");
-}
+const columnClass = key => `${key}-column meta numeric`;
 
 export function empty(text, glyph) {
   $("empty").replaceChildren(icon(glyph, true), create("p", text));

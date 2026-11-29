@@ -109,7 +109,13 @@ text_type!(ContainerId, |v| hex(v, 32), "invalid container ID");
 #[serde(untagged)]
 pub enum CommitTarget {
     Tracked(ContainerId),
-    SameName { same_name: ContainerId },
+    At {
+        tracked: ContainerId,
+        path: FolderPath,
+    },
+    SameName {
+        same_name: ContainerId,
+    },
 }
 text_type!(TxId, |v| hex(v, 32), "invalid temporary transaction ID");
 text_type!(RecycleId, |v| hex(v, 32), "invalid recycle ID");

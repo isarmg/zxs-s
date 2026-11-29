@@ -159,7 +159,7 @@ public final class MainActivity extends Activity {
         background(() -> Bridge.call("browse", args().put("folder", requested).put("cursor", next)),
             page -> {
                 if (next == null) {
-                    folder = requested;
+                    folder = page.getString("folder");
                     bundle = null;
                     showList();
                 }

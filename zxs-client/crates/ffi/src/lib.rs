@@ -172,12 +172,21 @@ fn run(request: Request, transfer: Transfer) -> Result<Value> {
         } => {
             let remote = connection.open()?;
             let catalog = Catalog::open(&remote, None)?;
-            let filter = Filter {
+            let recover = cursor.is_none() && folder.as_str() != "/";
+            let mut filter = Filter {
                 folder: Some(folder),
                 cursor,
                 ..Default::default()
             };
-            let page = serde_json::to_value(catalog.list(&filter)?)?;
+            let list = match catalog.list(&filter) {
+                Err(Error::Remote { status, .. }) if recover && matches!(status, 404 | 409) => {
+                    filter.folder = Some(FolderPath::parse("/")?);
+                    catalog.list(&filter)
+                }
+                result => result,
+            }?;
+            let mut page = serde_json::to_value(list)?;
+            page["folder"] = json!(filter.folder);
             files::close_bundle().map(|()| page)
         }
         Request::BrowseBundle(request) => request.run(transfer),

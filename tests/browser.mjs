@@ -2574,7 +2574,7 @@ async function checkStaleCommitTarget(t, operation) {
     await dialog.getByRole("button", { name: label, exact: true }).click();
     const reply = await response;
     assert.equal(reply.ok(), false, label + " returned HTTP " + reply.status());
-    assert.equal(reply.request().postDataJSON().expected_container, file.container_id);
+    assert.deepEqual(reply.request().postDataJSON().expected_container, { tracked: file.container_id, path: "/" + path });
     const warning = pull ? /已恢复同步/ : /本地追踪对象已更换/;
     await dialog.getByRole("alert").getByText(warning).waitFor();
   }
@@ -2594,6 +2594,60 @@ test("opening a resolved batch conflict does not publish the local draft", { tim
   t => checkStaleCommitTarget(t, "handling"));
 test("a stale backup-and-pull confirmation cannot upload the local draft", { timeout: 30_000 },
   t => checkStaleCommitTarget(t, "pull"));
+
+test("append asks again after the displayed destination moves, but accepts a newer version there", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t, { secondDisk: true });
+  const { browser, entrance, folder, mirror, source, data } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const local = folder + "/" + file.name;
+  const draft = "unpublished local content";
+  const shownFolder = "disk1/第一次移动";
+  const shown = "/" + shownFolder + "/" + file.name;
+  const finalFolder = "disk0/第二次移动";
+  const finalName = "新名称.txt";
+  const final = "/" + finalFolder + "/" + finalName;
+  await rm(join(mirror, folder, ".zxsignore"));
+  fixture.cli(mirror, "checkout", file.container_id);
+  await writeFile(join(mirror, local), draft);
+  await fixture.updateOriginal("published v2 before the moves");
+  fixture.cli(source, "patch", file.container_id, "--folder", "/" + shownFolder);
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const append = dialog.getByRole("button", { name: "追加到最新版", exact: true });
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await button("disk0").click();
+  await button("资料").click();
+  await page.getByRole("row").filter({ has: button(file.name) }).getByRole("button", { name: "提交", exact: true }).click();
+  await dialog.getByRole("heading", { name: "提交冲突", exact: true }).waitFor();
+  assert.ok((await dialog.textContent()).includes(shown));
+
+  fixture.cli(source, "patch", file.container_id, "--folder", "/" + finalFolder, "--name", finalName);
+  const denied = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+    reply.request().postDataJSON().action === "commit" && reply.request().postDataJSON().choice === "append");
+  await append.click();
+  const response = await denied;
+  assert.equal(response.status(), 409);
+  assert.deepEqual(response.request().postDataJSON().expected_container, { tracked: file.container_id, path: shown });
+  assert.deepEqual((await response.json()).expected_container, { tracked: file.container_id, path: final });
+  await dialog.getByRole("alert").getByText(/\/disk0\/第二次移动\/新名称\.txt/).waitFor();
+  assert.equal(fixture.list("/" + finalFolder)[0].latest_version, 2);
+  assert.equal(await readFile(join(mirror, local), "utf8"), draft);
+
+  await writeFile(join(source, finalFolder, finalName), "published v3 at the confirmed path");
+  assert.equal(fixture.cli(source, "commit", join(finalFolder, finalName)).data.version.version, 3);
+  await append.click();
+  await page.getByText("已提交 v4 到 " + final + "。", { exact: true }).waitFor();
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(requests("commit").map(request => request.choice), ["stop", "append", "append"]);
+  assert.deepEqual(requests("commit").at(-1).expected_container, { tracked: file.container_id, path: final });
+  assert.equal(await readFile(join(data, finalFolder, finalName, "v000004", finalName), "utf8"), draft);
+  assert.equal(fixture.list("/" + finalFolder)[0].latest_version, 4);
+});
 
 async function checkFirstCommitConfirmation(t, { choice, change, batch = false }) {
   const serverRequests = [];

@@ -1,7 +1,7 @@
 use crate::{CommitTarget, domain::revision_conflict, invalid};
 
 use super::{
-    Commit, CommitJob, CommitOutcome, CommitRequest, ConflictChoice, Container, Error, LocalPath,
+    Commit, CommitJob, CommitOutcome, CommitRequest, ConflictChoice, Container, Error, FolderPath,
     Result, Target, Track, Workspace,
 };
 
@@ -37,21 +37,20 @@ impl Workspace {
             let to = matches!(target, Target::New(_)).then(|| request.path.clone());
             return self.pull(job.remote, current.container_id, to);
         }
+        let tracked = current.container_id.clone();
         let conflict_target = match target {
-            Target::Existing(_) => CommitTarget::Tracked(current.container_id.clone()),
-            Target::New(_) => CommitTarget::SameName {
-                same_name: current.container_id.clone(),
-            },
+            Target::Existing(expected) => {
+                let path = current.folder.child(&current.name)?;
+                if current.folder != expected.folder || current.name != expected.name {
+                    return Err(Error::CommitConflict(
+                        format!("服务器上的文件已移至「{path}」，请确认新位置"),
+                        CommitTarget::At { tracked, path },
+                    ));
+                }
+                CommitTarget::At { tracked, path }
+            }
+            Target::New(_) => CommitTarget::SameName { same_name: tracked },
         };
-        if let Target::Existing(expected) = target
-            && (current.folder != expected.folder || current.name != expected.name)
-        {
-            let path = current.folder.child(&current.name)?;
-            return Err(Error::CommitConflict(
-                format!("服务器上的文件已移至「{path}」，请重新提交"),
-                conflict_target,
-            ));
-        }
         let already_present = job.file.matches_digest(&current.latest_blake3)?;
         if matches!(target, Target::New(_)) {
             if let Some(track) = self.db.track_for_container(&current.container_id)?
@@ -98,13 +97,13 @@ impl Workspace {
     }
 }
 
-pub(super) fn moved_error(track: &Track, target: &LocalPath) -> Error {
+pub(super) fn moved_error(track: &Track, path: FolderPath) -> Error {
     let message = format!(
-        "本地文件仍在「{}」，服务器上的文件已移至「/{}」",
-        track.path.as_str(),
-        target.as_str()
+        "本地文件仍在「{}」，服务器上的文件已移至「{path}」",
+        track.path.as_str()
     );
-    Error::CommitConflict(message, CommitTarget::Tracked(track.container_id.clone()))
+    let tracked = track.container_id.clone();
+    Error::CommitConflict(message, CommitTarget::At { tracked, path })
 }
 
 pub(super) fn revision_error(track: &Track, container: &Container) -> Option<Error> {

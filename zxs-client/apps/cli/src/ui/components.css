@@ -40,8 +40,8 @@ tbody button:focus-visible { outline-offset: -2px; }
 .file-icon[data-kind="folder"], .file-icon[data-kind="bundle"] { background: var(--accent-soft); color: var(--accent-text); }
 .meta { color: var(--text-secondary); font: 500 var(--type-meta) var(--font-sans); }
 .meta > .ellipsis { display: block; }
-.cell-number, .cell-time, .cell-action { text-align: end; }
-.row-actions, .workspace-actions, .cell-action > button { vertical-align: middle; }
+.version-column, .time-column, .action-column { text-align: end; }
+.row-actions, .workspace-actions, .action-column > button { vertical-align: middle; }
 col.col-version { width: 80px; }
 col.col-time { width: 152px; }
 col.col-tags { width: 24%; }

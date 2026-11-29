@@ -424,7 +424,7 @@ test("recycle confirmation distinguishes same-name files on different disks", { 
   const backup = archives.filter({ has: page.getByText("备用", { exact: true }) });
   await archives.filter({ has: page.getByText("v1", { exact: true }) }).waitFor();
   await backup.getByText("v2", { exact: true }).waitFor();
-  const recycledAt = await backup.locator(".cell-time").textContent();
+  const recycledAt = await backup.locator(".time-column").textContent();
   await backup.getByRole("button", { name: "彻底删除", exact: true }).click();
   assert.equal(await dialog.locator("#dialog-body").textContent(), `将彻底删除「${first.name} · v2 · ${recycledAt} · 备用」的全部版本。`);
   await dialog.getByRole("button", { name: "彻底删除", exact: true }).click();

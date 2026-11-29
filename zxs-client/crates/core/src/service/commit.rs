@@ -5,7 +5,7 @@ use serde::Serialize;
 use crate::{
     domain::{
         Blake3Hash, CommitTarget, ContainerId, ContentHashes, MemberHashes, NewVersion, Stamp,
-        Status,
+        Status, file_name_key,
     },
     store::layout::{TempDir, check_unique_name, stamp},
     transport::UploadFile,
@@ -116,16 +116,22 @@ impl Workspace {
         if save_as && request.name.is_none() && request.folder.is_none() {
             return Err(invalid("saving as new requires --name or --folder"));
         }
-        let conflict = if let Some((track, container)) = tracked.as_ref().filter(|_| !save_as) {
-            let moved = self
-                .moved_mirror(track, container)?
-                .filter(|target| !track.path.eq_ignore_case(target));
+        let existing = tracked.as_ref().filter(|_| !save_as);
+        let conflict = if let Some((track, container)) = existing {
+            let path = container.folder.child(&container.name)?;
+            if let Some(CommitTarget::At { path: expected, .. }) = &request.expected_container
+                && matches!(choice, ConflictChoice::Append)
+                && &path != expected
+            {
+                return Err(conflict::moved_error(track, path));
+            }
+            let moved = track.mirrored
+                && file_name_key(track.path.as_str()) != file_name_key(&path.as_str()[1..]);
             let error = moved
-                .as_ref()
-                .map(|target| conflict::moved_error(track, target))
+                .then(|| conflict::moved_error(track, path))
                 .or_else(|| conflict::revision_error(track, container));
             match (choice, error) {
-                (ConflictChoice::Stop, Some(error)) if moved.is_some() => return Err(error),
+                (ConflictChoice::Stop, Some(error)) if moved => return Err(error),
                 (ConflictChoice::Pull, Some(_)) => {
                     return self.pull(remote, track.container_id.clone(), None);
                 }
@@ -154,8 +160,8 @@ impl Workspace {
                 "本地路径原为目录包，请检出后再提交目录".into(),
             ));
         }
-        let target = match &tracked {
-            Some((_, container)) if !save_as => {
+        let target = match existing {
+            Some((_, container)) => {
                 let target = Target::Existing(container);
                 if let Some(error) = conflict {
                     return self.handle_conflict(&mut job, request, &target, Some(error), true);
@@ -205,7 +211,9 @@ impl Workspace {
         expected: Option<&CommitTarget>,
     ) -> Result<Option<(Track, Container)>> {
         let track = match expected {
-            Some(CommitTarget::Tracked(id)) => self.track_at(local, Some(id))?,
+            Some(CommitTarget::Tracked(id) | CommitTarget::At { tracked: id, .. }) => {
+                self.track_at(local, Some(id))?
+            }
             _ => self.db.track(local)?,
         };
         if matches!(expected, Some(CommitTarget::SameName { .. })) && track.is_some() {

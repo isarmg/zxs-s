@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 
 use super::{Body, Builder, Error, Method, Remote, Response, Result, SessionToken, invalid};
 
@@ -12,13 +12,14 @@ pub(super) struct Credentials {
 }
 
 impl Remote {
+    fn credentials(&self) -> Result<MutexGuard<'_, Credentials>> {
+        self.auth.lock().map_err(|_| invalid("session unavailable"))
+    }
+
     /// # Errors
     /// Returns an error if the in-memory session cannot be updated.
     pub fn use_password(&self, password: String) -> Result<()> {
-        self.auth
-            .lock()
-            .map_err(|_| invalid("session unavailable"))?
-            .password = Some(password);
+        self.credentials()?.password = Some(password);
         Ok(())
     }
 
@@ -34,33 +35,21 @@ impl Remote {
     pub fn uses_credentials(&self, server: &str, password: &str) -> bool {
         self.endpoint() == server
             && self
-                .auth
-                .lock()
+                .credentials()
                 .is_ok_and(|auth| auth.password.as_deref() == Some(password))
     }
 
     pub(crate) fn on_password_rejected(&self, notify: Observer) -> Result<()> {
-        self.auth
-            .lock()
-            .map_err(|_| invalid("session unavailable"))?
-            .observer = Some(notify);
+        self.credentials()?.observer = Some(notify);
         Ok(())
     }
 
     pub(super) fn token(&self) -> Result<Option<SessionToken>> {
-        Ok(self
-            .auth
-            .lock()
-            .map_err(|_| invalid("session unavailable"))?
-            .token
-            .clone())
+        Ok(self.credentials()?.token.clone())
     }
 
     pub(super) fn current_token(&self, rejected: Option<&SessionToken>) -> Result<SessionToken> {
-        let mut auth = self
-            .auth
-            .lock()
-            .map_err(|_| invalid("session unavailable"))?;
+        let mut auth = self.credentials()?;
         if let Some(current) = &auth.token
             && Some(current) != rejected
         {

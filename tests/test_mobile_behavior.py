@@ -560,6 +560,26 @@ class MobileBehavior(ServerCase):
         finally:
             t.start()
 
+    def test_return_from_zip_to_moved_directory_opens_the_root_list(self):
+        t = self.zxs
+        root = self.call("browse", connection=self.connection, folder="/")
+        for old, moved in (("/disk1/Projects", "/disk2/Finished"), ("/disk1/Reviews", "/disk1/REviews")):
+            with self.subTest(old=old, moved=moved):
+                archive = workspace_zip("notes.txt", b"original notes")
+                cid = self.create(old, "work.zip", archive)["container"]["container_id"]
+                listing = {"connection": self.connection, "folder": old}
+                self.assertEqual(self.call("browse", **listing)["containers"][0]["container_id"], cid)
+                pinned = {"connection": self.connection, "id": cid, "version": 1, "cache": str(t.root / "cache")}
+                self.assertTrue(self.call("open", **pinned)["bundle"])
+
+                t.http("PATCH", "/folders", 200, {"from": old, "to": moved})
+                page = self.call("browse", **listing)
+                self.assertEqual(page["folder"], "/")
+                self.assertEqual(page, root)
+                found = self.call("browse", connection=self.connection, folder=moved)
+                self.assertEqual(found["folder"], moved)
+                self.assertEqual(found["containers"][0]["container_id"], cid)
+
     def test_cancel_zip_refresh_preserves_open_version_for_offline_browsing(self):
         t = self.zxs
         cid = self.create("/disk1", "work.zip",

@@ -21,28 +21,7 @@ pub(super) struct OpenFile {
     version: Option<VersionNum>,
 }
 
-impl OpenFile {
-    fn new(
-        connection: Connection,
-        cache: PathBuf,
-        id: ContainerId,
-        version: Option<VersionNum>,
-    ) -> Self {
-        Self {
-            connection,
-            cache,
-            id,
-            version,
-        }
-    }
-}
-
-struct OpenedBundle {
-    key: OpenFile,
-    bundle: LocalBundle,
-}
-
-static OPENED: Mutex<Option<OpenedBundle>> = Mutex::new(None);
+static OPENED: Mutex<Option<(OpenFile, LocalBundle)>> = Mutex::new(None);
 
 pub(super) fn close_bundle() -> Result<()> {
     *OPENED.lock().map_err(|_| invalid("目录工作区不可用"))? = None;
@@ -61,7 +40,7 @@ fn remember_bundle<T>(
         return Ok(None);
     };
     let result = read(&mut bundle)?;
-    *OPENED.lock().map_err(|_| invalid("目录工作区不可用"))? = Some(OpenedBundle { key, bundle });
+    *OPENED.lock().map_err(|_| invalid("目录工作区不可用"))? = Some((key, bundle));
     Ok(Some(result))
 }
 
@@ -78,7 +57,12 @@ pub(super) struct BrowseBundle {
 
 impl BrowseBundle {
     pub(super) fn run(self, transfer: Transfer) -> Result<Value> {
-        let key = OpenFile::new(self.connection, self.cache, self.id, self.version);
+        let key = OpenFile {
+            connection: self.connection,
+            cache: self.cache,
+            id: self.id,
+            version: self.version,
+        };
         let page = with_bundle(key, transfer, |bundle| {
             bundle.browse(&self.directory, self.cursor.as_deref())
         })?;
@@ -99,7 +83,12 @@ pub(super) struct OpenMember {
 impl OpenMember {
     pub(super) fn run(self, transfer: Transfer) -> Result<Value> {
         let members_cache = self.cache.join("bundle-members");
-        let key = OpenFile::new(self.connection, self.cache, self.id, self.version);
+        let key = OpenFile {
+            connection: self.connection,
+            cache: self.cache,
+            id: self.id,
+            version: self.version,
+        };
         with_bundle(key, transfer, |bundle| {
             let member = bundle.member(&self.path)?;
             let mime = media_type(&member.name);
@@ -121,8 +110,8 @@ fn with_bundle<T>(
 ) -> Result<T> {
     if key.version.is_some() {
         let mut opened = OPENED.lock().map_err(|_| invalid("目录工作区不可用"))?;
-        if let Some(entry) = opened.as_mut().filter(|entry| entry.key == key) {
-            return read(&mut entry.bundle);
+        if let Some((_, bundle)) = opened.as_mut().filter(|(cached, _)| *cached == key) {
+            return read(bundle);
         }
     }
     let remote = key.connection.transfer(transfer)?;

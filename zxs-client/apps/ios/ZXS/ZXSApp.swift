@@ -241,7 +241,7 @@ struct BrowserView: View {
         if !append {
             directories = (data["folders"] as? [[String: Any]] ?? []).compactMap { $0["folder"] as? String }
         }
-        (folder, cursor) = (requested, data["next_cursor"] as? String)
+        (folder, cursor) = (data["folder"] as? String ?? requested, data["next_cursor"] as? String)
         bundle = nil
     }
 

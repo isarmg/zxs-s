@@ -667,7 +667,8 @@ def ffi(t):
     result = call("browse", connection=connection, folder="/disk1/手机")
     cid = entry["container_id"]
     assert result["containers"] == [entry]
-    assert set(result) == {"containers", "folders", "next_cursor", "bundles"}
+    assert set(result) == {"containers", "folders", "next_cursor", "bundles", "folder"}
+    assert result["folder"] == fields["folder"]
     args = {"connection": connection, "id": cid, "cache": str(t.root / "documents")}
     first = call("open", **args, progress=progress)
     assert progress[0] == (1, 0, 8, 0) and progress[-1][:3] == (1, 8, 8) and progress[-1][3] > 0
