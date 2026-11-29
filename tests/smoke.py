@@ -415,7 +415,8 @@ def bundles(t):
     t.cli(t.b, "checkout", cid, "--to", "project.zip", expected=3)
     checked = t.cli(t.b, "checkout", cid, "--to", "project.zip", "--backup")
     assert (Path(checked["backup"]) / "next.txt").read_text() == "uncommitted local edit"
-    assert (local / "new-local.txt").read_text() == "untracked local file"
+    assert (Path(checked["backup"]) / "new-local.txt").read_text() == "untracked local file"
+    assert not (local / "new-local.txt").exists()
     assert (local / ".zxsignore").is_file()
     assert (local / "next.txt").read_text() == "updated"
     assert (local / "private.local").read_text() == "keep local"
