@@ -118,18 +118,8 @@ impl Workspace {
             return Err(invalid("请在工作区打开该目录包并提交"));
         }
         let tracks = self.db.tracks_in(directory)?;
-        let mut warnings: BTreeSet<_> = self
-            .bundle_warnings_for(&tracks, &checkouts)?
-            .into_iter()
-            .filter(|path| contains(directory, path))
-            .collect();
-        let (mut entries, mut links) = inspect::status(
-            &self.layout,
-            &tracks,
-            checkouts,
-            &self.db.remote_missing_checkouts()?,
-            (directory, committing),
-        )?;
+        let (mut entries, mut links, mut warnings) =
+            inspect::status(self, &tracks, checkouts, (directory, committing))?;
         // An interrupted checkout hides the old status row but still owns its source.
         let paths = tracks.iter().map(|track| &track.path).chain(
             entries
@@ -228,18 +218,8 @@ impl Workspace {
                 || path.parent().is_some_and(|parent| parent.key() == key)
         };
         let tracks = self.db.child_tracks(directory)?;
-        let mut warnings: BTreeSet<_> = self
-            .bundle_warnings_for(&tracks, &checkouts)?
-            .into_iter()
-            .filter(|path| contains(directory, path))
-            .collect();
-        let (mut tracked_status, mut links) = inspect::status(
-            &self.layout,
-            &tracks,
-            checkouts,
-            &self.db.remote_missing_checkouts()?,
-            (directory, false),
-        )?;
+        let (mut tracked_status, mut links, mut warnings) =
+            inspect::status(self, &tracks, checkouts, (directory, false))?;
         let mut scan = Scan::new(
             &self.layout,
             (&parents, &tracked),

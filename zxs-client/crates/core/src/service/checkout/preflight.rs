@@ -153,12 +153,12 @@ impl Install {
         self.source.as_deref().filter(|source| *source != self.path)
     }
 
+    pub(super) fn recorded_backup(&self) -> Option<&Path> {
+        self.interrupted.as_ref()?.backup.as_deref()
+    }
+
     pub(super) fn previous_backup(&self, workspace: &Workspace) -> Option<PathBuf> {
-        self.interrupted
-            .as_ref()?
-            .backup
-            .as_ref()
-            .map(|path| workspace.layout.root.join(path))
-            .filter(|path| path.exists())
+        let path = workspace.layout.root.join(self.recorded_backup()?);
+        path.exists().then_some(path)
     }
 }

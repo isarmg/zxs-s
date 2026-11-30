@@ -73,6 +73,7 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual(json.loads(t.local(CLIENT, ["login", t.endpoint])), {"server": t.endpoint})
         self.assertTrue(profile.is_file())
         t.local(CLIENT, ["status"], expected=1)
+        self.assertIsNotNone(t.cli(t.a, "status"))
         t.local(CLIENT, ["logout"])
         self.assertFalse(profile.exists())
         t.local(CLIENT, ["logout"])
@@ -107,6 +108,29 @@ class WorkspaceBehavior(ServerCase):
                    ZXS_CONFIG_DIR="explicit-settings")
         cli(env, t.a, "login", t.endpoint)
         self.assertTrue((t.a / "explicit-settings/profile.json").is_file())
+
+    def test_cli_reports_closed_output_pipe_without_panic(self):
+        t = self.zxs
+        t.cli(t.a, "login", t.endpoint)
+        for name in ("ordinary-output", "closed-output"):
+            (t.a / "disk1" / name).mkdir()
+        command = [CLIENT, "--workspace", t.a, "init-bundle"]
+        normal = subprocess.run([*command, "disk1/ordinary-output"], env=t.env,
+                                capture_output=True, timeout=20, check=True)
+        self.assertEqual(json.loads(normal.stdout), "disk1/ordinary-output.zip")
+        self.assertTrue(normal.stdout.endswith(b"\n"))
+        self.assertEqual(len(normal.stdout.splitlines()), 1)
+
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            closed = subprocess.run([*command, "disk1/closed-output"], env=t.env, stdout=writer,
+                                    stderr=subprocess.PIPE, timeout=20, check=False)
+        finally:
+            os.close(writer)
+        self.assertEqual(closed.returncode, 1, closed.stderr)
+        self.assertIn(b"zxs-cli:", closed.stderr)
+        self.assertNotIn(b"panicked", closed.stderr)
 
     def test_cli_file_search_respects_the_selected_folder(self):
         t = self.zxs

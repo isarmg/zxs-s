@@ -2,12 +2,12 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use rayon::prelude::*;
 
-use super::browse::untracked;
+use super::{Workspace, browse};
 
 use crate::{
     domain::{
-        Blake3Hash, ContainerId, ContentHashes, EntryKind, Error, FileState, InterruptedCheckout,
-        LocalPath, MemberHashes, Result, Snapshot, Stamp, Status, Track,
+        Blake3Hash, ContentHashes, EntryKind, Error, FileState, InterruptedCheckout, LocalPath,
+        MemberHashes, Result, Snapshot, Stamp, Status, Track,
     },
     store::{
         digest,
@@ -17,12 +17,18 @@ use crate::{
 };
 
 pub(super) fn status(
-    layout: &Layout,
+    workspace: &Workspace,
     tracks: &[Track],
     checkouts: Vec<InterruptedCheckout>,
-    unavailable: &BTreeSet<ContainerId>,
     (directory, verify_contents): (&LocalPath, bool),
-) -> Result<(Vec<Status>, Vec<PathBuf>)> {
+) -> Result<(Vec<Status>, Vec<PathBuf>, BTreeSet<LocalPath>)> {
+    let warnings = workspace
+        .bundle_warnings_for(tracks, &checkouts)?
+        .into_iter()
+        .filter(|path| browse::contains(directory, path))
+        .collect();
+    let unavailable = workspace.db.remote_missing_checkouts()?;
+    let layout = &workspace.layout;
     let interrupted: BTreeSet<_> = checkouts.iter().map(|entry| &entry.container_id).collect();
     let tracked: Vec<_> = tracks
         .par_iter()
@@ -37,7 +43,7 @@ pub(super) fn status(
                 file_digest,
                 remote_missing: track.remote_missing,
                 restored_from: track.restored_from,
-                ..untracked(track.path.clone(), bundle)
+                ..browse::untracked(track.path.clone(), bundle)
             })
         })
         .collect();
@@ -52,7 +58,7 @@ pub(super) fn status(
     }
     for checkout in checkouts
         .into_iter()
-        .filter(|entry| super::browse::contains(directory, &entry.path))
+        .filter(|entry| browse::contains(directory, &entry.path))
     {
         let remote_missing = unavailable.contains(&checkout.container_id);
         statuses.push(Status {
@@ -64,10 +70,10 @@ pub(super) fn status(
                 .backup
                 .map(|path| layout.root.join(path))
                 .filter(|path| path.exists()),
-            ..untracked(checkout.path, checkout.kind == EntryKind::Directory)
+            ..browse::untracked(checkout.path, checkout.kind == EntryKind::Directory)
         });
     }
-    Ok((statuses, links))
+    Ok((statuses, links, warnings))
 }
 
 pub(super) fn local_state(layout: &Layout, track: &Track) -> Result<FileState> {

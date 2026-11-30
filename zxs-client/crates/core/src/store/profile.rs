@@ -26,6 +26,15 @@ impl Profile {
     ///
     /// Returns an error if the origin, password, or local profile cannot be used.
     pub fn login(endpoint: &str, password: &str) -> Result<(Self, Remote)> {
+        let connected = Self::prepare_login(endpoint, password)?;
+        connected.0.save_login(&connected.1)?;
+        Ok(connected)
+    }
+
+    /// Authenticates without writing the profile or attaching its rejection observer.
+    /// # Errors
+    /// Returns an error if the server origin or credentials cannot be used.
+    pub fn prepare_login(endpoint: &str, password: &str) -> Result<(Self, Remote)> {
         let remote = Remote::connect(endpoint)?;
         remote.use_password(password.into())?;
         remote.authenticate()?;
@@ -33,9 +42,15 @@ impl Profile {
             endpoint: remote.endpoint().into(),
             password: password.into(),
         };
-        save_metadata(&directory()?, "profile.json", &profile)?;
-        profile.observe(&remote)?;
         Ok((profile, remote))
+    }
+
+    /// Saves this profile and attaches its observer to the paired authenticated remote.
+    /// # Errors
+    /// Returns an error if the profile or observer cannot be installed.
+    pub fn save_login(&self, remote: &Remote) -> Result<()> {
+        save_metadata(&directory()?, "profile.json", self)?;
+        self.observe(remote)
     }
 
     /// # Errors

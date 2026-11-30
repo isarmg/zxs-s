@@ -40,13 +40,14 @@ async function serverAddress(child) {
   assert.fail(`The fixture server exited before listening: ${output}`);
 }
 
-async function proxyServer(t, origin, { slowDownloads, observeServer }) {
+async function proxyServer(t, origin, { slowDownloads, observeServer, observeServerReply }) {
   const proxy = createHttpServer(async (request, response) => {
     await observeServer?.(request, response);
     if (response.writableEnded) return;
     const upstream = httpRequest(origin + request.url, {
       method: request.method, headers: request.headers,
     }, async reply => {
+      await observeServerReply?.(request, reply);
       response.writeHead(reply.statusCode, reply.headers);
       for await (const block of reply) {
         response.write(block);
@@ -103,7 +104,9 @@ export async function startPrepareFixture(t) {
   return { root, browser, entrance };
 }
 
-export async function startFixture(t, { secondDisk = false, slowDownloads = false, observeServer, recordOpens = false } = {}) {
+export async function startFixture(t, {
+  secondDisk = false, slowDownloads = false, observeServer, observeServerReply, recordOpens = false,
+} = {}) {
   const { root, env, command, background, openUi } = await browserFixture(t);
   const data = join(root, "data");
   const recycle = join(root, "recycle");
@@ -127,8 +130,8 @@ export async function startFixture(t, { secondDisk = false, slowDownloads = fals
   let server = launchServer("127.0.0.1:0");
   const address = await serverAddress(server);
   const origin = `http://${address}`;
-  const endpoint = slowDownloads || observeServer
-    ? await proxyServer(t, origin, { slowDownloads, observeServer }) : origin;
+  const endpoint = slowDownloads || observeServer || observeServerReply
+    ? await proxyServer(t, origin, { slowDownloads, observeServer, observeServerReply }) : origin;
   await execute(clientBin, ["login", endpoint], { env, timeout: 20_000 });
   await execute(clientBin, ["--workspace", source, "commit", `${folder}/原件.txt`], { env, timeout: 20_000 });
 

@@ -229,21 +229,18 @@ impl Workspace {
             )));
         }
         let directory = parent(source)?;
-        let saved_backup = if entry == EntryKind::Directory {
-            self.saved_bundle_backup(install, directory)?
+        let (bundle, saved_backup) = if entry == EntryKind::Directory {
+            let backup = self.saved_bundle_backup(install, directory)?;
+            let plan = zip_bundle::plan_retirement(
+                source,
+                previous.map(|track| &track.hashes),
+                install.choice == Checkout::Backup,
+                backup.as_deref(),
+            )?;
+            (Some(plan), backup)
         } else {
-            None
+            (None, None)
         };
-        let bundle = (entry == EntryKind::Directory)
-            .then(|| {
-                zip_bundle::plan_retirement(
-                    source,
-                    previous.map(|track| &track.hashes),
-                    install.choice == Checkout::Backup,
-                    saved_backup.as_deref(),
-                )
-            })
-            .transpose()?;
         Ok(Some(Retirement {
             source: source.into(),
             backup: saved_backup.map_or_else(|| self.backup_slot(install, directory), Ok)?,
@@ -274,18 +271,11 @@ impl Workspace {
 
     fn bundle_backup_directory<'a>(&self, install: &'a Install) -> Result<&'a Path> {
         let path = &install.path;
+        let root = &self.layout.root;
         let recorded_inside = install
-            .interrupted
-            .as_ref()
-            .and_then(|entry| entry.backup.as_deref())
-            .is_some_and(|slot| {
-                !slot.is_absolute()
-                    && self
-                        .layout
-                        .root
-                        .join(slot)
-                        .starts_with(path.join(WORKSPACE_DIR))
-            });
+            .recorded_backup()
+            .filter(|slot| !slot.is_absolute())
+            .is_some_and(|slot| root.join(slot).starts_with(path.join(WORKSPACE_DIR)));
         if kind(path)? == Some(EntryKind::Directory) && (recorded_inside || mount_boundary(path)?) {
             Ok(path)
         } else {
@@ -296,10 +286,7 @@ impl Workspace {
     fn saved_bundle_backup(&self, install: &Install, directory: &Path) -> Result<Option<PathBuf>> {
         let path = &install.path;
         (install.source_elsewhere().is_none()
-            && install
-                .interrupted
-                .as_ref()
-                .is_some_and(|entry| entry.backup.is_some())
+            && install.recorded_backup().is_some()
             && kind(path)? == Some(EntryKind::Directory)
             && kind(&path.join(IGNORE_FILE))?.is_none())
         .then(|| self.backup_slot(install, directory))
@@ -307,11 +294,8 @@ impl Workspace {
     }
 
     fn backup_slot(&self, install: &Install, directory: &Path) -> Result<PathBuf> {
-        let recorded = install
-            .interrupted
-            .as_ref()
-            .and_then(|entry| entry.backup.as_deref());
-        self.layout.checkout_backup(directory, recorded)
+        self.layout
+            .checkout_backup(directory, install.recorded_backup())
     }
 
     fn start_publication(

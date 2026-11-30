@@ -8,9 +8,13 @@ use zxs_core::{
 
 use super::{
     Reply, Ui, check_current_profile, json_input, json_response, open_target, read_header,
+    target_changed,
 };
 use crate::commands::{CheckoutArgs, CommitArgs, SyncArgs, SyncDeleteArgs};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tiny_http::Request;
 
 #[derive(Deserialize)]
@@ -98,27 +102,20 @@ pub fn api(state: &Ui, request: &mut Request, observer: Option<TransferObserver>
         *root = select_workspace(&path)?;
         return Ok(json_response(&info(state, &root, profile.as_ref())));
     }
-    let workspace_root = state
-        .root
-        .read()
-        .map_err(|error| invalid(error.to_string()))?;
+    if let Action::Login { server, password } = action {
+        return Ok(json_response(&login(state, target, &server, &password)?));
+    }
+    let workspace_root = state.lock_root()?;
     let root = workspace_root.as_path();
-    let profile = match &action {
-        Action::Session => return Ok(json_response(&info(state, root, Profile::load()?.as_ref()))),
-        Action::Login { server, password } => {
-            let mut auth = state.lock_auth()?;
-            let _ = state.targeted_profile(root, target)?;
-            let connected = Profile::login(server, password)?;
-            let session = info(state, root, Some(&connected.0));
-            if let Some((_, previous)) = auth.replace(connected) {
-                let _ = previous.logout();
-            }
-            return Ok(json_response(&session));
-        }
-        _ => state.targeted_profile(root, target)?,
-    };
+    if matches!(action, Action::Session) {
+        return Ok(json_response(&info(state, root, Profile::load()?.as_ref())));
+    }
+    let profile = state.targeted_profile(root, target)?;
     if matches!(action, Action::Logout) {
-        return Ok(json_response(&logout(state, root, profile.as_ref())?));
+        let (session, retired) = logout(state, root, profile.as_ref())?;
+        drop(workspace_root);
+        revoke(retired);
+        return Ok(json_response(&session));
     }
     // An admitted action keeps its original root even if another tab switches workspaces.
     let root = workspace_root.clone();
@@ -147,16 +144,53 @@ pub fn api(state: &Ui, request: &mut Request, observer: Option<TransferObserver>
     Ok(json_response(&result))
 }
 
-fn logout(state: &Ui, root: &Path, profile: Option<&Profile>) -> Result<Value> {
+fn login(state: &Ui, target: Option<&str>, server: &str, password: &str) -> Result<Value> {
+    let attempt = Arc::new(());
+    let expected = {
+        let root = state.lock_root()?;
+        let mut auth = state.lock_auth()?;
+        let profile = state.targeted_profile(&root, target)?;
+        auth.pending = Some(Arc::clone(&attempt));
+        profile
+    };
+    let candidate = Profile::prepare_login(server, password);
+    let mut retired = candidate.as_ref().ok().map(|(_, remote)| remote.clone());
+    let result = (|| {
+        let root = state.lock_root()?;
+        let mut auth = state.lock_auth()?;
+        let current = auth
+            .pending
+            .as_ref()
+            .is_some_and(|id| Arc::ptr_eq(id, &attempt));
+        if !current || state.targeted_profile(&root, target)? != expected {
+            return Err(target_changed());
+        }
+        auth.pending = None;
+        let connected = candidate?;
+        connected.0.save_login(&connected.1)?;
+        let session = info(state, &root, Some(&connected.0));
+        retired = auth.connected.replace(connected).map(|(_, remote)| remote);
+        Ok(session)
+    })();
+    revoke(retired);
+    result
+}
+
+fn logout(state: &Ui, root: &Path, profile: Option<&Profile>) -> Result<(Value, Option<Remote>)> {
     let mut auth = state.lock_auth()?;
     check_current_profile(profile)?;
+    auth.pending = None;
     if let Some(profile) = profile {
         profile.clear()?;
     }
-    if let Some((_, remote)) = auth.take() {
+    let retired = auth.connected.take().map(|(_, remote)| remote);
+    Ok((info(state, root, None), retired))
+}
+
+fn revoke(remote: Option<Remote>) {
+    if let Some(remote) = remote {
         let _ = remote.logout();
     }
-    Ok(info(state, root, None))
 }
 
 fn with_remote(remote: &Remote, root: &Path, action: Action) -> Result<Value> {
@@ -233,7 +267,7 @@ mod tests {
     use zxs_core::{Error, random_hex};
 
     use super::*;
-    use crate::ui::{Access, progress::Transfers};
+    use crate::ui::{Access, Auth, progress::Transfers};
 
     #[test]
     fn queued_old_actions_preserve_the_new_connection() -> Result<()> {
@@ -279,7 +313,10 @@ mod tests {
             root: RwLock::new(root.into()),
             address: ([127, 0, 0, 1], 2).into(),
             access: Access::new(2)?.0,
-            auth: Mutex::new(Some((new.clone(), new.remote()?))),
+            auth: Mutex::new(Auth {
+                connected: Some((new.clone(), new.remote()?)),
+                pending: None,
+            }),
             targets: RandomState::new(),
             transfers: Transfers::default(),
         };
@@ -295,6 +332,7 @@ mod tests {
         assert!(
             state
                 .lock_auth()?
+                .connected
                 .as_ref()
                 .is_some_and(|(profile, remote)| {
                     profile == &new && remote.endpoint() == new.endpoint

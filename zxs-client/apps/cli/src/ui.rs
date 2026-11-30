@@ -9,7 +9,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Mutex, MutexGuard, RwLock},
+    sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard},
 };
 
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
@@ -41,9 +41,15 @@ struct Ui {
     root: RwLock<PathBuf>,
     address: SocketAddr,
     access: Access,
-    auth: Mutex<Option<(Profile, Remote)>>,
+    auth: Mutex<Auth>,
     targets: RandomState,
     transfers: progress::Transfers,
+}
+
+#[derive(Default)]
+struct Auth {
+    connected: Option<(Profile, Remote)>,
+    pending: Option<Arc<()>>,
 }
 
 pub fn run(root: &Path) -> Result<()> {
@@ -62,7 +68,7 @@ pub fn run(root: &Path) -> Result<()> {
         root: RwLock::new(root),
         address,
         access,
-        auth: Mutex::new(None),
+        auth: Mutex::default(),
         targets: RandomState::new(),
         transfers: progress::Transfers::default(),
     };
@@ -146,12 +152,17 @@ impl Ui {
         Ok(profile)
     }
 
-    fn lock_auth(&self) -> Result<MutexGuard<'_, Option<(Profile, Remote)>>> {
+    fn lock_root(&self) -> Result<RwLockReadGuard<'_, PathBuf>> {
+        self.root.read().map_err(|error| invalid(error.to_string()))
+    }
+
+    fn lock_auth(&self) -> Result<MutexGuard<'_, Auth>> {
         self.auth.lock().map_err(|error| invalid(error.to_string()))
     }
 
     fn remote(&self, profile: Option<Profile>) -> Result<Remote> {
-        let mut state = self.lock_auth()?;
+        let mut auth = self.lock_auth()?;
+        let state = &mut auth.connected;
         if state.as_ref().map(|(profile, _)| profile) != profile.as_ref()
             || state
                 .as_ref()

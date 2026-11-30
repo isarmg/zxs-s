@@ -3,7 +3,8 @@ mod progress;
 mod ui;
 
 use std::{
-    io::{self, BufRead, IsTerminal, Read},
+    io::{self, BufRead, IsTerminal, Read, Write},
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
@@ -40,21 +41,24 @@ fn run(cli: Cli) -> Result<()> {
         command => command,
     };
     let root = workspace_path(cli.workspace)?;
-    match command {
-        Command::Ui => ui::run(&root),
-        Command::Status => emit_status(&Workspace::open(root)?),
-        Command::Untrack { path } => Workspace::open(root)?.untrack(&path, None),
-        command => run_remote(&root, command),
-    }
+    let command = match command {
+        Command::Ui => return ui::run(&root),
+        Command::Status => return emit_status(&Workspace::open(root)?),
+        Command::Untrack { path } => return Workspace::open(root)?.untrack(&path, None),
+        command => command,
+    };
+    let profile = Profile::load()?.ok_or_else(|| invalid("run zxs-cli login first"))?;
+    let progress = progress::Terminal::default();
+    let remote = profile.remote()?.with_progress(progress.observer());
+    let result = execute_remote(&root, &remote, command);
+    progress.finish();
+    close_session(&remote);
+    result
 }
 
-fn workspace_path(path: Option<std::path::PathBuf>) -> Result<std::path::PathBuf> {
-    if let Some(path) = path {
-        return Ok(path);
-    }
-    let configured = configured_workspace()?
-        .or_else(|| std::env::var_os("ZXS_WORKSPACE").map(std::path::PathBuf::from));
-    if let Some(path) = configured {
+fn workspace_path(path: Option<PathBuf>) -> Result<PathBuf> {
+    let saved = path.map_or_else(configured_workspace, |path| Ok(Some(path)))?;
+    if let Some(path) = saved.or_else(|| std::env::var_os("ZXS_WORKSPACE").map(PathBuf::from)) {
         return Ok(path);
     }
     #[cfg(windows)]
@@ -63,27 +67,13 @@ fn workspace_path(path: Option<std::path::PathBuf>) -> Result<std::path::PathBuf
     Ok(std::env::current_dir()?)
 }
 
-fn saved_profile() -> Result<Profile> {
-    Profile::load()?.ok_or_else(|| invalid("run zxs-cli login first"))
-}
-
-fn run_remote(root: &std::path::Path, command: Command) -> Result<()> {
-    let profile = saved_profile()?;
-    let progress = progress::Terminal::default();
-    let remote = profile.remote()?.with_progress(progress.observer());
-    let result = execute_remote(root, &remote, command);
-    progress.finish();
-    close_session(&remote);
-    result
-}
-
 fn close_session(remote: &Remote) {
     if let Err(error) = remote.logout() {
         eprintln!("zxs-cli: 无法结束本次命令的会话 · {error}");
     }
 }
 
-fn execute_remote(root: &std::path::Path, remote: &Remote, command: Command) -> Result<()> {
+fn execute_remote(root: &Path, remote: &Remote, command: Command) -> Result<()> {
     match command {
         Command::InitBundle { path } => emit(Workspace::open(root)?.init_bundle(&path, remote)?),
         Command::Sync(args) => {
@@ -224,9 +214,9 @@ fn warn_skipped_links(links: &[String]) {
 }
 
 fn emit(data: impl Serialize) -> Result<()> {
-    serde_json::to_writer_pretty(io::stdout().lock(), &data)?;
-    println!();
-    Ok(())
+    let mut output = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut output, &data)?;
+    output.write_all(b"\n").map_err(Into::into)
 }
 
 fn password() -> Result<String> {

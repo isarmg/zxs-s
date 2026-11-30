@@ -170,3 +170,96 @@ impl Remote {
         send_with(method, &self.current_token(Some(&token))?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::{TcpListener, TcpStream},
+        time::Instant,
+    };
+
+    use super::*;
+
+    fn request(listener: &TcpListener) -> io::Result<(TcpStream, String)> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let (socket, _) = loop {
+            match listener.accept() {
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                result => break result?,
+            }
+        };
+        socket.set_nonblocking(false)?;
+        socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+        socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+        let mut reader = BufReader::new(&socket);
+        let mut head = String::new();
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+                break;
+            }
+            head.push_str(&line);
+        }
+        let size = head.lines().find_map(|line| {
+            let (name, value) = line.split_once(": ")?;
+            if name.eq_ignore_ascii_case("content-length") {
+                value.parse().ok()
+            } else {
+                None
+            }
+        });
+        io::copy(&mut reader.take(size.unwrap_or(0)), &mut io::sink())?;
+        Ok((socket, head))
+    }
+
+    #[test]
+    fn cancelled_login_worker_revokes_a_late_observed_session() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let remote = Remote::connect(&format!("http://{}", listener.local_addr()?))?;
+        remote.use_password("fixture-password".into())?;
+        let token = "b".repeat(64);
+        thread::scope(|scope| {
+            let remote = &remote;
+            let (done, finished) = mpsc::channel();
+            scope.spawn(move || done.send(remote.authenticate()));
+            let (mut login, head) = request(&listener)?;
+            assert!(head.starts_with("POST /sessions HTTP/1.1\r\n"));
+
+            // Isolate application cancellation from whether socket shutdown wakes a read.
+            remote.closed.store(true, Relaxed);
+            assert!(matches!(
+                finished.recv_timeout(Duration::from_secs(2)),
+                Ok(Err(Error::Io(error))) if error.kind() == io::ErrorKind::NotConnected
+            ));
+            let body = format!(r#"{{"token":"{token}"}}"#);
+            write!(
+                login,
+                "HTTP/1.1 201 Created\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )?;
+            let (mut revoke, head) = request(&listener)?;
+            assert!(head.starts_with("DELETE /sessions/current HTTP/1.1\r\n"));
+            assert!(
+                head.lines()
+                    .filter_map(|line| line.split_once(": "))
+                    .any(|(name, value)| {
+                        name.eq_ignore_ascii_case("authorization")
+                            && value.strip_prefix("Bearer ") == Some(token.as_str())
+                    })
+            );
+            revoke.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")?;
+            assert!(remote.credentials()?.token.is_none());
+            assert!(matches!(
+                remote.authenticate(),
+                Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotConnected
+            ));
+            remote.logout()
+        })
+    }
+}
