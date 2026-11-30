@@ -74,7 +74,7 @@ fn queued_login_leaves_the_blocking_worker_free() -> Result<()> {
                 () = std::future::ready(()) => {}
             }
             let reading = Arc::clone(&state);
-            let read = tokio::task::spawn_blocking(move || reading.list(Filter::default()));
+            let read = tokio::task::spawn_blocking(move || reading.list(&Filter::default()));
             let result = tokio::time::timeout(Duration::from_secs(3), read).await;
             drop(guard);
             result.map_err(|_| invalid("queued login blocked an unrelated read"))???;

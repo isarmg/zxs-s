@@ -89,7 +89,7 @@ async fn list(
     AxState(state): AxState<Shared>,
     Query(filter): Query<Filter>,
 ) -> Result<Json<ContainerPage>> {
-    blocking(move || state.list(filter)).await.map(Json)
+    blocking(move || state.list(&filter)).await.map(Json)
 }
 
 async fn detail(

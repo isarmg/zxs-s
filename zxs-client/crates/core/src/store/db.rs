@@ -170,6 +170,21 @@ impl Db {
         self.in_directory(directory, "json_quote(json_extract(data,'$.path'))")
     }
 
+    pub fn child_tracks(&self, directory: &LocalPath) -> Result<Vec<Track>> {
+        if directory.is_root() {
+            return self.all(
+                "SELECT data FROM tracks WHERE instr(key, '/')=0 ORDER BY key",
+                [],
+            );
+        }
+        let key = directory.key();
+        self.all(
+            "SELECT data FROM tracks WHERE key>=?1 AND key<?2
+             AND instr(substr(key, length(?1)+1), '/')=0 ORDER BY key",
+            params![format!("{key}/"), format!("{key}0")],
+        )
+    }
+
     fn in_directory<T: DeserializeOwned>(
         &self,
         directory: &LocalPath,

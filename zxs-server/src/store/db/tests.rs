@@ -4,14 +4,15 @@ use rusqlite::{Connection, StatementStatus, params};
 
 use crate::{
     domain::{
-        Blake3Hash, Change, Container, ContainerId, Error, FileName, FolderPath, Pending, Result,
-        TxId, VersionNum,
+        Blake3Hash, Change, Container, ContainerId, Error, FileName, Filter, FolderPath, Pending,
+        Result, TxId, VersionNum,
     },
     test_support::TestDir,
 };
 
 use super::{
-    Db, LIST_CONTAINERS, SCHEMA, SUBTREE_CONTAINERS, add_container, apply_change, container_listing,
+    Db, LIST_CONTAINERS, LIST_TAGGED_CONTAINERS, SCHEMA, SUBTREE_CONTAINERS, add_container,
+    apply_change, container_listing,
 };
 
 fn listing_fixture() -> Result<Connection> {
@@ -185,10 +186,16 @@ fn tagged_pages_use_the_tag_index_for_sparse_filters() -> Result<()> {
     let connection = listing_fixture()?;
     connection.execute_batch(
         "INSERT INTO tags SELECT id,'rare' FROM containers WHERE name >= '019980';
+         INSERT INTO tags SELECT id,'album' FROM containers WHERE name >= '019910';
+         INSERT INTO tags SELECT id,'over-budget' FROM containers WHERE name >= '019899';
          INSERT INTO tags SELECT id,'common' FROM containers WHERE substr(name,6,1) < '5'",
     )?;
-    for (tag, expected) in [("absent", 0), ("rare", 20), ("common", 101)] {
-        let mut listing = connection.prepare(container_listing(&connection, Some(tag))?)?;
+    for (tag, expected) in [("absent", 0), ("rare", 20), ("album", 90), ("common", 101)] {
+        let filter = Filter {
+            tag: Some(tag.into()),
+            ..Filter::default()
+        };
+        let mut listing = connection.prepare(container_listing(&connection, &filter, 100)?)?;
         let names = listing
             .query_map(
                 params!["/", "", "", "/", tag, None::<String>, 101, "/", "0"],
@@ -196,11 +203,28 @@ fn tagged_pages_use_the_tag_index_for_sparse_filters() -> Result<()> {
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         assert_eq!(names.len(), expected);
+        if tag == "album" {
+            let expected_names: Vec<_> = (19_910..20_000).map(|n| format!("{n:06}")).collect();
+            assert_eq!(names, expected_names);
+        }
         let steps = listing.get_status(StatementStatus::VmStep);
         assert!(
             steps < 10_000,
             "listing tag {tag} took {steps} SQLite instructions"
         );
+    }
+    for (tag, folder, limit, expected) in [
+        ("album", None, 10, LIST_CONTAINERS),
+        ("album", None, 100, LIST_TAGGED_CONTAINERS),
+        ("album", Some("/disk/009"), 100, LIST_CONTAINERS),
+        ("over-budget", None, usize::MAX, LIST_CONTAINERS),
+    ] {
+        let filter = Filter {
+            tag: Some(tag.into()),
+            folder: folder.map(FolderPath::parse).transpose()?,
+            ..Filter::default()
+        };
+        assert_eq!(container_listing(&connection, &filter, limit)?, expected);
     }
     Ok(())
 }

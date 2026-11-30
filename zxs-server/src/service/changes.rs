@@ -8,7 +8,7 @@ use super::{
 };
 
 impl State {
-    pub fn list(&self, filter: Filter) -> Result<ContainerPage> {
+    pub fn list(&self, filter: &Filter) -> Result<ContainerPage> {
         self.healthy()?;
         self.db.containers(filter)
     }

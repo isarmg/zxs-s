@@ -18,8 +18,8 @@ use std::{
 use rusqlite::{Connection, Params, Transaction, params};
 
 use crate::domain::{
-    Change, Commit, Container, ContainerId, Detail, Error, FolderPath, Pending, Recycled, Result,
-    Version, VersionNum, invalid,
+    Change, Commit, Container, ContainerId, Detail, Error, Filter, FolderPath, Pending, Recycled,
+    Result, Version, VersionNum, invalid,
 };
 use rows::json;
 
@@ -84,12 +84,13 @@ const LONGEST_PATH: &str = "SELECT max(n) FROM (
     UNION ALL SELECT max(length(CAST(folder||'/'||name AS BLOB))) FROM containers
         WHERE folder_key=?1 OR (folder_key>=?2 AND folder_key<?3))";
 
-fn container_listing(read: &Connection, tag: Option<&str>) -> Result<&'static str> {
-    // Bound the probe and the number of results that a tag-first listing has to sort.
-    if let Some(tag) = tag
+fn container_listing(read: &Connection, filter: &Filter, limit: usize) -> Result<&'static str> {
+    // Let global tag searches sort a full page of hits, but keep the probe bounded.
+    let max_candidates = filter.folder.as_ref().map_or(limit.clamp(64, 100), |_| 64);
+    if let Some(tag) = &filter.tag
         && !read
-            .prepare_cached("SELECT EXISTS(SELECT 1 FROM tags WHERE tag=?1 LIMIT 1 OFFSET 64)")?
-            .query_row([tag], |row| row.get::<_, bool>(0))?
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM tags WHERE tag=?1 LIMIT 1 OFFSET ?2)")?
+            .query_row(params![tag, max_candidates], |row| row.get::<_, bool>(0))?
     {
         return Ok(LIST_TAGGED_CONTAINERS);
     }

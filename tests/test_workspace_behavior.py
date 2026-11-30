@@ -123,6 +123,47 @@ class WorkspaceBehavior(ServerCase):
         self.assertCountEqual(page["containers"], [selected, nested, other])
         self.assertEqual(page["folders"], [])
 
+    def test_browse_keeps_direct_track_states_and_missing_descendant_folders(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        scope = "disk1/资料Ω"
+        records = {}
+        for key, folder, name, target in (
+            ("direct", f"/{scope}", "draft.txt", None),
+            ("nested", f"/{scope}/部分/次", "note.txt", None),
+            ("sibling", f"/{scope}0", "another.txt", None),
+            ("custom", "/disk2", "source.txt", "本机草稿.txt"),
+        ):
+            cid = self.create(folder, name, key.encode())["container"]["container_id"]
+            result = self.checkout(cid, t.b, *(("--to", target) if target else ()))
+            records[key] = (cid, result["local"])
+        for key in ("direct", "sibling", "custom"):
+            (t.b / records[key][1]).write_bytes(b"fresh local draft")
+        (t.b / scope / "部分").rename(t.root / "retained-local-subtree")
+
+        with ui(t.b, t.config) as action:
+            def entries(directory):
+                page = action("browse_workspace", directory=directory)
+                return {row["path"]: row for row in page["entries"]}
+
+            root = entries(".")
+            self.assertEqual(root[records["custom"][1]]["state"], "modified")
+            self.assertEqual(root[records["custom"][1]]["container_id"], records["custom"][0])
+            self.assertNotIn(records["direct"][1], root)
+            selected = entries(scope)
+            self.assertEqual(set(selected), {records["direct"][1], scope + "/部分"})
+            draft = selected[records["direct"][1]]
+            self.assertEqual((draft["container_id"], draft["state"]), (records["direct"][0], "modified"))
+            self.assertEqual(selected[scope + "/部分"]["local_kind"], "directory")
+            self.assertFalse(selected[scope + "/部分"]["can_submit"])
+            deep, = entries(scope + "/部分/次").values()
+            self.assertEqual((deep["path"], deep["state"], deep["container_id"]),
+                             (records["nested"][1], "missing", records["nested"][0]))
+            sibling, = entries(scope + "0").values()
+            self.assertEqual((sibling["path"], sibling["state"], sibling["container_id"]),
+                             (records["sibling"][1], "modified", records["sibling"][0]))
+        self.assertEqual((t.root / "retained-local-subtree/次/note.txt").read_bytes(), b"nested")
+
     def test_bundle_checks_its_final_name_and_keeps_the_zip_suffix(self):
         t = self.zxs
         t.cli(t.a, "login", t.endpoint)

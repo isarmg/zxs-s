@@ -54,9 +54,9 @@ impl Db {
         .ok_or(Error::Missing("recycle entry not found"))
     }
 
-    pub fn containers(&self, filter: Filter) -> Result<ContainerPage> {
+    pub fn containers(&self, filter: &Filter) -> Result<ContainerPage> {
         if let Some(ids) = &filter.ids {
-            return self.lookup_containers(ids, &filter);
+            return self.lookup_containers(ids, filter);
         }
         if filter.recursive && filter.folder.is_none() {
             return Err(invalid("recursive container listing requires a folder"));
@@ -70,7 +70,6 @@ impl Db {
         } else {
             (folder.clone(), folder.clone())
         };
-        let query = filter.q.map(|query| text_key(&query));
         let cursor = filter.cursor.as_ref();
         let cursor_folder = cursor.map(|cursor| cursor.folder.key());
         let cursor_folder = cursor_folder.as_deref().unwrap_or(&folder);
@@ -86,13 +85,13 @@ impl Db {
             cursor.map_or("", |c| c.id.as_str()),
             folder,
             filter.tag,
-            query,
+            filter.q.as_deref().map(text_key),
             read_limit,
             first,
             end,
         ];
         let read = self.read()?;
-        let sql = container_listing(&read, filter.tag.as_deref())?;
+        let sql = container_listing(&read, filter, limit)?;
         let (containers, more) = rows::many(&read, sql, parameters, limit, rows::container_row)?;
         let next_cursor = containers
             .last()

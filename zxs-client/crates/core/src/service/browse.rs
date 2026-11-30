@@ -227,10 +227,7 @@ impl Workspace {
             (directory.is_root() && path.is_root())
                 || path.parent().is_some_and(|parent| parent.key() == key)
         };
-        let mut tracks = Vec::new();
-        for path in track_paths.iter().filter(|path| at_level(path)) {
-            tracks.extend(self.db.track(path)?);
-        }
+        let tracks = self.db.child_tracks(directory)?;
         let mut warnings: BTreeSet<_> = self
             .bundle_warnings_for(&tracks, &checkouts)?
             .into_iter()
@@ -329,7 +326,11 @@ fn tracked_paths<'a>(
     let mut tracked = HashSet::new();
     for path in paths {
         tracked.insert(path.key());
-        parents.extend(std::iter::successors(path.parent(), LocalPath::parent).map(|p| p.key()));
+        for ancestor in std::iter::successors(path.parent(), LocalPath::parent) {
+            if !parents.insert(ancestor.key()) {
+                break;
+            }
+        }
     }
     (parents, tracked)
 }
