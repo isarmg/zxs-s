@@ -44,7 +44,8 @@ impl Workspace {
         }
         let folder = directory.remote_folder()?;
         remote.check_disk(&folder)?;
-        match kind(&self.layout.path(&directory)?)? {
+        let physical = self.layout.path(&directory)?;
+        match kind(&physical)? {
             None => {
                 self.layout.checkout_path(&directory, true)?;
                 return Ok(DirectoryCommitReport::default());
@@ -52,6 +53,7 @@ impl Workspace {
             Some(EntryKind::File) => return Err(invalid("请选择目录提交")),
             Some(EntryKind::Directory) => {}
         }
+        self.layout.require_unique_path(&physical)?;
         let DirectoryScan {
             mut status,
             empty_directories,

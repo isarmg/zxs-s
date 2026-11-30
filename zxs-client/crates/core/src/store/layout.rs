@@ -87,6 +87,16 @@ impl Layout {
         spelling::require_directory_spelling(&self.root, directory)
     }
 
+    pub fn require_unique_path(&self, path: &Path) -> Result<()> {
+        for ancestor in path
+            .ancestors()
+            .take_while(|path| *path != self.root.as_path())
+        {
+            check_unique_name(ancestor)?;
+        }
+        Ok(())
+    }
+
     pub fn mirror_destination(&self, current: &LocalPath, target: &LocalPath) -> Result<PathBuf> {
         if current.eq_ignore_case(target) {
             join_spelling(&self.root, target, current.as_str(), target.depth() - 1)

@@ -2714,6 +2714,72 @@ class WorkspaceBehavior(ServerCase):
                           self.listing(folder="/disk1/Tree", recursive="true")["containers"]],
                          ["safe.txt"])
 
+    def test_directory_commit_refuses_an_ambiguous_selected_ancestor(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        tree = t.b / "disk1/Tree"
+        scope = "/disk1/Tree/Docs/Nested"
+        other_scope = "disk1/Tree/docs/Nested"
+        left = self.create(scope, "left.txt", b"left v1")["container"]["container_id"]
+        right = self.create("/disk2/Separate", "right.txt", b"right v1")["container"]["container_id"]
+        original = self.checkout(left)["local"]
+        if (tree / "docs").exists():
+            self.skipTest("requires distinct case spellings on the workspace filesystem")
+        t.b.with_name(t.b.name.upper()).mkdir()
+        (t.b / other_scope).mkdir(parents=True)
+        outside = self.checkout(right, t.b, "--to", other_scope + "/right.txt")["local"]
+        (t.b / original).write_bytes(b"left local draft")
+        (t.b / outside).write_bytes(b"right local draft")
+        (tree / "independent.txt").write_bytes(b"independent draft")
+
+        with ui(t.b, t.config) as action:
+            mixed = action("commit_directory", directory="disk1/Tree")
+            self.assertEqual((mixed["committed"], mixed["remaining"]), (1, 0))
+            self.assertCountEqual([issue["path"] for issue in mixed["issues"]], [original, outside])
+            self.assertEqual(self.detail(left)["container"]["latest_version"], 1)
+            self.assertEqual(self.detail(right)["container"]["latest_version"], 1)
+            for selected in (scope[1:], other_scope):
+                for operation in ("browse_workspace", "commit_directory"):
+                    with self.subTest(selected=selected, operation=operation):
+                        with self.assertRaises(AssertionError) as conflict:
+                            action(operation, directory=selected)
+                        path, status, body = conflict.exception.args[0]
+                        self.assertEqual((path, status), ("/api", 400))
+                        self.assertIn("multiple canonical spellings", json.loads(body)["message"])
+            self.assertEqual(self.detail(left)["container"]["latest_version"], 1)
+            self.assertEqual(self.detail(right)["container"]["latest_version"], 1)
+            self.assertEqual((t.b / original).read_bytes(), b"left local draft")
+            self.assertEqual((t.b / outside).read_bytes(), b"right local draft")
+
+            t.cli(t.b, "untrack", outside)
+            preserved = (tree / "docs").rename(t.b / "saved-draft")
+            (tree / "Docs").rename(tree / "docs")
+            shown, = action("browse_workspace", directory=other_scope)["entries"]
+            self.assertEqual((shown["path"], shown["spelling_aliases"], shown["can_submit"]),
+                             (original, [other_scope + "/left.txt"], False))
+            alias = action("commit_directory", directory=other_scope)
+            self.assertEqual((alias["committed"], alias["remaining"]), (0, 0))
+            issue, = alias["issues"]
+            self.assertEqual(issue["path"], original)
+            self.assertIn(other_scope + "/left.txt", issue["reason"])
+            self.assertIn("请改回追踪路径", issue["reason"])
+            self.assertEqual((t.b / other_scope / "left.txt").read_bytes(), b"left local draft")
+            self.assertEqual(self.detail(left)["container"]["latest_version"], 1)
+
+            (tree / "docs").rename(tree / "Docs")
+            retry = action("commit_directory", directory=scope[1:])
+            self.assertEqual((retry["committed"], retry["issues"], retry["remaining"]), (1, [], 0))
+            self.assertEqual(action("commit_directory", directory="disk1/Tree")["committed"], 0)
+
+        self.assertEqual((preserved / "Nested/right.txt").read_bytes(), b"right local draft")
+        self.assertEqual(self.detail(right)["container"]["latest_version"], 1)
+        self.assertEqual(self.detail(left)["container"]["latest_version"], 2)
+        self.assertEqual(t.http("GET", f"/containers/{left}/versions/2/payload", 200)[0], b"left local draft")
+        accepted, = self.listing(folder="/disk1/Tree")["containers"]
+        self.assertEqual((accepted["name"], accepted["latest_version"]), ("independent.txt", 1))
+        self.assertEqual(t.http("GET", f"/containers/{accepted['container_id']}/versions/1/payload", 200)[0],
+                         b"independent draft")
+
     def test_directory_commit_skips_unicode_aliases_and_submits_other_entries(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

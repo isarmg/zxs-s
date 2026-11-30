@@ -194,9 +194,11 @@ impl Workspace {
     /// Returns an error if the path is invalid or the directory, index, or changes cannot be read.
     pub fn browse(&self, folder: &Path) -> Result<WorkspacePage> {
         let directory = self.layout.local(folder)?;
+        let path = self.layout.path(&directory)?;
+        self.layout.require_unique_path(&path)?;
         let checkouts = self.db.all_checkouts()?;
         if let Some(root) = self.bundle_root(&directory, &checkouts)?
-            && let Some(children) = read_directory(&self.layout.path(&directory)?)?
+            && let Some(children) = read_directory(&path)?
         {
             return self.bundle_contents(&directory, root, children);
         }
