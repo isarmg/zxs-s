@@ -110,3 +110,60 @@ fn disconnect_revokes_an_established_session() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn diagnostic_plain_socket_and_ureq_shutdown() -> Result<()> {
+    use std::{io::Read, net::Shutdown};
+
+    const WAIT: Duration = Duration::from_secs(2);
+    let (raw_listener, _) = fixture()?;
+    let raw = TcpStream::connect(raw_listener.local_addr()?)?;
+    raw.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let bare = thread::scope(|scope| -> Result<_> {
+        let (result, received) = mpsc::channel();
+        let mut stream = &raw;
+        scope.spawn(move || {
+            stream.write_all(b"GET /status HTTP/1.1\r\nHost: localhost\r\n\r\n")?;
+            let _ = result.send(stream.read(&mut [0]));
+            Ok::<_, io::Error>(())
+        });
+        let (peer, head) = request(&raw_listener)?;
+        assert!(head.starts_with("GET /status HTTP/1.1\r\n"));
+        thread::sleep(Duration::from_millis(50));
+        let shutdown = raw.shutdown(Shutdown::Both);
+        let client = received.recv_timeout(WAIT);
+        drop(peer);
+        Ok((shutdown, client))
+    })?;
+
+    let (http_listener, _) = fixture()?;
+    let uri = format!("http://{}/sessions", http_listener.local_addr()?);
+    let config = ureq::Agent::config_builder()
+        .proxy(None)
+        .timeout_per_read(Some(Duration::from_secs(10)))
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+    let through_agent = thread::scope(|scope| -> Result<_> {
+        let (result, received) = mpsc::channel();
+        let request_agent = agent.clone();
+        scope.spawn(move || result.send(request_agent.post(uri).send("fixture").map(|_| ())));
+        let (peer, head) = request(&http_listener)?;
+        assert!(head.starts_with("POST /sessions HTTP/1.1\r\n"));
+        thread::sleep(Duration::from_millis(50));
+        let (returned, shutdown_done) = mpsc::channel();
+        scope.spawn(move || {
+            agent.shutdown();
+            returned.send(())
+        });
+        let shutdown = shutdown_done.recv_timeout(WAIT);
+        let client = received.recv_timeout(WAIT);
+        drop(peer);
+        Ok((shutdown, client))
+    })?;
+
+    eprintln!("raw TCP shutdown/read: {bare:?}");
+    eprintln!("ureq shutdown/read: {through_agent:?}");
+    assert!(matches!(bare, (Ok(()), Ok(Ok(0) | Err(_)))));
+    assert!(matches!(through_agent, (Ok(()), Ok(Err(_)))));
+    Ok(())
+}
