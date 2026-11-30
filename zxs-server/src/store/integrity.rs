@@ -1,24 +1,24 @@
 use std::{fs::File, io::Read, path::Path};
 
 use crate::domain::{
-    BUFFER, ContainerMeta, Detail, DiskName, Error, Recycled, Result, Version, invalid,
-    normalize_tags,
+    BUFFER, ContainerId, ContainerMeta, Detail, DiskName, Error, Recycled, Result, Version,
+    invalid, normalize_tags,
 };
 
 use super::{
     Layout, Store,
-    fs_ops::{container_meta, read_version_files},
+    fs_ops::{container_meta, read_version_files, write_staged_json},
 };
 
 impl Store {
     pub fn verify_versions(path: &Path) -> Result<usize> {
-        Ok(verified_versions(path, &container_meta(path)?)?.len())
+        Ok(verified_versions(path, &container_meta(path)?, None)?.len())
     }
 
     pub fn verify_archive(&self, disk: &DiskName, batch: &Path) -> Result<usize> {
         let (entry, meta) = self.archive_entry(disk, batch)?;
         let path = batch.join(entry.container.name.as_str());
-        Ok(verified_versions(&path, &meta)?.len())
+        Ok(verified_versions(&path, &meta, None)?.len())
     }
 
     pub fn archive_snapshot(&self, disk: &DiskName, batch: &Path) -> Result<Recycled> {
@@ -50,13 +50,18 @@ impl Store {
         Ok((entry, meta))
     }
 
-    pub fn check_history(path: &Path, expected: &Detail) -> Result<()> {
-        let meta = container_meta(path)?;
-        let expected_meta = expected.container.metadata(meta.first_retained_version);
-        if meta != expected_meta || read_versions(path, &meta)? != expected.versions {
+    // Rewrite identity only on a verified staged copy; recycle keeps the original ID.
+    pub fn prepare_copy(path: &Path, expected: &Detail, target: &ContainerId) -> Result<()> {
+        let mut meta = container_meta(path)?;
+        if meta != expected.container.metadata(meta.first_retained_version) {
             return Err(Error::IncompleteHistory(path.into()));
         }
-        verify_payloads(path, &expected.versions)
+        verified_versions(path, &meta, Some(&expected.versions))?;
+        if &meta.id != target {
+            meta.id = target.clone();
+            write_staged_json(&Layout::metadata(path), &meta)?;
+        }
+        Ok(())
     }
 }
 
@@ -86,21 +91,23 @@ pub(super) fn check_range(
     Ok(())
 }
 
-pub(super) fn verified_versions(path: &Path, meta: &ContainerMeta) -> Result<Vec<Version>> {
+pub(super) fn verified_versions(
+    path: &Path,
+    meta: &ContainerMeta,
+    expected: Option<&[Version]>,
+) -> Result<Vec<Version>> {
     let versions = read_versions(path, meta)?;
-    verify_payloads(path, &versions)?;
-    Ok(versions)
-}
-
-fn verify_payloads(path: &Path, versions: &[Version]) -> Result<()> {
-    for version in versions {
+    if expected.is_some_and(|expected| versions.as_slice() != expected) {
+        return Err(Error::IncompleteHistory(path.into()));
+    }
+    for version in &versions {
         let payload = Layout::payload(path, version);
         let (size, hash) = hash_file(File::open(&payload)?, version.size)?;
         if size != version.size || hash.finalize().to_hex().as_str() != version.blake3.as_str() {
             return Err(Error::CorruptPayload(payload));
         }
     }
-    Ok(())
+    Ok(versions)
 }
 
 fn hash_file(mut input: impl Read, size: u64) -> Result<(u64, blake3::Hasher)> {

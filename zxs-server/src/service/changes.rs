@@ -67,8 +67,7 @@ impl State {
             container.id = super::new_container_id()?;
         }
         let (stage, prepared) = self.store.prepare_move(&movement, &tx_id, |copied| {
-            Store::check_history(copied, &self.indexed_history(&previous)?)?;
-            Store::reidentify(copied, &container.id)
+            Store::prepare_copy(copied, &self.indexed_history(&previous)?, &container.id)
         });
         self.publish(write, || {
             if self.container(id)? != previous {

@@ -34,7 +34,7 @@ impl Store {
                     original_name: entry.container.name.clone(),
                 },
             )?;
-            Self::check_history(&container, expected)
+            Self::prepare_copy(&container, expected, &entry.container.id)
         };
         match copy() {
             Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound => Err(Error::Conflict(
@@ -79,7 +79,7 @@ impl Store {
         if metadata.latest_version != entry.container.latest_version {
             return Err(Error::IncompleteHistory(source));
         }
-        let versions = verified_versions(copied, &metadata)?;
+        let versions = verified_versions(copied, &metadata, None)?;
         write_staged_json(
             &Layout::metadata(copied),
             &c.metadata(metadata.first_retained_version),

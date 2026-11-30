@@ -83,12 +83,6 @@ impl Store {
         remove_file(&index)
     }
 
-    pub fn reidentify(path: &Path, id: &crate::domain::ContainerId) -> Result<()> {
-        let mut meta = container_meta(path)?;
-        meta.id = id.clone();
-        write_staged_json(&Layout::metadata(path), &meta)
-    }
-
     pub(super) fn pointer_temp(&self, disk: &DiskName, id: &crate::domain::ContainerId) -> PathBuf {
         self.paths
             .staging_root(DiskKind::Data, disk)

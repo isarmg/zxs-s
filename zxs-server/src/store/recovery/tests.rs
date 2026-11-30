@@ -225,12 +225,12 @@ fn cross_disk_move_publishes_target_before_detaching_and_crash_keeps_both() -> R
     let source = c(1, "/disk1/original", "name.txt")?;
     let target = c(2, "/disk2/archive", "copy.txt")?;
     fixture(&store, &source, 2)?;
-    drop(boot(&store, true)?);
+    let expected = boot(&store, true)?.detail(&source.id)?;
     let op = tx(8)?;
     let _stage = store.stage(&target.folder.disk()?, &op)?;
     let staged = store.paths.staged_tree(&target.folder.disk()?, &op);
     copy_tree(&store.paths.container(&source), &staged)?;
-    Store::reidentify(&staged, &target.id)?;
+    Store::prepare_copy(&staged, &expected, &target.id)?;
     let change = Change::Patch {
         previous: source.clone(),
         container: target.clone(),

@@ -108,9 +108,9 @@ impl State {
                     .map_err(|_| Error::Recovery)?;
                 let copied = target.join(relative);
                 let old = container.id.clone();
-                Store::check_history(&copied, &self.db.frozen_history(container)?)?;
+                let expected = self.db.frozen_history(container)?;
                 let new = super::new_container_id()?;
-                Store::reidentify(&copied, &new)?;
+                Store::prepare_copy(&copied, &expected, &new)?;
                 replacements.push((old, new));
             }
             Ok(())
