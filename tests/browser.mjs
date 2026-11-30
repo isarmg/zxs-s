@@ -2475,6 +2475,136 @@ test("a delayed folder move does not reset the recycle pages opened meanwhile", 
   }
 });
 
+for (const [scenario, title] of [
+  ["outage", "a folder rename keeps the keyboard parent browse when its optional refresh fails"],
+  ["earlier", "a folder rename updates the earlier snapshot after keyboard navigation"],
+  ["retired", "a further keyboard navigation retires the queued folder rename refresh"],
+]) test(title, { timeout: 30_000 }, async t => {
+  const earlier = scenario === "earlier";
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, source, data } = fixture;
+  const oldName = folder.split("/").at(-1);
+  const sibling = "独立目录";
+  const newName = "已重命名";
+  const destination = "/disk0/" + newName;
+  const name = "原件.txt";
+  fixture.cli(source, "mkdir", "/disk0/" + sibling);
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const active = page.locator("#crumbs [aria-current=location]");
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  const writing = Promise.withResolvers();
+  const publish = Promise.withResolvers();
+  const accepted = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const ordinary = Promise.withResolvers();
+  const releaseList = Promise.withResolvers();
+  const followUp = Promise.withResolvers();
+  let returnReads = 0, moveCalls = 0;
+  let returning = false;
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").click();
+  await page.getByRole("row").filter({ has: button(oldName) })
+    .getByRole("button", { name: "移动或重命名文件夹", exact: true }).click();
+  const nameField = dialog.getByRole("textbox", { name: "名称", exact: true });
+  await nameField.fill(newName);
+  await page.route("**/api", async route => {
+    const request = route.request().postDataJSON();
+    if (request.action === "move_folder") {
+      moveCalls++;
+      writing.resolve();
+      if (earlier) await publish.promise;
+      const response = await route.fetch();
+      accepted.resolve([response.status(), await response.json()]);
+      await release.promise;
+      return route.fulfill({ response });
+    }
+    if (returning && request.action === "list" && request.filter.folder === "/disk0") {
+      if (++returnReads === 1) {
+        const response = await route.fetch();
+        ordinary.resolve([response.status(), await response.json()]);
+        await releaseList.promise;
+        return route.fulfill({ response });
+      }
+      if (earlier) {
+        const response = await route.fetch();
+        await route.fulfill({ response });
+        followUp.resolve(response.status());
+      } else {
+        await route.fulfill({ status: 502, json: { message: "fixture transient list outage" } });
+        followUp.resolve(502);
+      }
+      return;
+    }
+    return route.continue();
+  });
+  try {
+    await nameField.press("Enter");
+    await writing.promise;
+    if (!earlier) await accepted.promise;
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await row(sibling).click();
+    await page.getByText("此处没有文件。", { exact: true }).waitFor();
+    assert.equal(await active.textContent(), sibling);
+    returning = true;
+    await page.keyboard.press("Backspace");
+    assert.equal(await active.textContent(), "disk0");
+    const [listStatus, listing] = await ordinary.promise;
+    assert.equal(listStatus, 200);
+    assert.deepEqual(listing.folders.map(({ folder }) => folder).sort(),
+      ["/disk0/" + sibling, earlier ? "/" + folder : destination].sort());
+    publish.resolve();
+    const [status, result] = await accepted.promise;
+    assert.deepEqual([status, result.folder, result.issues], [200, destination, []]);
+    assert.equal(await readFile(join(data, destination.slice(1), name, "v000001", name), "utf8"), "published content");
+
+    release.resolve();
+    await page.locator("#notice").getByText("已保存。", { exact: true }).waitFor();
+    if (scenario === "retired") {
+      assert.equal(returnReads, 1);
+      await page.keyboard.press("Backspace");
+      await row("disk0").waitFor();
+      const readCount = requests("list").length;
+      const finished = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+        reply.request().postDataJSON().action === "list" && reply.request().postDataJSON().filter.folder === "/disk0");
+      releaseList.resolve();
+      await (await finished).finished();
+      await page.evaluate(async () => {
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+      });
+      assert.equal(requests("list").length, readCount);
+      assert.equal(await active.textContent(), "根目录");
+      assert.ok(await row(newName).isHidden());
+      assert.equal(moveCalls, 1);
+      return;
+    }
+    releaseList.resolve();
+    assert.equal(await followUp.promise, earlier ? 200 : 502);
+    await page.locator("#table:not([aria-busy])").waitFor();
+    await row(newName).waitFor();
+    assert.ok(await row(oldName).isHidden());
+    const labels = await page.locator("#rows .file-link").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label")));
+    for (let index = 0; index <= labels.indexOf(newName); index++) await page.keyboard.press("ArrowDown");
+    assert.ok(await row(newName).evaluate(node => node === document.activeElement));
+    await page.keyboard.press("Enter");
+    await row(name).waitFor();
+    assert.ok(await dialog.isHidden());
+    assert.equal(await active.textContent(), newName);
+    assert.equal(moveCalls, 1);
+  } finally {
+    publish.resolve();
+    release.resolve();
+    releaseList.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("a saved folder move keeps its receipt when the filtered refresh reconnects", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, source, data } = fixture;

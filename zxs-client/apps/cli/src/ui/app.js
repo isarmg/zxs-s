@@ -7,10 +7,10 @@ const state = {
   workspaceName: null, workspaceBundle: undefined, bundleWarnings: [], search: false,
   listRequest: 0, detailRequest: 0, checkoutRequest: 0, sessionRequest: 0,
 };
-const app = { state, select, setConnection, load, loadAfterDirectorySubmission, detail, closeDetail };
+const app = { state, select, setConnection, load, loadAfterFolderChange, detail, closeDetail };
 const shell = document.querySelector(".shell");
 let filterTimer;
-let directorySubmissionRefresh;
+let folderChangeRefresh;
 let browseVersion = 0;
 
 function setConnection(info, recovering = false) {
@@ -79,9 +79,9 @@ function select(view, folder, version, { preserveSearch = false } = {}) {
   return load(false, version);
 }
 
-function loadAfterDirectorySubmission() {
+function loadAfterFolderChange() {
   if (!$("table").hasAttribute("aria-busy")) return load(false, null);
-  directorySubmissionRefresh = state.listRequest;
+  folderChangeRefresh = state.listRequest;
 }
 
 async function load(append = false, version = getDialogVersion(), { background = false, onMissingFolder } = {}) {
@@ -128,11 +128,11 @@ async function load(append = false, version = getDialogVersion(), { background =
       return select("files", undefined, version);
     }
   } finally {
-    const submitted = directorySubmissionRefresh === id;
-    if (submitted) directorySubmissionRefresh = undefined;
+    const folderChanged = folderChangeRefresh === id;
+    if (folderChanged) folderChangeRefresh = undefined;
     if (id === state.listRequest) {
       $("table").removeAttribute("aria-busy");
-      if (submitted) void load(false, null);
+      if (folderChanged) void load(false, null);
     }
   }
 }
