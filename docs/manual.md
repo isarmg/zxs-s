@@ -28,11 +28,11 @@
 | `commit <路径> --on-conflict <策略>` | 遇到远端版本推进或追踪路径变更时默认暂停提示：可用 `append` 追加到远端当前位置最新版、`new --name <新文件名>` 另存为新容器，或 `pull` 自动备份本地改动后拉取远端最新版。 |
 | `init-bundle [本地目录]` | 在已登记数据盘下将目录初始化为 ZIP 目录包：缺少 `.zip` 后缀时原地补齐并写入 `.zxsignore`（已有 `.zip`/`.ZIP` 保留原拼写），返回改名后的工作区相对路径。禁止在已有目录包内嵌套创建，忽略与独立追踪项重叠的手工 `.zxsignore`。 |
 | `sync-delete <本地路径> [--expected-version <N>]` / `untrack <本地路径>` | `sync-delete` 带版本保护将本地已删追踪项对应的远端容器移入回收站；`untrack` 仅解除本机追踪记录（如远端已删时保留本地原文件）。 |
-| `mkdir <目录>` / `mv-folder <原> <新>` / `rmdir <目录> [--recursive]` | 创建空目录、移动目录树（受影响的干净追踪文件随远端路径自动迁移）、删除空目录（加 `--recursive` 将子树内所有容器移入回收站）。 |
-| `detail <id>` / `patch <id>` | `detail` 查看容器详情与历史版本；`patch` 通过 `--folder`、`--name`、`--tags` 或 `--clear-tags` 修改元数据。 |
-| `recycle ls [--cursor <游标>] [--limit <条数>]` / `recycle move <id>` / `restore <回收ID> --folder <目录> [--name <名>]` / `recycle purge <回收ID \| --all>` | 查看在线回收盘记录、将容器移入回收站、还原到指定在线数据盘目录，或彻底清理单条/全部在线回收记录。 |
+| `mkdir <目录>` / `mv-folder <原> <新>` / `rmdir <目录> [--recursive]` | 创建空目录、移动目录树（仅同盘时自动跟随干净的本地追踪项；跨盘保留原件，已有工作区索引时提示同步目标目录）、删除空目录（加 `--recursive` 将子树内所有容器移入回收站）。 |
+| `detail <id>` / `patch <id>` | `detail` 查看容器详情与历史版本；`patch` 用 `--folder`、`--name` 改路径，或用 `--tags`、`--clear-tags` 改标签；两类选项分开提交。 |
+| `recycle ls [--cursor <游标>] [--limit <条数>]` / `recycle move <id>` / `restore <回收ID> --folder <目录> [--name <名>]` / `recycle purge <回收ID \| --all>` | 查看在线回收盘记录、将容器移入回收站、还原到指定在线数据盘目录（分配新容器 ID，保留本地旧追踪项），或彻底清理单条/全部在线回收记录。 |
 
-在桌面网页的文件详情选择「裁剪历史」，可指定最早保留版本或保留最近几版。确认前会列出实际删除和保留的范围；服务器版本发生变化时，刷新后重新确认。裁剪只删除服务器旧版本，本地文件和未提交修改不受影响。
+文件详情有两版或以上时，可在桌面网页选择「裁剪历史」，可指定最早保留版本或保留最近几版。确认前会列出实际删除和保留的范围；服务器版本发生变化时，刷新后重新确认。裁剪只删除服务器旧版本，本地文件和未提交修改不受影响。
 
 ---
 
@@ -49,10 +49,10 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 
 - **导入现有文件**：把待导入目录放入客户端工作区对应的数据盘目录，在客户端选择「提交当前目录」。服务端没有本机导入命令。
 - **监听地址**：`zxs serve --listen <IP:端口>` 覆盖配置中的监听地址。
-- **启动与接盘**：读取已登记盘的 `.zxs/disk.toml`。在线盘集合未变、索引完整且上次发布已结束时，直接使用索引；盘集合变化或索引丢失时重建。新盘用 `sync-disks` 登记。停服期间手工更改过盘内文件，须先运行 `rebuild-index`。
+- **启动与接盘**：读取已登记盘的 `.zxs/disk.toml`。在线盘集合未变、索引完整且上次发布已结束时，直接使用索引；盘集合变化或索引丢失时重建。用 `sync-disks` 登记已准备的新盘；有新盘时先重建在线盘索引，再保存登记。停服期间手工更改过盘内文件，须先运行 `rebuild-index`。
 - **移动与回收**：同盘改名只改路径，容器 ID 和更新时间不变。跨盘先校验并发布完整目标，再移开源；跨盘目标和还原的容器使用新 ID，历史与标签保留。回收项有独立 ID。断电留下两份完整副本时两份都保留。
-- **异常恢复**：发布前记录所涉磁盘 ID，发布及索引写入完成后清除。若标记仍在，先接回列出的原盘，再启动；服务端按正式目录重建索引、移走已裁剪的旧版并清理暂存，不重放旧操作。追加版本已正式落盘但指针未更新时，校验连续版本的元数据、大小和权限后推进指针；缺号、缺失或不完整会报错。全量正文哈希检查请用 `verify`。
-- **版本升级**：先服务端，后客户端。有旧版未完成事务（`.zxs/inflight/*.json`）时，先用旧版运行 `rebuild-index` 并正常停服，不要手动删除日志。跨布局升级还须确认容器、版本和回收批次元数据均为各自目录下的 `.zxs` JSON 文件。
+- **异常恢复**：发布前将所涉磁盘 ID 写入 `<DATA_DIR>/.zxs/inflight/dirty`。磁盘同步及索引提交后清除标记。若标记仍在，先接回列出的原盘，再启动；服务端按正式目录重建索引、移走已裁剪的旧版并清理暂存，不重放旧操作。追加版本已正式落盘但指针未更新时，校验连续版本的元数据、大小和权限后推进指针；缺号、缺失或不完整会报错。全量正文哈希检查请用 `verify`。
+- **版本升级**：先服务端，后客户端。若 `.zxs/inflight/` 中留有旧版未完成记录（`*.json` 或 `*.items`），先用旧版运行 `rebuild-index` 并正常停服。新版不会处理这些记录，请勿手动删除。跨布局升级还须确认容器、版本和回收批次元数据均为各自目录下的 `.zxs` JSON 文件。
 
 ---
 
@@ -88,12 +88,13 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 | `DELETE /sessions/current` | 销毁当前内存会话 → `204`。 |
 | `POST /containers` | 上传首版。`Zxs-Params` 包含 `folder`、`name`，可选 `tags` 和 `require_folder`。`require_folder` 默认为 `false`，设为 `true` 时在受理和发布时都要求目标目录存在且拼写一致。成功返回 `201` 和 `{container, version}`。 |
 | `POST /containers/{id}/versions` | 追加新版。`Zxs-Params` 包含 `expected_version`，可选 `expected_path`。桌面客户端发送已确认的完整路径，文件移动或改名时返回 `409`。成功返回 `201` 和 `{container, version}`。 |
-| `PATCH /containers/{id}` | JSON 可选 `folder`、`name`、`tags` → 返回更新后的容器摘要。 |
+| `PATCH /containers/{id}` | JSON 传 `folder`、`name` 改路径，或传 `tags` 改标签。两类字段混用返 `400`。成功返回容器摘要；同盘保留原 ID，跨盘返回新 ID。 |
+| `POST /containers/{id}/prune` | JSON 必填 `first_retained_version`、`expected_latest_version`、`expected_first_retained_version`，均为正整数。只删除首保留版之前的版本，必留最新版。成功或最新版未变且已到同一边界返 `204`；请求边界无效返 `400`，容器不存在返 `404`，预期与当前历史不符返 `409`。 |
 | `GET /containers` | 支持 `folder`、`recursive`、`tag`、`q`、`cursor`、`limit` 分页查询（含 `latest_blake3`）；或单独传逗号分隔 `ids` 批量查询最多 100 项。 |
 | `GET /containers/{id}` | 返回 `container` 与升序排列的 `versions` 列表（含每版 `size` 与 `blake3`）。 |
 | `GET` \| `HEAD /containers/{id}/versions/{version}/payload` | `HEAD` 返回完整原件的头部，忽略 `Range`；`GET` 支持单区间（非法区间返 `416`）。成功响应为 `application/octet-stream` 并附强 BLAKE3 `ETag`；`If-Range` 不匹配时返回完整原件。 |
 | `DELETE /containers/{id}` | 移入回收站（可选 `expected_version`）→ 返回 `{recycle, recycle_disk, container}`。 |
 | `GET /recycle` | 支持 `cursor`、`limit`，返回当前在线回收盘上的 `entries` 与 `next_cursor`。 |
-| `POST /recycle/{id}/restore` | JSON 必填 `folder`、可选 `name` → 返回还原后的容器摘要。 |
+| `POST /recycle/{id}/restore` | JSON 必填 `folder`、可选 `name` → 返回还原后的容器摘要，分配新容器 ID，保留历史与标签。 |
 | `DELETE /recycle/{id}` \| `DELETE /recycle` | 彻底删除单条回收记录，或清空当前所有在线回收盘。 |
-| `GET` \| `POST` \| `PATCH` \| `DELETE /folders` | `GET ?folder=<路径>[&recursive=true]` 列目录（`/` 列在线数据盘）；`POST {folder}` 创建；`PATCH {from,to}` 移动；`DELETE ?folder=<路径>[&recursive=true]` 删除空目录或递归回收子树。 |
+| `GET` \| `POST` \| `PATCH` \| `DELETE /folders` | `GET ?folder=<路径>[&recursive=true]` 列目录（`/` 列在线数据盘）；`POST {folder}` 创建；`PATCH {from,to}` 移动（跨盘时子树内各容器分配新 ID）；`DELETE ?folder=<路径>[&recursive=true]` 删除空目录或递归回收子树。 |

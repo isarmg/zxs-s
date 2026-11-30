@@ -6040,6 +6040,89 @@ test("the desktop confirms the prune range and keeps a local draft", { timeout: 
   assert.equal(await readFile(local, "utf8"), "keep this local draft");
 });
 
+async function preparePruneDialog(fixture, page, url = fixture.entrance.href) {
+  await fixture.updateOriginal("second published version");
+  const [file] = fixture.list("/" + fixture.folder);
+  const button = name => page.getByRole("button", { name, exact: true });
+  page.setDefaultTimeout(5_000);
+  await page.goto(url);
+  await button("disk0").click();
+  await button("资料").click();
+  await button(file.name).click();
+  await button("裁剪历史").click();
+  await button("下一步").click();
+  return { file, button, dialog: page.getByRole("dialog") };
+}
+
+test("prune history distinguishes a switched workspace from a changed remote history", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const context = await fixture.browser.newContext();
+  const page = await context.newPage();
+  const { file, button, dialog } = await preparePruneDialog(fixture, page);
+  const other = join(fixture.root, "第二个工作区");
+  await mkdir(other);
+
+  const second = await context.newPage();
+  const control = name => second.getByRole("button", { name, exact: true });
+  await second.goto(fixture.entrance.origin);
+  await control("工作区").click();
+  await control("选择工作区").click();
+  await second.getByRole("textbox", { name: "工作区目录" }).fill(other);
+  await control("保存").click();
+  await control("第二个工作区").waitFor();
+  await button("永久删除").click();
+  await dialog.getByRole("alert").getByText(/工作区或服务器已切换/).waitFor();
+  assert.equal(fixture.list("/" + fixture.folder)[0].container_id, file.container_id);
+  assert.equal(fixture.list("/" + fixture.folder)[0].latest_version, 2);
+
+  const current = await preparePruneDialog(fixture, second, fixture.entrance.origin);
+  await fixture.updateOriginal("another client published a version");
+  await current.button("永久删除").click();
+  await current.dialog.getByRole("alert").getByText(/服务器上的历史已变化/).waitFor();
+});
+
+test("prune history refreshes the file list if the remote container is gone", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const page = await fixture.browser.newPage();
+  const { file, button, dialog } = await preparePruneDialog(fixture, page);
+  fixture.cli(fixture.source, "recycle", "move", file.container_id);
+  await button("永久删除").click();
+  await dialog.getByRole("alert").waitFor();
+  await button(file.name).waitFor({ state: "hidden" });
+  assert.ok(await page.locator("#details").isHidden());
+});
+
+test("a late prune history refresh cannot put a list error in the next form", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const page = await fixture.browser.newPage();
+  const { file, button, dialog } = await preparePruneDialog(fixture, page);
+  const { response, release } = await holdApiResponse(page, ({ action }) => action === "prune");
+  await page.route("**/api", route => route.request().postDataJSON().action === "list"
+    ? route.fulfill({ status: 500, json: { code: "internal", message: "列表暂不可用" } })
+    : route.fallback());
+  const refresh = page.waitForResponse(response => response.url().endsWith("/api") &&
+    response.request().postDataJSON().action === "list");
+  try {
+    const completed = await watchDialogSubmit(page);
+    await button("永久删除").click();
+    assert.equal(await response, 200);
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await page.locator("#edit-tags").click();
+    const tags = dialog.locator("input[name=tags]");
+    await tags.fill("尚未保存");
+    fixture.cli(fixture.source, "recycle", "move", file.container_id);
+    release();
+    assert.equal((await refresh).status(), 500);
+    await completed();
+    assert.equal(await dialog.getByRole("heading").textContent(), "编辑标签");
+    assert.equal(await tags.inputValue(), "尚未保存");
+    assert.ok(await dialog.getByRole("alert").isHidden());
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("a history restore removes a stale file when another client recycled it", { timeout: 30_000 },
   t => checkUnavailableHistoryRestore(t, true));
 test("a history restore drops a pruned version but keeps the current history", { timeout: 30_000 },

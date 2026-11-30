@@ -269,13 +269,14 @@ export function pruneHistory(app, id, versions) {
       label: "永久删除", danger: true, submit: async () => {
         const origin = target;
         await api("prune", { id, prune: { first_retained_version: boundary,
-          expected_first_retained_version: first, expected_latest_version: latest } }, origin).catch(error => {
-          if (error.status === 409) throw new Error("服务器上的历史已变化，请关闭窗口并刷新后重新选择。");
+          expected_first_retained_version: first, expected_latest_version: latest } }, origin).catch(async error => {
+          if (origin === target && error.status === 404 && app.state.view === "files") await app.load(false, null);
+          if (error.code === "remote_conflict") throw new Error("服务器上的历史已变化，请关闭窗口并刷新后重新选择。");
           throw error;
         });
         if (origin !== target) return;
         show("历史版本已裁剪，本地文件已保留。");
-        if (app.state.selectedFile?.container_id === id) await app.detail(id).catch(() => {});
+        if (app.state.selectedFile?.container_id === id) await app.detail(id, false, false, null, { background: true }).catch(() => {});
       },
     });
   } });
