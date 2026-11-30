@@ -5993,6 +5993,129 @@ test("a newer historical restore owns the sidebar notice for the same file", { t
   }
 });
 
+test("a completed checkout keeps the active workspace directory read", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror } = fixture;
+  const name = "原件.txt";
+  const directory = "新打开的目录";
+  const draft = "本地草稿.txt";
+  await mkdir(join(mirror, directory));
+  await writeFile(join(mirror, directory, draft), "local working draft");
+  await rm(join(mirror, folder, ".zxsignore"));
+  await fixture.updateOriginal("newer published version");
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = label => page.getByRole("button", { name: label, exact: true });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await button(name).click();
+  const checkout = await holdApiResponse(page, request =>
+    request.action === "checkout" && request.version === 1);
+  const opened = Promise.withResolvers();
+  const releaseRead = Promise.withResolvers();
+  let reads = 0;
+  await page.route("**/api", async route => {
+    const { action, directory: path } = route.request().postDataJSON();
+    if (action !== "browse_workspace" || path !== directory) return route.fallback();
+    if (++reads !== 1) {
+      return route.fulfill({ status: 503, json: { message: "工作区暂时不可读" } });
+    }
+    const first = await route.fetch();
+    opened.resolve(first.status());
+    await releaseRead.promise;
+    return route.fulfill({ response: first });
+  });
+  try {
+    await fileDetails(page, name).locator(".version").last()
+      .getByRole("button", { name: "恢复到工作区" }).click();
+    assert.equal(await checkout.response, 200);
+    await button("工作区").click();
+    await page.locator("#rows").getByRole("button", { name: directory, exact: true }).click();
+    assert.equal(await opened.promise, 200);
+
+    checkout.release();
+    await page.locator("#notice").getByText(/已恢复 v1 到工作区.*待提交/).waitFor();
+    releaseRead.resolve();
+    await page.locator("#rows").getByRole("button", { name: draft, exact: true }).waitFor();
+    await page.locator("#table:not([aria-busy])").waitFor();
+    assert.equal(await page.locator("#crumbs [aria-current=location]").textContent(), directory);
+    assert.equal(reads, 2);
+    assert.equal(await readFile(join(mirror, directory, draft), "utf8"), "local working draft");
+    assert.equal(await readFile(join(mirror, folder, name), "utf8"), "published content");
+    assert.equal(fixture.cli(mirror, "status").entries
+      .find(entry => entry.path === `${folder}/${name}`).restored_from, 1);
+  } finally {
+    checkout.release();
+    releaseRead.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
+test("checkout rereads a directory after its older snapshot finishes", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const path = `${folder}/${file.name}`;
+  await rm(join(mirror, folder, ".zxsignore"));
+  await fixture.updateOriginal("newer published version");
+  fixture.cli(mirror, "checkout", file.container_id);
+  await rm(join(mirror, path));
+  await writeFile(join(mirror, folder, "旁边的草稿.txt"), "separate local draft");
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const requested = Promise.withResolvers();
+  const allowCheckout = Promise.withResolvers();
+  const captured = Promise.withResolvers();
+  const allowBrowse = Promise.withResolvers();
+  let reads = 0;
+  await page.route("**/api", async route => {
+    const { action, version, directory } = route.request().postDataJSON();
+    if (action === "checkout" && version === 1) {
+      requested.resolve();
+      await allowCheckout.promise;
+    } else if (action === "browse_workspace" && directory === folder && ++reads === 1) {
+      const response = await route.fetch();
+      const { entries } = await response.json();
+      captured.resolve(entries.find(entry => entry.path === path).state);
+      await allowBrowse.promise;
+      return route.fulfill({ response });
+    }
+    return route.continue();
+  });
+  try {
+    await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+    await button("disk0").click();
+    await button("资料").click();
+    await button(file.name).click();
+    await fileDetails(page, file.name).locator(".version").last()
+      .getByRole("button", { name: "恢复到工作区" }).click();
+    await requested.promise;
+    await button("工作区").click();
+    await button("disk0").click();
+    await button("资料").click();
+    assert.equal(await captured.promise, "missing");
+
+    allowCheckout.resolve();
+    await page.locator("#notice").getByText(/已恢复 v1 到工作区.*待提交/).waitFor();
+    assert.equal(reads, 1);
+    allowBrowse.resolve();
+    const row = page.getByRole("row").filter({ has: button(file.name) });
+    await row.getByText("有本地修改", { exact: true }).waitFor();
+    await row.getByText("v1", { exact: true }).waitFor();
+    assert.equal(reads, 2);
+    assert.equal(await readFile(join(mirror, path), "utf8"), "published content");
+    assert.equal(await readFile(join(mirror, folder, "旁边的草稿.txt"), "utf8"), "separate local draft");
+  } finally {
+    allowCheckout.resolve();
+    allowBrowse.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("a late successful restoration does not refresh the new workspace", { timeout: 30_000 }, async t => {
   const { browser, entrance, folder, mirror, root } = await startFixture(t);
   const other = join(root, "第二个工作区");
