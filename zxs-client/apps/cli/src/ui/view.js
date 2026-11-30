@@ -129,6 +129,13 @@ function fileRows(app, page) {
   return rows;
 }
 
+function openLocal(path) {
+  const origin = getTarget();
+  return api("open", { path }).catch(error => {
+    if (origin === getTarget()) throw error;
+  });
+}
+
 function workspaceRows(app, items) {
   const labels = {
     untracked: "新增未追踪", modified: "有本地修改", missing: "本地缺失", interrupted: "上次检出中断",
@@ -159,7 +166,7 @@ function workspaceRows(app, items) {
         ? (entry.state === "interrupted" ? () => show("远端当前不可用。") : () => untrack(app, entry))
       : directory ? () => app.select("workspace", entry.path)
       : missing ? (app.state.server ? job : () => show("请先连接服务器再检出。"))
-      : () => api("open", { path: entry.path });
+      : () => openLocal(entry.path);
     return row("workspace", file, [versionLabel(entry.restored_from ?? entry.version), badge, control], open);
   });
 }
@@ -173,7 +180,7 @@ function localRows(app, entries, search) {
     const entry = { key: path, name, subtitle, kind: directory ? "folder" : fileKind(name) };
     return row("bundle", entry, [], directory
       ? () => app.select("workspace", path)
-      : () => api("open", { path }));
+      : () => openLocal(path));
   });
 }
 

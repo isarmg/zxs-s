@@ -3889,6 +3889,63 @@ test("workspace filename search finds clean and new local files across directori
   assert.equal(requests("list").length, remoteLists);
 });
 
+test("a late failure opening a search result stays in the previous workspace", { timeout: 30_000 }, async t => {
+  const { browser, entrance, folder, mirror, root } = await startFixture(t);
+  const workspace = "同目录第二工作区";
+  const other = join(root, workspace);
+  const name = "SharedPlan.txt";
+  const path = folder + "/" + name;
+  const previousDraft = join(root, "previous-draft.txt");
+  const currentDraft = join(root, "current-draft.txt");
+  await mkdir(join(other, folder), { recursive: true });
+  await writeFile(join(mirror, path), "previous workspace");
+  await writeFile(join(other, path), "current workspace");
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = page.locator("#rows").getByRole("button", { name, exact: true });
+  const search = page.getByRole("searchbox", { name: "搜索文件名" });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await search.fill(name);
+  await row.waitFor();
+  await rename(join(mirror, path), previousDraft);
+  const { response, release } = await holdApiResponse(page,
+    request => request.action === "open" && request.path === path,
+    async result => ({ status: result.status(), body: await result.json() }));
+  try {
+    const originalButton = await row.elementHandle();
+    await row.click();
+    const error = await response;
+    assert.equal(error.status, 400);
+    assert.match(error.body.message, /local path does not exist/);
+
+    await button("选择工作区").click();
+    await dialog.getByRole("textbox", { name: "工作区目录" }).fill(other);
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    await page.locator("#crumbs").getByRole("button", { name: workspace, exact: true }).waitFor();
+    await dialog.waitFor({ state: "hidden" });
+    await search.fill(name);
+    await row.waitFor();
+
+    release();
+    await page.waitForFunction(node => !node.hasAttribute("aria-busy"), originalButton);
+    assert.ok(await dialog.isHidden(), "the old workspace's error appeared after switching");
+    assert.ok(await row.isVisible());
+
+    await rename(join(other, path), currentDraft);
+    await row.click();
+    await dialog.getByText(error.body.message, { exact: true }).waitFor();
+    assert.equal(await readFile(previousDraft, "utf8"), "previous workspace");
+    assert.equal(await readFile(currentDraft, "utf8"), "current workspace");
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("workspace search warns about distinct Unicode spellings instead of opening the wrong file", { timeout: 30_000 }, async t => {
   const { browser, entrance, mirror } = await startFixture(t);
   const directory = join(mirror, "disk0");
