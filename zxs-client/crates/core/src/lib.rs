@@ -10,7 +10,7 @@ mod zip_bundle;
 pub use domain::{
     Blake3Hash, Commit, CommitTarget, Container, ContainerId, ContainerPage, Detail, Error,
     FileName, FileState, Filter, Folder, FolderMove, FolderPath, LocalPath, METADATA_LIMIT,
-    NewContainer, NewVersion, Patch, RecycleFilter, RecycleId, Restore, Result, Session,
+    NewContainer, NewVersion, Patch, Prune, RecycleFilter, RecycleId, Restore, Result, Session,
     SessionToken, Version, VersionNum, invalid,
 };
 pub use service::{

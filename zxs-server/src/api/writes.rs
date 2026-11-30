@@ -8,7 +8,7 @@ use super::{
     Response, Result, Shared, StatusCode, VersionNum, blocking, header, invalid, token,
 };
 use crate::{
-    domain::{Commit, Container, Patch, Recycled, Restore},
+    domain::{Commit, Container, Patch, Prune, Recycled, Restore},
     service::{UploadHeaders, UploadIntent},
 };
 
@@ -50,6 +50,16 @@ pub async fn patch(
 #[serde(deny_unknown_fields)]
 pub struct RecycleGuard {
     expected_version: Option<VersionNum>,
+}
+
+pub async fn prune(
+    AxState(state): AxState<Shared>,
+    Path(id): Path<ContainerId>,
+    body: ResultJson<Prune>,
+) -> Result<StatusCode> {
+    let request = checked(body)?;
+    blocking(move || state.prune(&id, request)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn recycle(

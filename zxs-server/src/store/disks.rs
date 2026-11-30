@@ -68,7 +68,7 @@ impl Store {
         Ok(online)
     }
 
-    fn check_disk(&self, kind: DiskKind, disk: &RegisteredDisk) -> Result<()> {
+    pub(super) fn check_disk(&self, kind: DiskKind, disk: &RegisteredDisk) -> Result<()> {
         let physical = self.paths.disk_root(kind, &disk.name);
         let marker = self.paths.disk_marker(kind, &disk.name);
         if !fs::symlink_metadata(&physical)?.is_dir() {

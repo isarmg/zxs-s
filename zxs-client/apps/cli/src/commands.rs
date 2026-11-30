@@ -73,9 +73,9 @@ pub(crate) enum Command {
         folder: Option<FolderPath>,
         #[arg(long)]
         name: Option<FileName>,
-        #[arg(long, value_delimiter = ',')]
+        #[arg(long, value_delimiter = ',', conflicts_with_all = ["folder", "name"])]
         tags: Option<Vec<String>>,
-        #[arg(long, conflicts_with = "tags")]
+        #[arg(long, conflicts_with_all = ["tags", "folder", "name"])]
         clear_tags: bool,
     },
     Commit(CommitArgs),

@@ -14,7 +14,7 @@ use super::{
     NewContainer, NewVersion, Patch, RecycleId, Recycled, Remote, Response, Restore, Result,
     Session, TransferDirection, VersionNum, checked, decode, invalid,
 };
-use crate::store::digest;
+use crate::{domain::Prune, store::digest};
 
 pub struct UploadFile {
     pub size: u64,
@@ -185,6 +185,18 @@ impl Remote {
             &format!("/recycle/{id}/restore"),
             Some(restore),
         )
+    }
+
+    /// Discards versions before the confirmed retained boundary.
+    /// # Errors
+    /// Returns an error if the history changed or the server rejects the change.
+    pub fn prune(&self, id: &ContainerId, prune: &Prune) -> Result<()> {
+        self.send_change(
+            Method::POST,
+            &format!("/containers/{id}/prune"),
+            Some(prune),
+        )?;
+        Ok(())
     }
 
     fn change<T: DeserializeOwned, P: Serialize>(

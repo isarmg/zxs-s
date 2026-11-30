@@ -34,8 +34,8 @@ impl Store {
         Ok(entry)
     }
 
-    pub fn prepare_purge(&self, disks: Option<&[DiskName]>) -> Result<Vec<Recycled>> {
-        self.recycle_paths(disks)?
+    pub fn prepare_purge(&self) -> Result<Vec<Recycled>> {
+        self.recycle_paths()?
             .into_iter()
             .map(|(disk, path)| {
                 self.archive_entry(&disk, &path)
@@ -65,16 +65,29 @@ impl Store {
 }
 
 pub(super) fn read_versions(path: &Path, meta: &ContainerMeta) -> Result<Vec<Version>> {
-    let versions = read_version_files(path)?;
-    let first = meta.first_retained_version;
-    let latest = meta.latest_version;
+    let versions = read_version_files(path, None)?;
+    check_range(
+        path,
+        &versions,
+        meta.first_retained_version,
+        meta.latest_version,
+    )?;
+    Ok(versions)
+}
+
+pub(super) fn check_range(
+    path: &Path,
+    versions: &[Version],
+    first: crate::domain::VersionNum,
+    latest: crate::domain::VersionNum,
+) -> Result<()> {
     if versions.first().map(|v| v.number) != Some(first)
         || versions.last().map(|v| v.number) != Some(latest)
         || versions.len() != (latest.get() - first.get() + 1) as usize
     {
         return Err(Error::IncompleteHistory(path.into()));
     }
-    Ok(versions)
+    Ok(())
 }
 
 pub(super) fn verified_versions(path: &Path, meta: &ContainerMeta) -> Result<Vec<Version>> {

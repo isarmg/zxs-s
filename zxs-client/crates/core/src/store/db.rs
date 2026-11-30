@@ -124,15 +124,12 @@ impl Db {
     }
 
     fn one<T: DeserializeOwned>(&self, sql: &str, params: impl Params) -> Result<Option<T>> {
-        let json: Option<String> = self
+        let json = self
             .0
             .prepare_cached(sql)?
-            .query_row(params, |r| r.get(0))
+            .query_row(params, |row| row.get::<_, String>(0))
             .optional()?;
-        json.as_deref()
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(Into::into)
+        Ok(json.as_deref().map(serde_json::from_str).transpose()?)
     }
 
     pub fn all_tracks(&self) -> Result<Vec<Track>> {

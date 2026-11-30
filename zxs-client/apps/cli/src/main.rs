@@ -106,7 +106,7 @@ fn execute_remote(root: &std::path::Path, remote: &Remote, command: Command) -> 
             q,
             cursor,
             limit,
-        } => emit(Catalog::open(remote, Some(root))?.list(&Filter {
+        } => emit(Catalog::open(remote, root)?.list(&Filter {
             folder,
             tag,
             q,
@@ -132,7 +132,7 @@ fn execute_remote(root: &std::path::Path, remote: &Remote, command: Command) -> 
             emit(moved)
         }
         Command::Rmdir { folder, recursive } => emit(remote.delete_folder(&folder, recursive)?),
-        Command::Detail { id } => emit(Catalog::open(remote, Some(root))?.detail(&id)?),
+        Command::Detail { id } => emit(Catalog::open(remote, root)?.detail(&id)?),
         Command::Patch {
             id,
             folder,
@@ -153,14 +153,11 @@ fn execute_remote(root: &std::path::Path, remote: &Remote, command: Command) -> 
             RecycleCommand::Move { id } => emit(remote.recycle_file(&id, None)?),
             RecycleCommand::Purge { id, .. } => emit(remote.purge(id.as_ref())?),
             RecycleCommand::Ls { cursor, limit } => {
-                emit(Catalog::open(remote, Some(root))?.recycle(&RecycleFilter { cursor, limit })?)
+                emit(Catalog::open(remote, root)?.recycle(&RecycleFilter { cursor, limit })?)
             }
         },
         Command::Restore { id, folder, name } => {
-            let (restored, report) =
-                Workspace::restore_file(root, remote, &id, &Restore { folder, name })?;
-            warn_sync_issues(&report);
-            emit(restored)
+            emit(remote.restore(&id, &Restore { folder, name })?)
         }
         _ => Err(invalid("command does not use a remote server")),
     }

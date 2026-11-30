@@ -162,10 +162,10 @@ fn missing_folders(
     mut paths: Vec<LocalPath>,
 ) -> Result<Vec<LocalPath>> {
     if !paths.is_empty() {
-        match remote.descendant_folders(scope) {
-            Ok(page) => {
+        match remote.folders(scope, true) {
+            Ok(folders) => {
                 let existing: BTreeSet<_> = std::iter::once(scope)
-                    .chain(page.folders.iter().map(|entry| &entry.folder))
+                    .chain(folders.iter().map(|entry| &entry.folder))
                     .map(|folder| folder.as_str().trim_start_matches('/'))
                     .collect();
                 paths.retain(|path| !existing.contains(path.as_str()));

@@ -5,7 +5,6 @@ pub(super) use rebuild::rebuild;
 use std::{
     collections::HashSet,
     fs,
-    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 
@@ -17,26 +16,46 @@ use super::{
 };
 
 impl State {
-    pub fn prune(&self, keep: NonZeroUsize, id: Option<ContainerId>) -> Result<usize> {
-        let candidates = self.db.prune_candidates(keep, id.as_ref())?;
-        if let Some(id) = id.filter(|_| candidates.is_empty()) {
-            self.container(&id)?;
+    pub fn prune(&self, id: &ContainerId, request: crate::domain::Prune) -> Result<()> {
+        let first = request.retain_from;
+        if !(request.expected_first..=request.expected_latest).contains(&first) {
+            return Err(invalid("invalid retained version boundary"));
         }
-        let mut removed = 0;
-        for (id, first_retained_version, to_remove) in candidates {
-            let change = Change::Prune {
-                container: self.container(&id)?,
-                first_retained_version,
-            };
-            self.publish((), || {
-                Ok((
-                    (),
-                    self.transact(new_tx_id()?, change, &mut [], Prepared::None)?,
-                ))
-            })?;
-            removed += to_remove;
-        }
-        Ok(removed)
+        let tx = new_tx_id()?;
+        let before = self.read_publication(|| self.container(id))?;
+        let path = before.folder.child(before.name.as_str())?;
+        let lock = self
+            .writes
+            .freeze(&path, super::writes::FolderOperation::Prune)?;
+        self.publish(lock, || {
+            let c = self.container(id)?;
+            if c.folder != before.folder
+                || c.name != before.name
+                || c.latest_version != request.expected_latest
+            {
+                return Err(super::Error::Conflict(
+                    "container changed before prune".into(),
+                ));
+            }
+            let current = self.store.retained(&c)?;
+            if current == first {
+                return Ok(((), Vec::new()));
+            }
+            if current != request.expected_first {
+                return Err(super::Error::Conflict("retained boundary changed".into()));
+            }
+            Ok((
+                (),
+                self.transact(
+                    tx,
+                    Change::Prune {
+                        container: c,
+                        first_retained_version: first,
+                    },
+                    Prepared::None,
+                )?,
+            ))
+        })
     }
 
     pub fn import(&self, items: Import) -> Result<usize> {
@@ -54,13 +73,13 @@ impl State {
 }
 
 pub fn verify(store: &Store) -> Result<usize> {
-    if !store.pending_changes()?.is_empty() {
+    if store.dirty_disks()?.is_some() {
         return Err(invalid(
             "run zxs rebuild-index to finish pending transactions before verify",
         ));
     }
     let live = store.live_tree()?;
-    let archives = store.recycle_paths(None)?;
+    let archives = store.recycle_paths()?;
     let live = live.containers.par_iter().map(|path| {
         let result = store
             .paths
@@ -155,12 +174,9 @@ mod tests {
         os::unix::{ffi::OsStrExt, fs::symlink},
     };
 
-    use crate::{
-        domain::{Error, Pending},
-        test_support::TestDir,
-    };
+    use crate::{domain::Error, test_support::TestDir};
 
-    use super::{Change, FolderPath, Import, Result, collect, fs, new_tx_id, verify};
+    use super::{Change, FolderPath, Import, Result, collect, fs, verify};
 
     #[test]
     fn verify_keeps_unfinished_storage_and_reports_pending_transactions() -> Result<()> {
@@ -172,17 +188,14 @@ mod tests {
         fs::create_dir(&plan)?;
         assert_eq!(verify(&store)?, 0);
 
-        let pending = Pending {
-            tx_id: new_tx_id()?,
-            change: Change::CreateFolder {
-                folder: FolderPath::parse("/disk1/pending")?,
-            },
+        let change = Change::CreateFolder {
+            folder: FolderPath::parse("/disk1/pending")?,
         };
-        store.start(&pending)?;
+        store.start(&change, &[])?;
         assert!(
             matches!(verify(&store), Err(Error::Invalid(message)) if message.contains("rebuild-index"))
         );
-        assert!(temporary.is_file() && plan.is_dir() && store.journal(&pending).is_file());
+        assert!(temporary.is_file() && plan.is_dir() && store.dirty_path().is_file());
         Ok(())
     }
 

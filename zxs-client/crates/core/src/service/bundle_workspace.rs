@@ -22,9 +22,9 @@ impl Workspace {
         let name = zip_bundle::bundle_name(&FileName::parse(local.name())?)?;
         let target = parent.child(&name)?;
         let key = file_name_key(target.as_str());
-        let occupied = match remote.folders(&parent) {
-            Ok(page) => {
-                page.folders
+        let occupied = match remote.folders(&parent, false) {
+            Ok(folders) => {
+                folders
                     .iter()
                     .any(|child| file_name_key(child.folder.as_str()) == key)
                     || remote.find_name(&parent, &name)?.is_some()

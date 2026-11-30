@@ -1,8 +1,9 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zxs_core::{
-    Catalog, ContainerId, FileName, Filter, FolderMove, FolderPath, Patch, Profile, RecycleFilter,
-    RecycleId, Remote, Restore, Result, TransferObserver, Workspace, invalid, select_workspace,
+    Catalog, ContainerId, FileName, Filter, FolderMove, FolderPath, Patch, Profile, Prune,
+    RecycleFilter, RecycleId, Remote, Restore, Result, TransferObserver, Workspace, invalid,
+    select_workspace,
 };
 
 use super::{
@@ -35,6 +36,10 @@ enum Action {
     },
     Detail {
         id: ContainerId,
+    },
+    Prune {
+        id: ContainerId,
+        prune: Prune,
     },
     RecycleList {
         filter: RecycleFilter,
@@ -186,14 +191,12 @@ fn with_remote(remote: &Remote, root: &Path, action: Action) -> Result<Value> {
             serialize(remote.delete_folder(&folder, recursive)?)
         }
         Action::Restore { id, patch } => {
-            let (restored, report) = Workspace::restore_file(root, remote, &id, &patch)?;
-            Ok(json!({ "container": restored, "issues": report.issues }))
+            Ok(json!({ "container": remote.restore(&id, &patch)?, "issues": [] }))
         }
-        Action::List { filter } => serialize(Catalog::open(remote, Some(root))?.list(&filter)?),
+        Action::List { filter } => serialize(Catalog::open(remote, root)?.list(&filter)?),
         Action::Detail { id } => serialize(remote.detail(&id)?),
-        Action::RecycleList { filter } => {
-            serialize(Catalog::open(remote, Some(root))?.recycle(&filter)?)
-        }
+        Action::Prune { id, prune } => serialize(remote.prune(&id, &prune)?),
+        Action::RecycleList { filter } => serialize(Catalog::open(remote, root)?.recycle(&filter)?),
         _ => Err(invalid("unsupported UI action")),
     }
 }

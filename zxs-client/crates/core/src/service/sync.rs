@@ -61,11 +61,11 @@ impl Workspace {
         let containers =
             remote.lookup_containers(tracks.iter().map(|track| &track.container_id))?;
         let mut report = SyncReport::default();
-        let mut pending = Vec::new();
+        let mut pending = BTreeMap::new();
         for track in tracks {
             if let Some(container) = containers.get(&track.container_id) {
                 if self.moved_mirror(&track, container)?.is_some() {
-                    pending.push(container.clone());
+                    pending.insert(track.container_id, container.clone());
                     continue;
                 }
                 report.record_sync(
@@ -97,7 +97,7 @@ impl Workspace {
     /// Returns an error if the initial remote listing or the local inventory cannot be read.
     pub fn sync_directory(&self, remote: &Remote, folder: &FolderPath) -> Result<SyncReport> {
         let mut report = SyncReport::default();
-        let children = remote.descendant_folders(folder)?.folders;
+        let children = remote.folders(folder, true)?;
         let selected = (folder.as_str() != "/").then_some(folder);
         let tracked = self.db.reserved_paths()?;
         let mut directories = BTreeSet::new();
@@ -136,7 +136,7 @@ impl Workspace {
         };
         // A blocked folder keeps its path until its first dependent is processed.
         // None caches a failure already reported.
-        self.sync_pending(deferred.into_values(), |entry| {
+        self.sync_pending(deferred, |entry| {
             if let Some(slot) = blocked.get_mut(&entry.folder) {
                 if !slot
                     .take()
@@ -249,13 +249,9 @@ impl Workspace {
 
     fn sync_pending(
         &self,
-        entries: impl IntoIterator<Item = Container>,
+        mut pending: BTreeMap<ContainerId, Container>,
         mut apply: impl FnMut(&Container),
     ) -> Result<()> {
-        let mut pending = BTreeMap::new();
-        for entry in entries {
-            pending.insert(entry.container_id.clone(), entry);
-        }
         while let Some((_, entry)) = pending.pop_first() {
             let mut chain = Vec::new();
             let mut next = Some(entry);

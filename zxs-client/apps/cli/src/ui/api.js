@@ -221,7 +221,7 @@ export function edit(app, container, bundle) {
     const patch = { name: form.get("name"), folder: form.get("folder") };
     for (const [field, value] of Object.entries(patch)) if (value === container[field]) delete patch[field];
     if (!Object.keys(patch).length) return;
-    const result = await updateContainer(app, container.container_id, patch, saved => {
+    const result = await update(app, "patch", { id: container.container_id, patch }, saved => {
       const { view, folder } = app.state;
       if (view === "workspace") return true;
       if (view !== "files") return false;
@@ -243,10 +243,10 @@ function pathFields(name, folder, directoryLabel = "目录路径") {
   ];
 }
 
-function showPathUpdate(result, isOpen, { success = "已保存。", savedAs } = {}) {
+function showPathUpdate(result, isOpen, { savedAs } = {}) {
   if (!result) return;
   const saved = savedAs ? `服务器已保存为「${savedAs}」。` : "";
-  if (!result.issues.length) show(saved || success);
+  if (!result.issues.length) show(saved || "已保存。");
   else if (isOpen()) {
     const messages = result.issues.map(issue => create("p", issue.path + " — " + issue.reason));
     if (saved) messages.unshift(create("p", saved));
@@ -257,14 +257,28 @@ function showPathUpdate(result, isOpen, { success = "已保存。", savedAs } = 
   return recoverAfterReport(result);
 }
 
-async function updateContainer(app, id, patch, shouldRefresh) {
-  const origin = target;
-  const result = await update(app, "patch", { id, patch }, shouldRefresh);
-  const { selectedFile } = app.state;
-  if (result && origin === target && selectedFile?.container_id === id) await app.detail(id, false, false, null).catch(() => {
-    if (app.state.selectedFile === selectedFile) app.closeDetail();
-  });
-  return origin === target || (changesFilePath(patch) && target?.recoveredFrom === origin) ? result : undefined;
+export function pruneHistory(app, id, versions) {
+  const first = versions[0].version, latest = versions.at(-1).version;
+  const choice = field("boundary", "版本号或保留版数", { type: "number", required: true, min: 1, value: latest });
+  const count = field("count", "按保留版数计算", { type: "checkbox" });
+  dialog("裁剪历史", [choice, count], { label: "下一步", submit: form => {
+    const value = Number(form.get("boundary"));
+    const boundary = form.has("count") ? latest + 1 - value : value;
+    if (!Number.isInteger(boundary) || boundary <= first || boundary > latest) throw new Error("请输入有效的保留范围。");
+    dialog("确认裁剪历史", [create("p", `永久删除 v${first}–v${boundary - 1}，保留 v${boundary}–v${latest}。`)], {
+      label: "永久删除", danger: true, submit: async () => {
+        const origin = target;
+        await api("prune", { id, prune: { first_retained_version: boundary,
+          expected_first_retained_version: first, expected_latest_version: latest } }, origin).catch(error => {
+          if (error.status === 409) throw new Error("服务器上的历史已变化，请关闭窗口并刷新后重新选择。");
+          throw error;
+        });
+        if (origin !== target) return;
+        show("历史版本已裁剪，本地文件已保留。");
+        if (app.state.selectedFile?.container_id === id) await app.detail(id).catch(() => {});
+      },
+    });
+  } });
 }
 
 export function editTags(app, container) {
@@ -279,7 +293,7 @@ export function editTags(app, container) {
     tags.push(...form.getAll("keep_tag").map(index => exact[index]));
     const unique = new Set(tags);
     if (unique.size === container.tags.length && container.tags.every(tag => unique.has(tag))) return;
-    await updateContainer(app, container.container_id, { tags }, result => {
+    await update(app, "patch", { id: container.container_id, patch: { tags } }, result => {
       const { view, folder } = app.state;
       return view === "files" && (folder === container.folder || folder === result.container.folder ||
         Boolean($("search").value.trim() || $("filters").elements.tag.value));
@@ -298,11 +312,10 @@ export function recycleFile(app, container) {
 }
 
 export function restoreEntry(app, entry, bundle) {
-  dialog("还原文件", pathFields(entry.container.name, "", "目标目录"), { label: "还原", submit: async (form, isOpen) => {
+  dialog("还原文件", pathFields(entry.container.name, "", "目标目录"), { label: "还原", submit: async form => {
     const name = form.get("name");
     const patch = { name: bundle && !isZipName(name) ? name + ".zip" : name, folder: form.get("folder") };
-    return showPathUpdate(await update(app, "restore", { id: entry.recycle.recycle_id, patch }), isOpen,
-      { success: "文件已还原。" });
+    if (await update(app, "restore", { id: entry.recycle.recycle_id, patch })) show("文件已还原。");
   } });
 }
 

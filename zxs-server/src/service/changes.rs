@@ -38,6 +38,11 @@ impl State {
     }
 
     pub fn patch(&self, id: &ContainerId, patch: Patch) -> Result<Container> {
+        if patch.tags.is_some() && (patch.name.is_some() || patch.folder.is_some()) {
+            return Err(super::invalid(
+                "rename and tag changes are separate operations",
+            ));
+        }
         let tx_id = new_tx_id()?;
         let (previous, mut container, movement, write) = self.read_publication(|| {
             let previous = self.container(id)?;
@@ -56,9 +61,15 @@ impl State {
         if previous == container {
             return Ok(previous);
         }
-        container.updated_at = now();
-        let (mut stage, prepared) = self.store.prepare_move(&movement, &tx_id, |copied| {
-            Store::check_history(copied, &self.indexed_history(&previous)?)
+        if previous.tags != container.tags {
+            container.updated_at = now();
+        }
+        if previous.folder.disk()? != container.folder.disk()? {
+            container.id = super::new_container_id()?;
+        }
+        let (stage, prepared) = self.store.prepare_move(&movement, &tx_id, |copied| {
+            Store::check_history(copied, &self.indexed_history(&previous)?)?;
+            Store::reidentify(copied, &container.id)
         });
         self.publish(write, || {
             if self.container(id)? != previous {
@@ -73,7 +84,7 @@ impl State {
                 container: container.clone(),
                 staged: stage.is_some(),
             };
-            let cleanup = self.transact(tx_id, change, stage.as_mut_slice(), Prepared::None)?;
+            let cleanup = self.transact(tx_id, change, Prepared::None)?;
             Ok((container, cleanup))
         })
     }
@@ -100,15 +111,8 @@ impl State {
             .store
             .recycle_targets()?
             .select(history.payload_size())?;
-        let entry = Recycled {
-            recycle: RecycleInfo {
-                recycle_id: RecycleId::parse(hex(random::<16>()?))?,
-                recycled_at: now(),
-            },
-            container: container.into(),
-            recycle_disk,
-        };
-        let mut stage = self.store.stage_recycle(&entry.recycle_disk, &tx_id)?;
+        let entry = recycle_entry(now(), container, recycle_disk)?;
+        let _stage = self.store.stage_recycle(&entry.recycle_disk, &tx_id)?;
         let prepared = self.store.prepare_archive(&tx_id, &entry, &history);
         self.publish(write, || {
             if self.container(id)? != *container {
@@ -124,7 +128,6 @@ impl State {
             let cleanup = self.transact(
                 tx_id,
                 change,
-                std::slice::from_mut(&mut stage),
                 Prepared::Archives(std::slice::from_ref(&entry)),
             )?;
             Ok((entry, cleanup))
@@ -134,10 +137,12 @@ impl State {
     pub fn restore(&self, recycle_id: &RecycleId, restore: Restore) -> Result<Container> {
         let tx_id = new_tx_id()?;
         // Drop the path registration before discarding a rejected copy.
-        let mut stage = None;
+        let mut _stage = None;
         let (entry, mut container, write) = self.read_publication(|| {
             let entry = self.db.recycled(recycle_id)?;
-            let container = entry.container.restore(restore);
+            let mut container = entry.container.restore(restore);
+            container.id = super::new_container_id()?;
+            container.updated_at = now();
             self.available((&container.folder, &container.name), None, false)?;
             let path = container.folder.child(container.name.as_str())?;
             let write = self.writes.admit(&tx_id, &[&path])?;
@@ -145,9 +150,12 @@ impl State {
         })?;
         let disk = self.store.paths.data_disk(&container.folder)?;
         let versions = (|| {
-            stage = Some(self.store.stage(&disk, &tx_id)?);
-            self.store
-                .prepare_restore(&entry, &self.store.paths.staged_tree(&disk, &tx_id))
+            _stage = Some(self.store.stage(&disk, &tx_id)?);
+            self.store.prepare_restore(
+                &entry,
+                &self.store.paths.staged_tree(&disk, &tx_id),
+                &container,
+            )
         })()
         .or_else(|error| {
             self.read_publication(|| self.db.recycled(recycle_id))?;
@@ -156,7 +164,6 @@ impl State {
         self.publish(write, || {
             self.db.recycled(recycle_id)?;
             self.available((&container.folder, &container.name), None, false)?;
-            container.updated_at = now();
             container.latest_blake3 = versions.last().map(|version| version.blake3.clone());
             let change = Change::Restore {
                 container: container.clone(),
@@ -166,12 +173,7 @@ impl State {
                 container,
                 versions,
             };
-            let cleanup = self.transact(
-                tx_id,
-                change,
-                stage.as_mut_slice(),
-                Prepared::Restore(&restored),
-            )?;
+            let cleanup = self.transact(tx_id, change, Prepared::Restore(&restored))?;
             Ok((restored.container, cleanup))
         })
     }
@@ -187,15 +189,28 @@ impl State {
                 }
                 (Change::Purge { entry }, 1, Prepared::None)
             } else {
-                entries = self.store.prepare_purge(None)?;
+                entries = self.store.prepare_purge()?;
                 self.db.check_purge(&self.store.paths, &entries)?;
-                let online = &self.store.paths.recycle_disks;
-                let disks = online.iter().map(|disk| disk.name.clone()).collect();
                 let prepared = Prepared::Archives(&entries);
-                (Change::PurgeAll { disks }, entries.len() as u64, prepared)
+                (Change::PurgeAll, entries.len() as u64, prepared)
             };
-            let cleanup = self.transact(new_tx_id()?, change, &mut [], prepared)?;
+            let cleanup = self.transact(new_tx_id()?, change, prepared)?;
             Ok((count, cleanup))
         })
     }
+}
+
+pub(super) fn recycle_entry(
+    at: u64,
+    c: &Container,
+    recycle_disk: crate::domain::DiskName,
+) -> Result<Recycled> {
+    Ok(Recycled {
+        recycle: RecycleInfo {
+            recycle_id: RecycleId::parse(hex(random::<16>()?))?,
+            recycled_at: at,
+        },
+        container: c.into(),
+        recycle_disk,
+    })
 }

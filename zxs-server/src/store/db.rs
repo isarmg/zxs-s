@@ -108,6 +108,9 @@ impl Db {
         let setup = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;";
         let writer = rows::open(path, setup)?;
         let empty = rows::index_empty(&writer)?;
+        writer.execute_batch(
+            "CREATE TABLE IF NOT EXISTS online_disks(snapshot TEXT PRIMARY KEY) STRICT;",
+        )?;
         let readers = (0..8)
             .map(|_| rows::open(path, "PRAGMA query_only=ON;").map(Mutex::new))
             .collect::<Result<_>>()?;
@@ -119,6 +122,15 @@ impl Db {
             },
             empty,
         ))
+    }
+
+    pub fn online_matches(&self, online: &str) -> Result<bool> {
+        let db = self.read()?;
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM online_disks WHERE snapshot=?1)",
+            [online],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn write(&self, change: impl FnOnce(&Transaction<'_>) -> Result<()>) -> Result<()> {
@@ -207,7 +219,7 @@ fn put_version(tx: &Transaction<'_>, id: &ContainerId, version: &Version) -> Res
 }
 
 pub fn put_recycle(tx: &Transaction<'_>, entry: &Recycled) -> Result<()> {
-    let sql = "INSERT OR REPLACE INTO recycle_bin VALUES(?1,?2,?3,?4)";
+    let sql = "INSERT INTO recycle_bin VALUES(?1,?2,?3,?4)";
     let parameters = params![
         entry.recycle.recycle_id.as_str(),
         entry.recycle.recycled_at,
@@ -237,6 +249,18 @@ fn remove_recycle(tx: &Transaction<'_>, entry: &Recycled) -> Result<()> {
     execute(tx, sql, [entry.recycle.recycle_id.as_str()])
 }
 
+fn reidentify(tx: &Transaction<'_>, old: &ContainerId, new: &ContainerId) -> Result<()> {
+    tx.execute_batch("PRAGMA defer_foreign_keys=ON")?;
+    let ids = [new.as_str(), old.as_str()];
+    execute(
+        tx,
+        "UPDATE containers SET id=?1,data=json_set(data,'$.container_id',?1) WHERE id=?2",
+        ids,
+    )?;
+    execute(tx, "UPDATE versions SET id=?1 WHERE id=?2", ids)?;
+    execute(tx, "UPDATE tags SET id=?1 WHERE id=?2", ids)
+}
+
 pub fn apply_change(
     tx: &Transaction<'_>,
     pending: &Pending,
@@ -250,6 +274,9 @@ pub fn apply_change(
             container,
             ..
         } => {
+            if previous.id != container.id {
+                reidentify(tx, &previous.id, &container.id)?;
+            }
             if previous.folder != container.folder {
                 paths::put_ancestors(tx, &container.folder)?;
             }
@@ -287,9 +314,19 @@ pub fn apply_change(
             params![container.id.as_str(), first_retained_version.get()],
         ),
         Change::CreateFolder { folder } => paths::put_ancestors(tx, folder),
-        Change::MoveFolder { from, to, .. } => paths::move_folder(tx, from, to),
+        Change::MoveFolder {
+            from,
+            to,
+            replacements,
+        } => {
+            paths::move_folder(tx, from, to)?;
+            for (old, new) in replacements.iter().flatten() {
+                reidentify(tx, old, new)?;
+            }
+            Ok(())
+        }
         Change::Purge { entry } => remove_recycle(tx, entry),
-        Change::PurgeAll { .. } => execute(tx, "DELETE FROM recycle_bin", []),
+        Change::PurgeAll => execute(tx, "DELETE FROM recycle_bin", []),
         Change::DeleteFolder { folder } => {
             execute(tx, "DELETE FROM folders WHERE path_key=?1", [folder.key()])
         }

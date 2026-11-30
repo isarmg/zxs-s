@@ -137,12 +137,7 @@ impl State {
             let change = Change::Publish {
                 commit: Box::new(commit.clone()),
             };
-            let cleanup = self.transact(
-                upload.tx_id,
-                change,
-                std::slice::from_mut(&mut upload.staging),
-                Prepared::None,
-            )?;
+            let cleanup = self.transact(upload.tx_id, change, Prepared::None)?;
             Ok((commit, cleanup))
         })
     }

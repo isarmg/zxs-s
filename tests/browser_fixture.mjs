@@ -147,8 +147,18 @@ export async function startFixture(t, { secondDisk = false, slowDownloads = fals
     list: path => JSON.parse(command(clientBin, ["ls", path])).containers,
     status: () => JSON.parse(command(clientBin, ["status"])),
     stopServer: () => stop(server),
-    pruneHistory: (id, keepLast) => command(serverBin,
-      ["--data-dir", data, "prune", "--keep-last", String(keepLast), "--container", id]),
+    async pruneHistory(id) {
+      const login = await fetch(origin + "/sessions", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ password: env.ZXS_PASSWORD }),
+      });
+      assert.equal(login.status, 201);
+      const { token } = await login.json();
+      assert.equal((await fetch(origin + `/containers/${id}/prune`, {
+        method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ first_retained_version: 2, expected_first_retained_version: 1, expected_latest_version: 2 }),
+      })).status, 204);
+    },
     async updateOriginal(contents) {
       const path = folder + "/原件.txt";
       await writeFile(join(source, path), contents);

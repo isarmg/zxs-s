@@ -1,4 +1,3 @@
-mod metadata;
 mod moving;
 mod recycling;
 #[cfg(test)]
@@ -16,17 +15,14 @@ use serde::{Deserialize, Serialize};
 use super::{
     DiskKind, Layout, Store,
     fs_ops::{
-        atomic_bytes_limited, entries, mkdir, parent, read_json, read_json_limited,
-        remove_empty_folder, remove_file, remove_tree_if_present, rename, sync, sync_parent,
+        atomic_json, entries, mkdir, parent, read_json, remove_empty_folder, remove_file,
+        remove_tree_if_present, rename, sync, sync_parent, write_staged_json,
     },
 };
 use crate::domain::{
-    Change, Commit, Container, ContainerId, ContainerMeta, Error, FileName, FolderPath,
-    METADATA_LIMIT, Pending, RecycleId, Recycled, Result, TxId, Version, VersionNum, invalid,
+    Change, Commit, Container, ContainerId, ContainerMeta, DiskId, DiskName, Error, FileName,
+    FolderPath, Pending, RecycleId, Recycled, Result, TxId, VersionNum, invalid,
 };
-
-// A patch or restore can contain two metadata records plus their paths and journal fields.
-const JOURNAL_LIMIT: usize = 2 * METADATA_LIMIT + 4 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,58 +33,129 @@ struct RecycleManifest {
 }
 
 impl Store {
-    pub fn start(&self, pending: &Pending) -> Result<()> {
-        let path = self.journal(pending);
-        if path.try_exists()? {
-            return Err(Error::Recovery);
+    pub fn dirty_path(&self) -> PathBuf {
+        self.paths.inflight().join("dirty")
+    }
+
+    pub fn dirty_disks(&self) -> Result<Option<Vec<DiskId>>> {
+        let mut dirty = None;
+        let inflight = self.paths.inflight();
+        if !inflight.try_exists()? {
+            return Ok(None);
         }
-        atomic_bytes_limited(&path, &serde_json::to_vec(pending)?, JOURNAL_LIMIT)
-    }
-
-    pub fn journal(&self, pending: &Pending) -> PathBuf {
-        self.paths
-            .inflight()
-            .join(pending.tx_id.as_str())
-            .with_extension("json")
-    }
-
-    pub fn end(&self, pending: &Pending) -> Result<()> {
-        remove_file(&self.journal(pending))
-    }
-
-    pub fn pending_changes(&self) -> Result<Vec<Pending>> {
-        let paths = match entries(&self.paths.inflight()) {
-            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Vec::new());
+        for path in entries(&inflight)? {
+            if path == self.dirty_path() {
+                dirty = Some(read_json(&path)?);
+            } else {
+                match path.extension().and_then(OsStr::to_str) {
+                    Some("tmp" | "items") => {}
+                    Some("json") => {
+                        return Err(invalid(
+                            "unfinished legacy transaction: run the previous server's rebuild-index before upgrading",
+                        ));
+                    }
+                    _ => {
+                        return Err(invalid(format!(
+                            "unexpected transaction file {}",
+                            path.display()
+                        )));
+                    }
+                }
             }
-            result => result?,
+        }
+        Ok(dirty)
+    }
+
+    pub fn retained(&self, c: &Container) -> Result<VersionNum> {
+        Ok(require_container(&self.paths.container(c), &c.id)?.first_retained_version)
+    }
+
+    pub fn prepare_pointer(&self, change: &Change) -> Result<()> {
+        let (c, first) = match change {
+            Change::Publish { commit } if commit.version.number == VersionNum::FIRST => {
+                (&commit.container, VersionNum::FIRST)
+            }
+            Change::Publish { commit } => (&commit.container, self.retained(&commit.container)?),
+            Change::Patch {
+                previous,
+                container,
+                ..
+            } if previous.tags != container.tags => (container, self.retained(previous)?),
+            Change::Prune {
+                container,
+                first_retained_version,
+            } => (container, *first_retained_version),
+            _ => return Ok(()),
         };
-        let mut pending = Vec::new();
-        for path in paths {
-            match path.extension().and_then(OsStr::to_str) {
-                Some("tmp") => continue,
-                Some("items") if fs::symlink_metadata(&path)?.is_dir() => continue,
-                Some("json") => {}
-                _ => return Err(invalid(format!("unexpected journal {}", path.display()))),
+        let disk = c.folder.disk()?;
+        write_staged_json(&self.pointer_temp(&disk, &c.id), &c.metadata(first))
+    }
+
+    pub fn start(&self, change: &Change, archives: &[Recycled]) -> Result<()> {
+        let mut disks = std::collections::BTreeSet::new();
+        let mut add = |kind, name: &DiskName| {
+            let group = match kind {
+                DiskKind::Data => &self.paths.data_disks,
+                DiskKind::Recycle => &self.paths.recycle_disks,
+            };
+            let disk = group
+                .iter()
+                .find(|d| &d.name == name)
+                .ok_or(Error::Recovery)?;
+            if disks.insert(disk.disk_id.clone()) {
+                self.check_disk(kind, disk)?;
             }
-            let entry: Pending = read_json_limited(&path, JOURNAL_LIMIT)?;
-            if self.journal(&entry) != path {
-                return Err(invalid(format!("invalid journal {}", path.display())));
+            Ok::<_, Error>(())
+        };
+        let data = DiskKind::Data;
+        let recycle = DiskKind::Recycle;
+        match change {
+            Change::Publish { commit } => add(data, &commit.container.folder.disk()?)?,
+            Change::Patch {
+                previous,
+                container,
+                ..
+            } => {
+                add(data, &previous.folder.disk()?)?;
+                add(data, &container.folder.disk()?)?;
             }
-            pending.push(entry);
+            Change::Restore { container, entry } => {
+                add(data, &container.folder.disk()?)?;
+                add(recycle, &entry.recycle_disk)?;
+            }
+            Change::Recycle { source, entry } => {
+                add(data, &source.disk()?)?;
+                add(recycle, &entry.recycle_disk)?;
+            }
+            Change::CreateFolder { folder }
+            | Change::DeleteFolder { folder }
+            | Change::RecycleTree { folder } => add(data, &folder.disk()?)?,
+            Change::Prune { container, .. } => add(data, &container.folder.disk()?)?,
+            Change::MoveFolder { from, to, .. } => {
+                add(data, &from.disk()?)?;
+                add(data, &to.disk()?)?;
+            }
+            Change::Purge { entry } => add(recycle, &entry.recycle_disk)?,
+            Change::PurgeAll => {}
         }
-        Ok(pending)
+        for entry in archives {
+            add(recycle, &entry.recycle_disk)?;
+        }
+        atomic_json(&self.dirty_path(), &disks)
     }
 
     pub fn clean_stages(&self) -> Result<()> {
         use rayon::prelude::*;
         let inflight = self.paths.inflight();
-        // Confirm journal removals before discarding the data needed to replay them.
         sync(&inflight)?;
         self.paths.spools().into_par_iter().try_for_each(|root| {
-            entries(&root)?
-                .iter()
-                .try_for_each(|path| remove_tree_if_present(path))
+            entries(&root)?.iter().try_for_each(|path| {
+                if path.extension().is_some_and(|v| v == "tmp") {
+                    remove_file(path)
+                } else {
+                    remove_tree_if_present(path)
+                }
+            })
         })?;
         for path in entries(&inflight)? {
             match path.extension().and_then(OsStr::to_str) {
@@ -100,7 +167,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn apply(&self, pending: &Pending, archives: Option<&[Recycled]>) -> Result<Vec<PathBuf>> {
+    pub fn apply(&self, pending: &Pending, archives: &[Recycled]) -> Result<Vec<PathBuf>> {
         let tx = &pending.tx_id;
         let mut cleanup = Vec::new();
         match &pending.change {
@@ -112,57 +179,54 @@ impl Store {
             } => cleanup.extend(self.patch(previous, container, tx, *staged)?),
             Change::Recycle { source, entry } => {
                 let source = source.child(entry.container.name.as_str())?;
-                cleanup.extend(self.apply_archives(
-                    &source,
-                    tx,
-                    std::slice::from_ref(entry),
-                    archives.is_none(),
-                )?);
+                cleanup.push(self.apply_archives(&source, tx, std::slice::from_ref(entry))?);
             }
             Change::Restore { container, entry } => {
                 cleanup.extend(self.install_restore(container, entry, tx)?);
             }
             Change::RecycleTree { folder } => {
-                let detached = if let Some(archives) = archives {
-                    self.apply_archives(folder, tx, archives, false)?
-                } else {
-                    let archives = self.recover_archives(pending)?;
-                    self.apply_archives(folder, tx, &archives, true)?
-                };
-                cleanup.extend(detached);
+                cleanup.push(self.apply_archives(folder, tx, archives)?);
             }
             Change::Purge { entry } => cleanup.push(self.trash_entry(entry, tx)?),
-            Change::PurgeAll { disks } => {
-                return if let Some(entries) = archives {
-                    self.detach_all(tx, entries)
-                } else {
-                    self.detach_all(tx, &self.prepare_purge(Some(disks))?)
-                };
-            }
+            Change::PurgeAll => return self.detach_all(tx, archives),
             Change::CreateFolder { folder } => {
-                self.paths.data_disk(folder)?;
                 mkdir(&self.paths.folder(folder))?;
             }
-            Change::MoveFolder { from, to, staged } => {
-                if *staged {
+            Change::MoveFolder {
+                from,
+                to,
+                replacements,
+            } => {
+                if replacements.is_some() {
                     cleanup.extend(self.install_move(from, to, tx)?);
                 } else {
                     self.move_folder(from, to)?;
                 }
             }
             Change::DeleteFolder { folder } => {
-                self.paths.data_disk(folder)?;
                 remove_empty_folder(&self.paths.folder(folder))?;
             }
             Change::Prune {
                 container,
                 first_retained_version,
-            } => self.apply_prune(container, *first_retained_version, tx)?,
+            } => cleanup.push(self.apply_prune(container, *first_retained_version, tx)?),
         }
         Ok(cleanup)
     }
 
-    fn apply_prune(&self, container: &Container, retained: VersionNum, tx: &TxId) -> Result<()> {
+    fn install_pointer(&self, path: &Path, c: &Container) -> Result<()> {
+        rename(
+            &self.pointer_temp(&c.folder.disk()?, &c.id),
+            &Layout::metadata(path),
+        )
+    }
+
+    fn apply_prune(
+        &self,
+        container: &Container,
+        retained: VersionNum,
+        tx: &TxId,
+    ) -> Result<PathBuf> {
         self.paths.data_disk(&container.folder)?;
         let path = self.paths.container(container);
         let meta = require_container(&path, &container.id)?;
@@ -173,36 +237,39 @@ impl Store {
         {
             return Err(Error::Recovery);
         }
+        self.install_pointer(&path, container)?;
+        let retired = self
+            .paths
+            .trash(DiskKind::Data, &container.folder.disk()?, tx);
+        mkdir(&retired)?;
         for number in first.get()..retained.get() {
-            let version = Layout::version(&path, VersionNum::new(number)?);
-            remove_tree_if_present(&version)?;
+            let n = VersionNum::new(number)?;
+            rename(&Layout::version(&path, n), &Layout::version(&retired, n))?;
         }
-        sync(&path)?;
-        self.install_metadata(&path, container, tx)
+        Ok(retired)
     }
 
     fn publish(&self, commit: &Commit, tx: &TxId) -> Result<()> {
-        let container = &commit.container;
-        let disk = self.paths.data_disk(&container.folder)?;
-        let version = &commit.version;
-        let path = self.paths.container(container);
-        let metadata = Layout::metadata(&path);
-        if metadata.try_exists()? {
-            require_container(&path, &container.id)?;
+        let c = &commit.container;
+        let disk = self.paths.data_disk(&c.folder)?;
+        let path = self.paths.container(c);
+        let stage = self.paths.stage(DiskKind::Data, &disk, tx);
+        let version = Layout::staged_version(&stage);
+        if commit.version.number == VersionNum::FIRST {
+            let tree = stage.join("tree");
+            mkdir(&tree)?;
+            rename(&version, &Layout::version(&tree, VersionNum::FIRST))?;
+            self.install_pointer(&tree, c)?;
+            mkdir(parent(&path)?)?;
+            rename(&tree, &path)
         } else {
-            mkdir(&path)?;
-        }
-        let destination = Layout::version(&path, version.number);
-        if destination.try_exists()? {
-            let published: Version = read_json(&Layout::metadata(&destination))?;
-            if published.number != version.number || published.blake3 != version.blake3 {
+            let old = require_container(&path, &c.id)?;
+            if commit.version.number != old.latest_version.next()? {
                 return Err(Error::Recovery);
             }
-        } else {
-            let stage = self.paths.stage(DiskKind::Data, &disk, tx);
-            rename(&Layout::staged_version(&stage), &destination)?;
+            rename(&version, &Layout::version(&path, commit.version.number))?;
+            self.install_pointer(&path, c)
         }
-        self.install_metadata(&path, container, tx)
     }
 
     fn patch(
@@ -213,60 +280,31 @@ impl Store {
         staged: bool,
     ) -> Result<Option<PathBuf>> {
         if staged {
-            let detached = self.install_move(
+            return self.install_move(
                 &previous.folder.child(previous.name.as_str())?,
                 &container.folder.child(container.name.as_str())?,
                 tx,
-            )?;
-            Self::check_metadata(&self.paths.container(container), container)?;
-            return Ok(detached);
+            );
         }
         self.paths.data_disk(&container.folder)?;
         let source = self.paths.container(previous);
         let target = self.paths.container(container);
-        relocate(
-            &source,
-            &target,
-            |path| require_container(path, &container.id).map(|_| ()),
-            || Ok(None),
-        )?;
-        self.install_metadata(&target, container, tx)?;
+        require_container(&source, &previous.id)?;
+        if source == target {
+            self.install_pointer(&target, container)?;
+        } else {
+            mkdir(parent(&target)?)?;
+            rename(&source, &target)?;
+        }
         Ok(None)
     }
 
     fn move_folder(&self, from: &FolderPath, to: &FolderPath) -> Result<()> {
         self.paths.data_disk(to)?;
-        let source = self.paths.folder(from);
-        let destination = self.paths.folder(to);
-        relocate(
-            &source,
-            &destination,
-            |path| require_directory(path, false),
-            || Ok(None),
-        )
-        .map(|_| ())
+        let target = self.paths.folder(to);
+        mkdir(parent(&target)?)?;
+        rename(&self.paths.folder(from), &target)
     }
-}
-
-// A published destination is reusable only once the staged or original source is gone.
-fn relocate(
-    source: &Path,
-    target: &Path,
-    validate: impl FnOnce(&Path) -> Result<()>,
-    detach: impl FnOnce() -> Result<Option<PathBuf>>,
-) -> Result<Option<PathBuf>> {
-    if source == target || target.try_exists()? {
-        if source != target && entry_exists(source)? {
-            return Err(Error::Recovery);
-        }
-        validate(target)?;
-        return Ok(None);
-    }
-    validate(source)?;
-    mkdir(parent(target)?)?;
-    let cleanup = detach()?;
-    rename(source, target)?;
-    Ok(cleanup)
 }
 
 fn entry_exists(path: &Path) -> Result<bool> {
@@ -277,10 +315,8 @@ fn entry_exists(path: &Path) -> Result<bool> {
     }
 }
 
-pub(crate) fn require_directory(path: &Path, allow_container: bool) -> Result<()> {
-    if fs::symlink_metadata(path)?.is_dir()
-        && (allow_container || !Layout::metadata(path).try_exists()?)
-    {
+pub(crate) fn require_directory(path: &Path) -> Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() && !Layout::metadata(path).try_exists()? {
         Ok(())
     } else {
         Err(Error::Recovery)

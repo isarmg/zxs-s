@@ -35,6 +35,14 @@ impl Version {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prune {
+    pub first_retained_version: VersionNum,
+    pub expected_latest_version: VersionNum,
+    pub expected_first_retained_version: VersionNum,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Detail {

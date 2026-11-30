@@ -32,6 +32,7 @@ pub fn router(state: Shared) -> Router {
             "/containers/{id}",
             get(detail).patch(writes::patch).delete(writes::recycle),
         )
+        .route("/containers/{id}/prune", post(writes::prune))
         .route("/containers/{id}/versions", post(writes::upload))
         .route(
             "/containers/{id}/versions/{version}/payload",

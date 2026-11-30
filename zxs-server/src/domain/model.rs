@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Blake3Hash, ContainerCursor, ContainerId, DiskName, FileName, FolderPath, RecycleCursor,
-    RecycleId, Result, SessionToken, TxId, VersionNum, cursor,
+    RecycleId, SessionToken, TxId, VersionNum, cursor,
 };
 
 // Active and archived summaries share the wire fields and differ only in
@@ -211,6 +211,17 @@ pub struct FolderMove {
     pub to: FolderPath,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prune {
+    #[serde(rename = "first_retained_version")]
+    pub retain_from: VersionNum,
+    #[serde(rename = "expected_latest_version")]
+    pub expected_latest: VersionNum,
+    #[serde(rename = "expected_first_retained_version")]
+    pub expected_first: VersionNum,
+}
+
 #[derive(Debug, Serialize)]
 pub struct FolderPage {
     pub folders: Vec<Folder>,
@@ -234,8 +245,6 @@ pub struct Session {
     pub token: SessionToken,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "action", deny_unknown_fields)]
 pub enum Change {
     Publish {
         commit: Box<Commit>,
@@ -263,7 +272,7 @@ pub enum Change {
     MoveFolder {
         from: FolderPath,
         to: FolderPath,
-        staged: bool,
+        replacements: Option<Vec<(ContainerId, ContainerId)>>,
     },
     DeleteFolder {
         folder: FolderPath,
@@ -274,41 +283,20 @@ pub enum Change {
     Purge {
         entry: Box<Recycled>,
     },
-    PurgeAll {
-        disks: Vec<DiskName>,
-    },
+    PurgeAll,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Pending {
     pub tx_id: TxId,
     pub change: Change,
-}
-
-pub fn tree_recycle(
-    op: &TxId,
-    at: u64,
-    container: &Container,
-    recycle_disk: DiskName,
-) -> Result<Recycled> {
-    let hash = blake3::hash(format!("{op}{}", container.id).as_bytes()).to_hex();
-    let recycle = RecycleInfo {
-        recycle_id: RecycleId::parse(&hash.as_str()[..32])?,
-        recycled_at: at,
-    };
-    Ok(Recycled {
-        recycle,
-        container: container.into(),
-        recycle_disk,
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
-    use super::{ArchivedContainer, Container, ContainerMeta, FileName, FolderPath, Result};
+    use super::{ArchivedContainer, Container, ContainerMeta, FileName, FolderPath};
+    use crate::domain::Result;
 
     #[test]
     fn summaries_preserve_wire_fields_and_restore_metadata() -> Result<()> {

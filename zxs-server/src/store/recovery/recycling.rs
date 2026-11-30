@@ -1,27 +1,22 @@
 use std::{
     collections::BTreeSet,
-    fs::{self, File},
-    io::{BufReader, ErrorKind},
+    fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
 use crate::{
-    domain::{Container, Detail, Error, FolderPath, Pending, Recycled, Result, TxId, Version},
+    domain::{Container, Detail, Error, FolderPath, Recycled, Result, TxId, Version},
     store::integrity::verified_versions,
 };
 
 use super::{
-    Layout, RecycleManifest, Store, copy_tree, copy_tree_contents, mkdir, parent, relocate,
+    Layout, RecycleManifest, Store, copy_tree, copy_tree_contents, mkdir, parent,
     remove_tree_if_present, rename, require_container, sync,
 };
 use crate::store::{DiskKind, fs_ops::write_staged_json};
 
 impl Store {
-    pub(super) fn recover_archives(&self, pending: &Pending) -> Result<Vec<Recycled>> {
-        let path = self.paths.tree_archive_plan(&pending.tx_id);
-        Ok(serde_json::from_reader(BufReader::new(File::open(path)?))?)
-    }
-
     pub fn prepare_archive(&self, tx: &TxId, entry: &Recycled, expected: &Detail) -> Result<()> {
         let source = self.paths.container(&expected.container);
         let incoming = self.paths.incoming_entry(tx, entry);
@@ -56,53 +51,24 @@ impl Store {
         source: &FolderPath,
         tx: &TxId,
         entries: &[Recycled],
-        replay: bool,
-    ) -> Result<Option<PathBuf>> {
-        let mut staged = Vec::new();
-        for entry in entries {
-            let disk = &entry.recycle_disk;
-            let target = self.paths.recycled_entry(entry);
-            let incoming = self.paths.incoming_entry(tx, entry);
-            if replay {
-                self.paths.require_recycle_disk(disk)?;
-                if target.try_exists()? {
-                    let (stored, _) = Self::read_recycled(disk, &target)?;
-                    if stored.recycle.recycle_id != entry.recycle.recycle_id
-                        || stored.container.id != entry.container.id
-                    {
-                        return Err(Error::Recovery);
-                    }
-                    continue;
-                }
-                require_container(
-                    &incoming.join(entry.container.name.as_str()),
-                    &entry.container.id,
-                )?;
-            }
-            staged.push((disk, incoming, target));
-        }
-        // The first published archive proves the source was detached.
-        let detached = (staged.len() == entries.len())
-            .then(|| self.detach_source(source, tx))
-            .transpose()?;
+    ) -> Result<PathBuf> {
         let mut disks = BTreeSet::new();
-        for (disk, source, target) in staged {
-            fs::rename(source, target)?;
-            disks.insert(disk);
+        for entry in entries {
+            let target = self.paths.recycled_entry(entry);
+            fs::rename(self.paths.incoming_entry(tx, entry), target)?;
+            disks.insert(&entry.recycle_disk);
         }
         for disk in disks {
             sync(&self.paths.disk_root(DiskKind::Recycle, disk))?;
             sync(&self.paths.stage(DiskKind::Recycle, disk, tx))?;
         }
-        Ok(detached)
+        self.detach_source(source, tx)
     }
 
     pub(super) fn detach_source(&self, source: &FolderPath, tx: &TxId) -> Result<PathBuf> {
         let disk = self.paths.data_disk(source)?;
         let detached = self.paths.trash(DiskKind::Data, &disk, tx);
-        if !detached.try_exists()? {
-            rename(&self.paths.folder(source), &detached)?;
-        }
+        rename(&self.paths.folder(source), &detached)?;
         Ok(detached)
     }
 
@@ -115,7 +81,12 @@ impl Store {
         });
     }
 
-    pub fn prepare_restore(&self, entry: &Recycled, copied: &Path) -> Result<Vec<Version>> {
+    pub fn prepare_restore(
+        &self,
+        entry: &Recycled,
+        copied: &Path,
+        c: &Container,
+    ) -> Result<Vec<Version>> {
         let batch = self.paths.recycled_entry(entry);
         let source = batch.join(entry.container.name.as_str());
         copy_tree(&source, copied)?;
@@ -123,7 +94,12 @@ impl Store {
         if metadata.latest_version != entry.container.latest_version {
             return Err(Error::IncompleteHistory(source));
         }
-        verified_versions(copied, &metadata)
+        let versions = verified_versions(copied, &metadata)?;
+        write_staged_json(
+            &Layout::metadata(copied),
+            &c.metadata(metadata.first_retained_version),
+        )?;
+        Ok(versions)
     }
 
     pub(super) fn install_restore(
@@ -134,12 +110,10 @@ impl Store {
     ) -> Result<Option<PathBuf>> {
         let disk = self.paths.data_disk(&container.folder)?;
         let source = self.paths.staged_tree(&disk, tx);
-        relocate(
-            &source,
-            &self.paths.container(container),
-            |path| Self::check_metadata(path, container),
-            || self.trash_entry(entry, tx).map(Some),
-        )
+        let target = self.paths.container(container);
+        mkdir(parent(&target)?)?;
+        rename(&source, &target)?;
+        self.trash_entry(entry, tx).map(Some)
     }
 
     pub(super) fn detach_all(&self, op: &TxId, entries: &[Recycled]) -> Result<Vec<PathBuf>> {
@@ -164,11 +138,8 @@ impl Store {
     pub(super) fn trash_entry(&self, entry: &Recycled, op: &TxId) -> Result<PathBuf> {
         self.paths.require_recycle_disk(&entry.recycle_disk)?;
         let destination = self.paths.trash_entry(op, entry);
-        if !destination.try_exists()? {
-            let source = self.paths.recycled_entry(entry);
-            mkdir(parent(&destination)?)?;
-            rename(&source, &destination)?;
-        }
+        mkdir(parent(&destination)?)?;
+        rename(&self.paths.recycled_entry(entry), &destination)?;
         Ok(self.paths.trash(DiskKind::Recycle, &entry.recycle_disk, op))
     }
 }

@@ -555,10 +555,11 @@ test("desktop removes page titles and shows only version history in file details
     assert.equal(await detail.locator("img, video, audio, object, embed").count(), 0);
     const history = detail.locator("#detail-content");
     const versions = name === files[0] ? ["v2", "v1"] : ["v1"];
-    assert.equal(await history.locator(":scope > *").count(), 1);
+    assert.equal(await history.locator(":scope > ol").count(), 1);
+    assert.equal(await history.getByRole("button", { name: "裁剪历史", exact: true }).count(), versions.length > 1 ? 1 : 0);
     assert.deepEqual(await history.locator(".version-meta > .badge:first-child").allTextContents(), versions);
     const restore = history.locator(".version-summary").getByRole("button", { name: "恢复到工作区", exact: true });
-    assert.equal(await history.getByRole("button").count(), versions.length);
+    assert.equal(await history.getByRole("button").count(), versions.length + Number(versions.length > 1));
     assert.equal(await restore.locator("svg").count(), versions.length);
     assert.equal(await history.locator(".version-summary > .current-version + button").count(), 1);
     if (name !== files[0]) continue;
@@ -1476,10 +1477,14 @@ test("a stale target conflict does not leave the current file directory", { time
   }
 });
 
-test("renaming a file keeps a concurrent move to another disk", { timeout: 30_000 }, async t => {
+test("a stale rename after a third-party cross-disk move preserves both copies", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t, { secondDisk: true });
-  const { browser, entrance, folder, source } = fixture;
+  const { browser, entrance, folder, mirror, source } = fixture;
   const [file] = fixture.list("/" + folder);
+  const local = join(mirror, folder, file.name);
+  await rm(join(mirror, folder, ".zxsignore"));
+  fixture.cli(mirror, "checkout", file.container_id);
+  await writeFile(local, "unsaved local draft");
   const page = await browser.newPage();
   page.setDefaultTimeout(8_000);
   const requests = observeApi(page);
@@ -1499,14 +1504,37 @@ test("renaming a file keeps a concurrent move to another disk", { timeout: 30_00
   await button("移动或重命名文件").click();
   assert.equal(await dialog.getByRole("textbox", { name: "目录路径" }).inputValue(), "/" + folder);
   const destination = "/disk1/已移动";
-  fixture.cli(source, "patch", file.container_id, "--folder", destination);
+  const moved = fixture.cli(source, "patch", file.container_id, "--folder", destination);
+  assert.notEqual(moved.container_id, file.container_id);
   const name = "只改名.txt";
-  await dialog.getByRole("textbox", { name: "名称" }).fill(name);
-  await save();
+  const nameField = dialog.getByRole("textbox", { name: "名称" });
+  await nameField.fill(name);
+  const rejected = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+    reply.request().postDataJSON().action === "patch");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  assert.equal((await rejected).status(), 404);
+  await dialog.getByRole("alert").getByText(/container not found/).waitFor();
+  assert.equal(await nameField.inputValue(), name);
   assert.deepEqual(requests("patch"), [{ action: "patch", id: file.container_id, patch: { name } }]);
   assert.deepEqual(fixture.list("/" + folder), []);
-  const [renamed] = fixture.list(destination);
-  assert.deepEqual([renamed.container_id, renamed.name, renamed.latest_version], [file.container_id, name, 1]);
+  const [current] = fixture.list(destination);
+  assert.deepEqual([current.container_id, current.name, current.latest_version], [moved.container_id, file.name, 1]);
+  assert.equal(fixture.cli(mirror, "status").entries[0].container_id, file.container_id);
+
+  const target = join(mirror, destination, file.name);
+  await assert.rejects(stat(target), { code: "ENOENT" });
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await page.locator("#crumbs").getByRole("button", { name: "根目录", exact: true }).click();
+  await button("disk1").click();
+  await button("已移动").click();
+  await button(file.name).click();
+  const checkout = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+    reply.request().postDataJSON().action === "checkout");
+  await fileDetails(page, file.name).getByRole("button", { name: "恢复到工作区", exact: true }).click();
+  const receipt = await checkout;
+  assert.deepEqual([receipt.status(), receipt.request().postDataJSON().id], [200, moved.container_id]);
+  assert.equal(await readFile(target, "utf8"), "published content");
+  assert.equal(await readFile(local, "utf8"), "unsaved local draft");
 });
 
 test("a mutation refresh updates the selected file's name and tags without reloading history", { timeout: 30_000 }, async t => {
@@ -1537,7 +1565,8 @@ test("a mutation refresh updates the selected file's name and tags without reloa
     await row(other).getByRole("button", { name: "移入回收站", exact: true }).click();
     await dialog.getByRole("button", { name: "移入回收站", exact: true }).click();
     assert.equal(await response, 200);
-    fixture.cli(source, "patch", file.container_id, "--name", renamed, "--tags", "原有,另一端新增");
+    fixture.cli(source, "patch", file.container_id, "--name", renamed);
+    fixture.cli(source, "patch", file.container_id, "--tags", "原有,另一端新增");
     release();
     await row(renamed).getByText("另一端新增", { exact: true }).waitFor();
     await dialog.waitFor({ state: "hidden" });
@@ -1791,7 +1820,7 @@ test("a pending refresh keeps the tag draft while the selected file is renamed",
   }
 });
 
-test("a tag save on the renamed file cannot report a failed retry in its newer tag editor", { timeout: 30_000 }, async t => {
+test("a failed refresh after tagging a renamed file leaves its newer tag editor intact", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
   const [original] = fixture.list("/" + folder);
@@ -1832,7 +1861,7 @@ test("a tag save on the renamed file cannot report a failed retry in its newer t
     });
     release();
     await finish();
-    assert.equal(failures, 2);
+    assert.equal(failures, 1);
     assert.equal(requests("patch").length, 1);
     const [published] = fixture.list("/" + folder);
     assert.deepEqual([published.container_id, published.name, published.tags], [original.container_id, name, [saved]]);
@@ -2162,7 +2191,7 @@ test("a delayed tag save updates the folder the edited file actually moved to", 
   }
 });
 
-test("a saved tag edit completes when the follow-up history read fails", { timeout: 30_000 }, async t => {
+test("saving tags preserves the history view without another history request", { timeout: 30_000 }, async t => {
   let rejectDetail;
   const fixture = await startFixture(t, { observeServer(request, response) {
     if (request.method === "GET" && request.url === rejectDetail) {
@@ -2187,24 +2216,27 @@ test("a saved tag edit completes when the follow-up history read fails", { timeo
   await button("添加标签").click();
   await tags.fill(tag);
 
+  const requests = observeApi(page);
   const finish = await watchDialogSubmit(page);
   const response = action => page.waitForResponse(reply => reply.url().endsWith("/api") &&
     reply.request().postDataJSON().action === action);
   const saved = response("patch");
-  const read = response("detail");
   rejectDetail = `/containers/${file.container_id}`;
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
   assert.equal((await saved).status(), 200);
-  assert.equal((await read).status(), 502);
   await finish();
 
   const { containers } = await fixture.cliAsync(source, "ls", "/" + folder);
   assert.deepEqual(containers[0].tags, [tag]);
   assert.equal(await page.locator("#form-dialog").evaluate(element => element.open), false);
-  assert.ok(await page.locator("#details").isHidden());
+  assert.deepEqual(requests("detail"), []);
+  assert.ok(await fileDetails(page, file.name).isVisible());
   await page.getByText(tag, { exact: true }).waitFor();
-  await button(file.name).click();
-  await fileDetails(page, file.name).waitFor();
+  const read = response("detail");
+  await button("刷新").click();
+  assert.equal((await read).status(), 502);
+  await dialog.getByRole("alert").getByText(/fixture history unavailable/).waitFor();
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
   await button("添加标签").click();
   assert.equal(await tags.inputValue(), tag);
 });
@@ -4795,7 +4827,10 @@ async function checkPostSyncRefreshFailure(t, moved) {
       const destination = "/disk1/其他客户端移动";
       await fixture.cliAsync(source, "mv-folder", "/" + folder, destination);
       const { containers } = await fixture.cliAsync(source, "ls", destination);
-      assert.ok(containers.some(entry => entry.container_id === file.container_id));
+      const movedFile = containers.find(entry => entry.name === file.name);
+      assert.ok(movedFile);
+      assert.notEqual(movedFile.container_id, file.container_id);
+      assert.equal(await readFile(join(mirror, path), "utf8"), updated);
       before.release();
     }
     await ignored;
@@ -5409,7 +5444,7 @@ test("a stale backup-and-pull confirmation cannot upload the local draft", { tim
 async function checkAppendDestination(t, moveBeforeAdmission) {
   const uploads = [];
   let beforeUpload;
-  const fixture = await startFixture(t, { secondDisk: true, async observeServer(request) {
+  const fixture = await startFixture(t, { async observeServer(request) {
     if (request.method !== "POST" || !request.url.endsWith("/versions")) return;
     const params = request.headers["zxs-params"];
     uploads.push(params ? JSON.parse(Buffer.from(params, "base64url").toString("utf8")) : null);
@@ -5424,7 +5459,7 @@ async function checkAppendDestination(t, moveBeforeAdmission) {
   const [file] = await list(folder);
   const local = folder + "/" + file.name;
   const draft = "unpublished local content";
-  const shownFolder = "disk1/第一次移动";
+  const shownFolder = "disk0/第一次移动";
   const shown = "/" + shownFolder + "/" + file.name;
   const finalFolder = "disk0/第二次移动";
   const finalName = "新名称.txt";
@@ -5956,9 +5991,7 @@ async function checkUnavailableHistoryRestore(t, recycled) {
   if (recycled) {
     fixture.cli(source, "recycle", "move", file.container_id);
   } else {
-    await fixture.stopServer();
-    assert.match(fixture.pruneHistory(file.container_id, 1), /Pruned 1 versions/);
-    await fixture.restart();
+    await fixture.pruneHistory(file.container_id);
   }
 
   await restore.click();
@@ -5976,18 +6009,49 @@ async function checkUnavailableHistoryRestore(t, recycled) {
   }
 }
 
+test("the desktop confirms the prune range and keeps a local draft", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror } = fixture;
+  await fixture.updateOriginal("second");
+  const [file] = fixture.list("/" + folder);
+  await rm(join(mirror, folder, ".zxsignore"));
+  fixture.cli(mirror, "checkout", file.container_id);
+  const local = join(mirror, folder, file.name);
+  await writeFile(local, "keep this local draft");
+  const page = await browser.newPage();
+  const button = name => page.getByRole("button", { name, exact: true });
+  const requests = observeApi(page);
+  await page.goto(entrance.href);
+  await button("disk0").click();
+  await button("资料").click();
+  await button(file.name).click();
+  await button("裁剪历史").click();
+  await page.getByRole("spinbutton", { name: "版本号或保留版数" }).fill("1");
+  await page.getByRole("checkbox", { name: "按保留版数计算" }).check();
+  await button("下一步").click();
+  await page.getByText("永久删除 v1–v1，保留 v2–v2。", { exact: true }).waitFor();
+  assert.deepEqual(requests("prune"), []);
+  await button("永久删除").click();
+  await page.getByText("历史版本已裁剪，本地文件已保留。", { exact: true }).waitFor();
+  await fileDetails(page, file.name).getByText("v1", { exact: true }).waitFor({ state: "hidden" });
+  assert.deepEqual(requests("prune").map(({ prune }) => prune), [{
+    first_retained_version: 2, expected_first_retained_version: 1, expected_latest_version: 2,
+  }]);
+  assert.equal(await readFile(local, "utf8"), "keep this local draft");
+});
+
 test("a history restore removes a stale file when another client recycled it", { timeout: 30_000 },
   t => checkUnavailableHistoryRestore(t, true));
 test("a history restore drops a pruned version but keeps the current history", { timeout: 30_000 },
   t => checkUnavailableHistoryRestore(t, false));
 
 test("an acknowledged history checkout refreshes the old listing after a remote move", { timeout: 30_000 }, async t => {
-  const fixture = await startFixture(t, { secondDisk: true });
+  const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, source } = fixture;
   await fixture.updateOriginal("published second version");
   const [file] = fixture.list("/" + folder);
   await rm(join(mirror, folder, ".zxsignore"));
-  const movedFolder = "disk1/新位置";
+  const movedFolder = "disk0/新位置";
   const movedName = "已移动.txt";
   const local = movedFolder + "/" + movedName;
   const page = await browser.newPage();
@@ -6024,7 +6088,7 @@ test("an acknowledged history checkout refreshes the old listing after a remote 
 
 async function openMovedHistoryForPagination(t) {
   let folderFilter;
-  const fixture = await startFixture(t, { secondDisk: true, observeServer(request) {
+  const fixture = await startFixture(t, { observeServer(request) {
     const url = new URL(request.url, "http://localhost");
     if (request.method === "GET" && url.pathname === "/containers" && url.searchParams.get("folder") === folderFilter) {
       url.searchParams.set("limit", "1");
@@ -6062,7 +6126,7 @@ async function openMovedHistoryForPagination(t) {
     .filter({ has: page.getByText("v1", { exact: true }) }).getByRole("button", { name: "恢复到工作区", exact: true });
   await restore.waitFor();
 
-  const moved = "disk1/新位置";
+  const moved = "disk0/新位置";
   await fixture.cliAsync(source, "patch", file.container_id, "--folder", "/" + moved);
   const receipt = page.locator("#notice").getByText(`已恢复 v1 到工作区 · ${moved}/${first}，待提交`, { exact: true });
   return { page, row, button, more, restore, receipt, history, mirror, moved, first, earlier, selected, later, folderFilter };
@@ -6528,7 +6592,7 @@ test("a different history version identifies the interrupted checkout without of
 
 test("clicking an interrupted file without local bytes resumes the recorded revision", { timeout: 30_000 }, async t => {
   let interrupt;
-  const fixture = await startFixture(t, { secondDisk: true, async observeServer(request) {
+  const fixture = await startFixture(t, { async observeServer(request) {
     if (interrupt && request.url.endsWith("/versions/1/payload")) {
       const parent = interrupt;
       interrupt = null;
@@ -6540,7 +6604,7 @@ test("clicking an interrupted file without local bytes resumes the recorded revi
   const [file] = (await fixture.cliAsync(source, "ls", "/" + folder)).containers;
   const id = file.container_id;
   const previous = folder + "/" + file.name;
-  const destination = "disk1/恢复";
+  const destination = "disk0/恢复";
   const path = destination + "/" + file.name;
   const parent = join(mirror, destination);
   const local = join(mirror, path);
@@ -6569,7 +6633,7 @@ test("clicking an interrupted file without local bytes resumes the recorded revi
   const requests = observeApi(page);
   await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
   await button("工作区").click();
-  await row("disk1").click();
+  await row("disk0").click();
   await row("恢复").click();
   const name = row(file.name);
   const retry = button("重新检出");
@@ -6768,9 +6832,9 @@ test("a historical version is restored locally before explicit submission", { ti
   assert.equal(fixture.list("/" + folder)[0].latest_version, 3);
 });
 
-test("a cross-disk move asks before submission and restores history at the new path", { timeout: 30_000 }, async t => {
+test("an acknowledged cross-disk move preserves the draft and restores history at the new path", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t, { secondDisk: true });
-  const { browser, entrance, folder, mirror, source, data } = fixture;
+  const { browser, entrance, folder, mirror, data } = fixture;
   await fixture.updateOriginal("latest content");
   const [entry] = fixture.list("/" + folder);
   const name = entry.name;
@@ -6780,7 +6844,10 @@ test("a cross-disk move asks before submission and restores history at the new p
   fixture.cli(mirror, "checkout", entry.container_id);
   await writeFile(join(mirror, oldPath), "local edits before the move");
   await mkdir(join(mirror, folder, "本地空目录", "内层"), { recursive: true });
-  fixture.cli(source, "patch", entry.container_id, "--folder", "/" + newFolder);
+  const moved = fixture.cli(mirror, "patch", entry.container_id, "--folder", "/" + newFolder);
+  assert.notEqual(moved.container_id, entry.container_id);
+  const tracked = fixture.cli(mirror, "status").entries.find(item => item.path === oldPath);
+  assert.deepEqual([tracked.container_id, tracked.state], [moved.container_id, "modified"]);
 
   const page = await browser.newPage();
   page.setDefaultTimeout(8_000);
@@ -6828,7 +6895,8 @@ test("a cross-disk move asks before submission and restores history at the new p
   assert.equal(await readFile(message.split("，备份位于 ")[1], "utf8"), "another unsaved edit");
   assert.equal(await readFile(join(mirror, newPath), "utf8"), "published content");
   await assert.rejects(stat(join(mirror, oldPath)), { code: "ENOENT" });
-  assert.equal(fixture.list("/" + newFolder)[0].latest_version, 3);
+  const [restored] = fixture.list("/" + newFolder);
+  assert.deepEqual([restored.container_id, restored.latest_version], [moved.container_id, 3]);
 });
 
 test("desktop workspace in Chromium", { timeout: 100_000 }, async t => {

@@ -65,22 +65,28 @@ impl Layout {
     pub fn inflight(&self) -> PathBuf {
         self.system().join("inflight")
     }
+    pub fn disks(&self) -> impl Iterator<Item = (DiskKind, &RegisteredDisk)> {
+        self.data_disks
+            .iter()
+            .map(|disk| (DiskKind::Data, disk))
+            .chain(
+                self.recycle_disks
+                    .iter()
+                    .map(|disk| (DiskKind::Recycle, disk)),
+            )
+    }
+
     pub fn spools(&self) -> Vec<PathBuf> {
-        [
-            (DiskKind::Data, &self.data_disks),
-            (DiskKind::Recycle, &self.recycle_disks),
-        ]
-        .into_iter()
-        .flat_map(|(kind, disks)| {
-            disks.iter().flat_map(move |disk| {
+        self.disks()
+            .flat_map(|(kind, disk)| {
                 [
                     self.staging_root(kind, &disk.name),
                     self.purging(kind, &disk.name),
                 ]
             })
-        })
-        .collect()
+            .collect()
     }
+
     pub fn require_recycle_disk(&self, name: &DiskName) -> Result<()> {
         if self.recycle_disks.iter().any(|disk| disk.name == *name) {
             Ok(())
@@ -88,7 +94,7 @@ impl Layout {
             Err(invalid(format!("recycle disk unavailable: {name}")))
         }
     }
-    fn staging_root(&self, kind: DiskKind, disk: &DiskName) -> PathBuf {
+    pub(super) fn staging_root(&self, kind: DiskKind, disk: &DiskName) -> PathBuf {
         self.disk_root(kind, disk).join(match kind {
             DiskKind::Data => ".zxs/staging",
             DiskKind::Recycle => ".zxs/incoming",
@@ -142,15 +148,6 @@ impl Layout {
     }
     pub fn staged_version(stage: &Path) -> PathBuf {
         stage.join("version")
-    }
-    pub fn prepared_metadata(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
-        self.stage(DiskKind::Data, disk, tx).join("container.json")
-    }
-    pub fn tree_archives(&self, tx: &TxId) -> PathBuf {
-        self.inflight().join(tx.as_str()).with_extension("items")
-    }
-    pub fn tree_archive_plan(&self, tx: &TxId) -> PathBuf {
-        self.tree_archives(tx).join("plan.json")
     }
     fn purging(&self, kind: DiskKind, disk: &DiskName) -> PathBuf {
         self.disk_root(kind, disk).join(".zxs/purging")

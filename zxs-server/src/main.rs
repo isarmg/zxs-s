@@ -15,7 +15,6 @@ use std::{
     fs,
     io::{self, BufRead, IsTerminal, Read},
     net::SocketAddr,
-    num::NonZeroUsize,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
@@ -25,7 +24,7 @@ use clap::{Parser, Subcommand};
 use tracing_subscriber::util::SubscriberInitExt;
 use zeroize::Zeroizing;
 
-use domain::{ContainerId, Error, FolderPath, METADATA_LIMIT, Result, invalid};
+use domain::{Error, FolderPath, METADATA_LIMIT, Result, invalid};
 use service::{Import, State};
 use store::{Config, Layout, Store};
 
@@ -53,12 +52,6 @@ enum Command {
         source: PathBuf,
         #[arg(long)]
         folder: FolderPath,
-    },
-    Prune {
-        #[arg(long)]
-        keep_last: usize,
-        #[arg(long)]
-        container: Option<String>,
     },
     Verify,
     RebuildIndex,
@@ -103,7 +96,7 @@ fn run(args: Args) -> Result<()> {
     store.bind_online(&config)?;
     let open = |store, rebuild| State::open(store, config, lock, rebuild);
     match args.command {
-        Command::Serve { listen } => return run_online(open(store, true)?, listen, threads),
+        Command::Serve { listen } => return run_online(open(store, false)?, listen, threads),
         Command::SyncDisks => {
             if open(store, false)?.sync_disks()? {
                 println!("Disk registrations updated");
@@ -115,15 +108,6 @@ fn run(args: Args) -> Result<()> {
             store.paths.data_disk(&folder)?;
             let items = Import::scan(&source, &folder)?;
             println!("Imported {} containers", open(store, true)?.import(items)?);
-        }
-        Command::Prune {
-            keep_last,
-            container,
-        } => {
-            let id = container.map(ContainerId::parse).transpose()?;
-            let keep = NonZeroUsize::new(keep_last)
-                .ok_or_else(|| invalid("keep-last must be at least 1"))?;
-            println!("Pruned {} versions", open(store, true)?.prune(keep, id)?);
         }
         Command::Verify => println!("Verified {} versions", service::verify(&store)?),
         Command::RebuildIndex => {

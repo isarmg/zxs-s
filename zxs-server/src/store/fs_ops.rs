@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{DiskKind, Layout, RegisteredDisk};
 use crate::domain::{
-    Container, ContainerMeta, Detail, DiskName, Error, FileName, METADATA_LIMIT, Recycled, Result,
-    TxId, Version, VersionNum, invalid, normalize_tags,
+    Container, ContainerMeta, Detail, DiskName, Error, FileName, METADATA_LIMIT, Result, TxId,
+    Version, VersionNum, invalid, normalize_tags,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,19 +75,6 @@ impl Store {
         StageGuard::create(self.paths.stage(DiskKind::Recycle, disk, tx))
     }
 
-    pub fn stage_plan(&self, tx: &TxId, entries: &[Recycled]) -> Result<StageGuard> {
-        let stage = StageGuard::create(self.paths.tree_archives(tx))?;
-        let file = private_output()
-            .create_new(true)
-            .open(self.paths.tree_archive_plan(tx))?;
-        let mut output = BufWriter::new(file);
-        serde_json::to_writer(&mut output, entries)?;
-        output.flush()?;
-        output.get_ref().sync_all()?;
-        sync(&stage.path)?;
-        Ok(stage)
-    }
-
     pub fn discard_index(&self) -> Result<()> {
         let index = self.paths.index();
         for extension in ["sqlite-wal", "sqlite-shm"] {
@@ -96,10 +83,49 @@ impl Store {
         remove_file(&index)
     }
 
-    pub fn snapshot(&self, path: &Path) -> Result<Detail> {
+    pub fn reidentify(path: &Path, id: &crate::domain::ContainerId) -> Result<()> {
+        let mut meta = container_meta(path)?;
+        meta.id = id.clone();
+        write_staged_json(&Layout::metadata(path), &meta)
+    }
+
+    pub(super) fn pointer_temp(&self, disk: &DiskName, id: &crate::domain::ContainerId) -> PathBuf {
+        self.paths
+            .staging_root(DiskKind::Data, disk)
+            .join(format!("{id}.tmp"))
+    }
+
+    pub fn snapshot(&self, path: &Path, repair: bool) -> Result<Detail> {
         let (folder, name) = self.paths.container_location(path)?;
-        let meta = container_meta(path)?;
-        let versions = super::integrity::read_versions(path, &meta)?;
+        let mut meta = container_meta(path)?;
+        let versions = if repair {
+            let disk = folder.disk()?;
+            let spool = self
+                .paths
+                .staging_root(DiskKind::Data, &disk)
+                .join(format!("repair-{}", meta.id));
+            let versions = read_version_files(path, Some((meta.first_retained_version, &spool)))?;
+            let head = versions.last().ok_or(Error::Recovery)?;
+            super::integrity::check_range(
+                path,
+                &versions,
+                meta.first_retained_version,
+                head.number,
+            )?;
+            if head.number < meta.latest_version {
+                return Err(Error::IncompleteHistory(path.into()));
+            }
+            if head.number > meta.latest_version {
+                meta.latest_version = head.number;
+                meta.updated_at = meta.updated_at.max(head.created_at);
+                let temp = self.pointer_temp(&disk, &meta.id);
+                write_staged_json(&temp, &meta)?;
+                rename(&temp, &Layout::metadata(path))?;
+            }
+            versions
+        } else {
+            super::integrity::read_versions(path, &meta)?
+        };
         let mut container = Container::at(folder, name, meta);
         container.tags = normalize_tags(container.tags);
         container.latest_blake3 = versions.last().map(|version| version.blake3.clone());
@@ -120,16 +146,28 @@ pub(super) fn container_meta(path: &Path) -> Result<ContainerMeta> {
     Ok(meta)
 }
 
-pub(super) fn read_version_files(path: &Path) -> Result<Vec<Version>> {
+pub(super) fn read_version_files(
+    path: &Path,
+    retire: Option<(VersionNum, &Path)>,
+) -> Result<Vec<Version>> {
     let metadata = Layout::metadata(path);
     let mut versions = Vec::new();
-    for entry in fs::read_dir(path)? {
-        let dir = entry?.path();
+    for dir in entries(path)? {
         if dir == metadata {
             continue;
         }
         let number = version_dir(&dir)
             .ok_or_else(|| invalid(format!("unexpected entry {}", dir.display())))?;
+        if let Some((first, spool)) = retire
+            && number < first
+        {
+            if !fs::symlink_metadata(&dir)?.is_dir() {
+                return Err(Error::IncompleteHistory(dir));
+            }
+            mkdir(spool)?;
+            rename(&dir, &Layout::version(spool, number))?;
+            continue;
+        }
         let version = validate_version(&dir, number)
             .map_err(|error| invalid(format!("{}: {error}", dir.display())))?;
         versions.push(version);
@@ -159,16 +197,12 @@ fn validate_version(dir: &Path, number: VersionNum) -> Result<Version> {
 
 pub struct StageGuard {
     pub path: PathBuf,
-    journaled: bool,
 }
 
 impl StageGuard {
     fn create(path: PathBuf) -> Result<Self> {
         fs::create_dir(&path)?;
-        let guard = Self {
-            path,
-            journaled: false,
-        };
+        let guard = Self { path };
         sync_parent(&guard.path)?;
         Ok(guard)
     }
@@ -182,16 +216,11 @@ impl StageGuard {
             version,
         )
     }
-    pub fn mark_journaled(&mut self) {
-        self.journaled = true;
-    }
 }
 
 impl Drop for StageGuard {
     fn drop(&mut self) {
-        if !self.journaled
-            && let Err(error) = remove_tree_if_present(&self.path)
-        {
+        if let Err(error) = remove_tree_if_present(&self.path) {
             tracing::error!(?error, "staging cleanup failed");
         }
     }

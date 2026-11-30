@@ -92,7 +92,9 @@ def ignored_and_recycled(t):
     assert renamed["name"] == "renamed.zip"
     rid = t.cli(t.c, "recycle", "move", named["container_id"])["recycle"]["recycle_id"]
     t.cli(t.c, "mkdir", "/disk1/renamed")
-    assert t.cli(t.c, "restore", rid, "--folder", "/disk1/renamed", "--name", "restored.zip")["name"] == "restored.zip"
+    restored = t.cli(t.c, "restore", rid, "--folder", "/disk1/renamed", "--name", "restored.zip")
+    assert restored["name"] == "restored.zip" and restored["container_id"] != named["container_id"]
+    t.http("GET", f"/containers/{named['container_id']}", 404)
 
 
 def checkout_types(t):
@@ -373,7 +375,9 @@ def scoped_remote_edits(t):
     local = parent / "original.txt"
     local.write_text("kept in place")
     cid = t.cli(t.a, "commit", local)["data"]["container"]["container_id"]
-    t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk2", "name": "moved.txt"})
+    moved, _ = t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk2", "name": "moved.txt"})
+    assert moved["container_id"] != cid
+    t.http("GET", f"/containers/{cid}", 404)
     t.cli(t.a, "mv-folder", "/disk1/scope", "/disk1/renamed-scope")
     assert local.read_text() == "kept in place"
 
@@ -383,11 +387,15 @@ def scoped_remote_edits(t):
     recycled = t.http("DELETE", f"/containers/{archived_id}", 200)[0]
     with ui(t.a, t.config, "--workspace", str(t.a)) as action:
         restored = action("restore", id=recycled["recycle"]["recycle_id"], patch={"folder": "/disk2"})
-        assert restored["container"]["container_id"] == archived_id and not restored["issues"]
+        assert restored["container"]["container_id"] != archived_id and not restored["issues"]
         action("delete_folder", folder="/disk1/renamed-scope", recursive=False)
         assert local.read_text() == "kept in place"
         action("sync")
-        assert (t.a / "disk2/moved.txt").read_text() == "kept in place"
+        assert not (t.a / "disk2/moved.txt").exists()
+    t.cli(t.a, "sync", "--folder", "/disk2")
+    assert (t.a / "disk2/moved.txt").read_text() == "kept in place"
+    assert (t.a / "disk2/restored.txt").read_bytes() == b"independent"
+    assert local.read_text() == "kept in place"
 
 
 def edit_during_upload(t):
@@ -461,8 +469,11 @@ def storage_integrity(t):
     assert archived.is_file()
     t.http("GET", f"/containers/{cid}", 404)
     rewrite(archived, content)
-    t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk2"})
-    assert t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0] == content
+    restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk2"})
+    new_id = restored["container_id"]
+    assert new_id != cid
+    t.http("GET", f"/containers/{cid}", 404)
+    assert t.http("GET", f"/containers/{new_id}/versions/1/payload", 200)[0] == content
 
 
 def missing_history(t):
@@ -523,9 +534,12 @@ def missing_history(t):
     rid = entry["recycle"]["recycle_id"]
     t.http("POST", f"/recycle/{rid}/restore", 500, {"folder": folder})
     hidden_archived.rename(archived_first)
-    t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": folder})
-    assert t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0] == b"first"
-    assert t.http("GET", f"/containers/{cid}/versions/2/payload", 200)[0] == b"second"
+    restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": folder})
+    new_id = restored["container_id"]
+    assert new_id != cid
+    t.http("GET", f"/containers/{cid}", 404)
+    assert t.http("GET", f"/containers/{new_id}/versions/1/payload", 200)[0] == b"first"
+    assert t.http("GET", f"/containers/{new_id}/versions/2/payload", 200)[0] == b"second"
 
 
 def frozen_folder_move(t):
@@ -617,10 +631,13 @@ def frozen_folder_move(t):
         assert move.result(timeout=8)[0] == {"folder": target}
         finish_append(other_opened)
 
-    detail = t.http("GET", f"/containers/{cid}", 200)[0]
-    assert detail["container"]["folder"] == target
+    t.http("GET", f"/containers/{cid}", 404)
+    moved, = t.http("GET", f"/containers?folder={target}", 200)[0]["containers"]
+    new_id = moved["container_id"]
+    assert new_id != cid and moved["folder"] == target
+    detail = t.http("GET", f"/containers/{new_id}", 200)[0]
     assert [version["version"] for version in detail["versions"]] == [1, 2]
-    assert t.http("GET", f"/containers/{cid}/versions/2/payload", 200)[0] == b"next"
+    assert t.http("GET", f"/containers/{new_id}/versions/2/payload", 200)[0] == b"next"
     recovered = create(source, "after-move.txt")
     with (
         ThreadPoolExecutor(max_workers=1) as worker,
@@ -638,8 +655,10 @@ def frozen_folder_move(t):
     entry = next(entry for entry in t.http("GET", "/recycle", 200)[0]["entries"]
                  if entry["container"]["container_id"] == recovered["container_id"])
     assert entry["container"]["latest_version"] == 2
-    t.http("POST", f"/recycle/{entry['recycle']['recycle_id']}/restore", 200, {"folder": source})
-    assert t.http("GET", f"/containers/{recovered['container_id']}/versions/2/payload", 200)[0] == b"next"
+    restored, _ = t.http("POST", f"/recycle/{entry['recycle']['recycle_id']}/restore", 200, {"folder": source})
+    assert restored["container_id"] != recovered["container_id"]
+    t.http("GET", f"/containers/{recovered['container_id']}", 404)
+    assert t.http("GET", f"/containers/{restored['container_id']}/versions/2/payload", 200)[0] == b"next"
 
 
 if __name__ == "__main__":

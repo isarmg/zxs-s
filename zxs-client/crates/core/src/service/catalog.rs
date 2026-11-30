@@ -33,11 +33,8 @@ pub struct Catalog<'a> {
 impl<'a> Catalog<'a> {
     /// # Errors
     /// Returns an error if the workspace index exists but cannot be read.
-    pub fn open(remote: &'a Remote, workspace: Option<&Path>) -> Result<Self> {
-        let index = workspace
-            .map(|root| Db::read_only(&Layout::index_at(root)))
-            .transpose()?
-            .flatten();
+    pub fn open(remote: &'a Remote, workspace: &Path) -> Result<Self> {
+        let index = Db::read_only(&Layout::index_at(workspace))?;
         Ok(Self { remote, index })
     }
 
@@ -45,7 +42,7 @@ impl<'a> Catalog<'a> {
     /// Returns an error if the server directory or local tracking records cannot be read.
     pub fn list(&self, filter: &Filter) -> Result<BrowsePage> {
         let folders = match (&filter.folder, &filter.cursor) {
-            (Some(parent), None) => self.remote.folders(parent)?.folders,
+            (Some(parent), None) => self.remote.folders(parent, false)?,
             _ => Vec::new(),
         };
         let page = if !filter.recursive && filter.folder.as_ref() == Some(&FolderPath::root()) {

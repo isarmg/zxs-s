@@ -2,6 +2,8 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use rayon::prelude::*;
 
+use super::browse::untracked;
+
 use crate::{
     domain::{
         Blake3Hash, ContainerId, ContentHashes, EntryKind, Error, FileState, InterruptedCheckout,
@@ -27,17 +29,15 @@ pub(super) fn status(
         .filter(|track| !interrupted.contains(&track.container_id))
         .map(|track| {
             let (state, file_digest) = inspect_track(layout, track, true, verify_contents)?;
+            let bundle = matches!(track.snapshot, Snapshot::Bundle(_));
             Ok(Status {
-                path: track.path.clone(),
                 container_id: Some(track.container_id.clone()),
                 version: Some(track.version),
-                bundle: matches!(track.snapshot, Snapshot::Bundle(_)),
                 state,
                 file_digest,
                 remote_missing: track.remote_missing,
                 restored_from: track.restored_from,
-                backup: None,
-                spelling_aliases: Vec::new(),
+                ..untracked(track.path.clone(), bundle)
             })
         })
         .collect();
@@ -56,19 +56,15 @@ pub(super) fn status(
     {
         let remote_missing = unavailable.contains(&checkout.container_id);
         statuses.push(Status {
-            path: checkout.path,
             container_id: Some(checkout.container_id),
             version: Some(checkout.version),
-            bundle: checkout.kind == EntryKind::Directory,
             state: FileState::Interrupted,
-            file_digest: None,
             remote_missing,
-            restored_from: None,
             backup: checkout
                 .backup
                 .map(|path| layout.root.join(path))
                 .filter(|path| path.exists()),
-            spelling_aliases: Vec::new(),
+            ..untracked(checkout.path, checkout.kind == EntryKind::Directory)
         });
     }
     Ok((statuses, links))

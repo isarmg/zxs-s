@@ -373,7 +373,7 @@ fn direct_child(directory: &LocalPath, path: &LocalPath) -> Option<LocalPath> {
     None
 }
 
-fn untracked(path: LocalPath, bundle: bool) -> Status {
+pub(super) fn untracked(path: LocalPath, bundle: bool) -> Status {
     Status {
         path,
         container_id: None,

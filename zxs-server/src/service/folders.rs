@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    domain::{DiskName, Error, Folder, FolderMove, FolderPage, Recycled, TxId, tree_recycle},
+    domain::{DiskName, Error, Folder, FolderMove, FolderPage, Recycled, TxId},
     store::{Store, require_directory},
 };
 
@@ -38,7 +38,7 @@ impl State {
                 self.db.check_delete_folder(&result.folder)?;
                 self.store.check_empty_folder(&result.folder)?;
             }
-            let cleanup = self.transact(tx_id, change, &mut [], Prepared::None)?;
+            let cleanup = self.transact(tx_id, change, Prepared::None)?;
             Ok(((result, create), cleanup))
         })
     }
@@ -48,7 +48,8 @@ impl State {
         let cross_disk = self.folder_disk(from)? != self.folder_disk(to)?;
         let tx_id = new_tx_id()?;
         // Keep failed staging until the path registrations have dropped.
-        let mut stage = None;
+        let mut _stage = None;
+        let mut replacements = Vec::new();
         let (write, frozen) = if cross_disk {
             // Recycling the destination must wait for this move if it has already been admitted.
             let write = self.writes.admit(&tx_id, &[to])?;
@@ -57,8 +58,8 @@ impl State {
                 self.db.check_new_folder(to)
             })?;
             let frozen = self.writes.freeze(from, FolderOperation::Move)?;
-            let (staging, prepared) = self.copy_folder(&movement, &tx_id)?;
-            stage = staging;
+            let (staging, prepared) = self.copy_folder(&movement, &tx_id, &mut replacements)?;
+            _stage = staging;
             prepared?;
             (write, Some(frozen))
         } else {
@@ -75,15 +76,15 @@ impl State {
                 self.db.check_new_folder(&to)?;
             } else {
                 self.db.check_move_folder(&from, &to)?;
-                require_directory(&self.store.paths.folder(&from), false)?;
+                require_directory(&self.store.paths.folder(&from))?;
             }
             self.store.require_vacant_path(&to)?;
             let change = Change::MoveFolder {
                 from,
                 to,
-                staged: cross_disk,
+                replacements: cross_disk.then_some(replacements),
             };
-            let cleanup = self.transact(tx_id, change, stage.as_mut_slice(), Prepared::None)?;
+            let cleanup = self.transact(tx_id, change, Prepared::None)?;
             Ok((result, cleanup))
         })
     }
@@ -92,6 +93,7 @@ impl State {
         &self,
         movement: &FolderMove,
         tx: &TxId,
+        replacements: &mut Vec<(super::ContainerId, super::ContainerId)>,
     ) -> Result<(Option<StageGuard>, Result<()>)> {
         let containers = self.read_publication(|| {
             self.db.check_move_folder(&movement.from, &movement.to)?;
@@ -106,7 +108,11 @@ impl State {
                     .strip_prefix(&source)
                     .map_err(|_| Error::Recovery)?;
                 let copied = target.join(relative);
+                let old = container.id.clone();
                 Store::check_history(&copied, &self.db.frozen_history(container)?)?;
+                let new = super::new_container_id()?;
+                Store::reidentify(&copied, &new)?;
+                replacements.push((old, new));
             }
             Ok(())
         }))
@@ -134,11 +140,10 @@ impl State {
             if disks.insert(disk.clone()) {
                 stages.push(self.store.stage_recycle(&disk, tx)?);
             }
-            let entry = tree_recycle(tx, at, &history.container, disk)?;
+            let entry = super::changes::recycle_entry(at, &history.container, disk)?;
             self.store.prepare_archive(tx, &entry, &history)?;
             archives.push(entry);
         }
-        stages.push(self.store.stage_plan(tx, &archives)?);
         Ok(archives)
     }
 
@@ -162,8 +167,7 @@ impl State {
             folder: folder.clone(),
         };
         self.publish(frozen, || {
-            let cleanup =
-                self.transact(tx_id, change, &mut stages, Prepared::Archives(&archives))?;
+            let cleanup = self.transact(tx_id, change, Prepared::Archives(&archives))?;
             Ok((Folder { folder }, cleanup))
         })
     }

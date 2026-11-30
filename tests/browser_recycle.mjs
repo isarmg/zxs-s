@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { startFixture, startPrepareFixture } from "./browser_fixture.mjs";
@@ -294,6 +294,10 @@ test("the recycle view restores history and confirms single and bulk purge", { t
     fixture.cli(source, "commit", folder + "/" + name);
   }
   const original = fixture.list("/" + folder).find(item => item.name === "原件.txt");
+  const draft = join(mirror, folder, original.name);
+  await rm(join(mirror, folder, ".zxsignore"));
+  fixture.cli(mirror, "checkout", original.container_id);
+  await writeFile(draft, "keep this unsent local draft");
 
   const page = await browser.newPage();
   page.setDefaultTimeout(8_000);
@@ -336,8 +340,12 @@ test("the recycle view restores history and confirms single and bulk purge", { t
   await confirm("还原");
   await row("原件.txt").waitFor({ state: "hidden" });
   const [restored] = fixture.list("/disk0/已还原");
-  assert.deepEqual([restored.container_id, restored.name, restored.latest_version],
-    [original.container_id, "已还原.txt", 2]);
+  assert.notEqual(restored.container_id, original.container_id);
+  assert.deepEqual([restored.name, restored.latest_version], ["已还原.txt", 2]);
+  const target = join(mirror, "disk0/已还原/已还原.txt");
+  await assert.rejects(stat(target), { code: "ENOENT" });
+  assert.equal(fixture.cli(mirror, "status").entries[0].container_id, original.container_id);
+  assert.equal(await readFile(draft, "utf8"), "keep this unsent local draft");
   const restoredPath = join(data, "disk0/已还原/已还原.txt");
   assert.equal(await readFile(join(restoredPath, "v000001/原件.txt"), "utf8"), "published content");
   assert.equal(await readFile(join(restoredPath, "v000002/原件.txt"), "utf8"), "published second version");
@@ -354,7 +362,20 @@ test("the recycle view restores history and confirms single and bulk purge", { t
   await confirm("清空回收站");
   await page.getByText("回收站为空。", { exact: true }).waitFor();
   assert.deepEqual(fixture.cli(mirror, "recycle", "ls").entries, []);
-  assert.equal(fixture.list("/disk0/已还原")[0].container_id, original.container_id);
+  assert.equal(fixture.list("/disk0/已还原")[0].container_id, restored.container_id);
+
+  await button("文件").click();
+  await button("disk0").click();
+  await button("已还原").click();
+  await button("已还原.txt").click();
+  const checkout = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+    reply.request().postDataJSON().action === "checkout");
+  await details.locator(".version").filter({ has: page.getByText("v2", { exact: true }) })
+    .getByRole("button", { name: "恢复到工作区", exact: true }).click();
+  const receipt = await checkout;
+  assert.deepEqual([receipt.status(), receipt.request().postDataJSON().id], [200, restored.container_id]);
+  assert.equal(await readFile(target, "utf8"), "published second version");
+  assert.equal(await readFile(draft, "utf8"), "keep this unsent local draft");
 });
 
 for (const [mutation, keepRow] of [["restore", true], ["recycle", true], ["recycle", false]]) {
@@ -459,11 +480,12 @@ for (const action of ["restore", "purge"]) {
     await row(other).waitFor();
     await row(file.name).getByRole("button", { name: label, exact: true }).click();
 
+    let peerRestore;
     if (restoring) {
       await dialog.getByRole("textbox", { name: "目标目录" }).fill(draft);
       fixture.cli(source, "recycle", "purge", recycle.recycle_id);
     } else {
-      fixture.cli(source, "restore", recycle.recycle_id, "--folder", destination);
+      peerRestore = fixture.cli(source, "restore", recycle.recycle_id, "--folder", destination);
     }
     assert.equal(await row(file.name).count(), 1);
 
@@ -483,7 +505,8 @@ for (const action of ["restore", "purge"]) {
     if (restoring) {
       assert.equal(await dialog.getByRole("textbox", { name: "目标目录" }).inputValue(), draft);
     } else {
-      assert.equal(fixture.list(destination)[0].container_id, file.container_id);
+      assert.notEqual(peerRestore.container_id, file.container_id);
+      assert.equal(fixture.list(destination)[0].container_id, peerRestore.container_id);
     }
     assert.deepEqual(fixture.cli(source, "recycle", "ls").entries.map(entry => entry.container.container_id),
       [container.container_id]);
@@ -514,7 +537,8 @@ test("recycle restoration preserves the suffix of recognized directory bundles",
     { before: "原大写项目.zip", name: "保留大写.ZIP", expected: "保留大写.ZIP", bundle: true },
     { before: "原压缩包.zip", name: "主动去后缀", expected: "主动去后缀", bundle: false },
   ];
-  for (const { before, bundle } of cases) await publishAndRecycle(before, bundle);
+  const archived = new Map();
+  for (const { before, bundle } of cases) archived.set(before, await publishAndRecycle(before, bundle));
   const cli = await publishAndRecycle("原CLI文件.zip", false);
   fixture.cli(mirror, "restore", cli.recycle.recycle_id, "--folder", "/disk0/cli", "--name", "CLI明示无后缀");
   assert.equal(fixture.list("/disk0/cli")[0].name, "CLI明示无后缀");
@@ -541,11 +565,20 @@ test("recycle restoration preserves the suffix of recognized directory bundles",
     assert.equal(response.status(), 200);
     const result = await response.json();
     assert.equal(result.container.name, expected);
+    assert.notEqual(result.container.container_id, archived.get(before).container.container_id);
     assert.deepEqual(result.issues, []);
     await dialog.waitFor({ state: "hidden" });
     const local = join(mirror, "disk0/已还原", expected);
-    if (bundle) assert.equal(await readFile(join(local, member), "utf8"), before);
-    else assert.deepEqual(await readFile(local), archive);
+    const original = join(mirror, "disk0", before);
+    await assert.rejects(stat(local), { code: "ENOENT" });
+    assert.equal(fixture.cli(mirror, "checkout", result.container.container_id).bundle, bundle);
+    if (bundle) {
+      assert.equal(await readFile(join(local, member), "utf8"), before);
+      assert.equal(await readFile(join(original, member), "utf8"), before);
+    } else {
+      assert.deepEqual(await readFile(local), archive);
+      assert.deepEqual(await readFile(original), archive);
+    }
   }
 });
 
@@ -942,7 +975,7 @@ test("a successful restore keeps its result when the directory viewed during res
     await confirm.click();
     const { status, body } = await restored.promise;
     assert.equal(status, 200);
-    assert.equal(body.container.container_id, container.container_id);
+    assert.notEqual(body.container.container_id, container.container_id);
     assert.equal(body.container.folder, target);
     assert.equal(await readFile(join(data, target.slice(1), name, "v000001", name), "utf8"), published);
 

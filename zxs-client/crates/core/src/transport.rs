@@ -81,12 +81,10 @@ impl Remote {
 
     /// # Errors
     /// Returns an error if the parent does not exist or its direct children cannot be read.
-    pub fn folders(&self, parent: &FolderPath) -> Result<FolderPage> {
-        self.get(&folder_url(parent, false))
-    }
-
-    pub(crate) fn descendant_folders(&self, parent: &FolderPath) -> Result<FolderPage> {
-        self.get(&folder_url(parent, true))
+    pub fn folders(&self, parent: &FolderPath, recursive: bool) -> Result<Vec<Folder>> {
+        Ok(self
+            .get::<FolderPage>(&folder_url(parent, recursive))?
+            .folders)
     }
 
     /// Reads the current metadata for known IDs in batches. Missing IDs are omitted.

@@ -75,12 +75,11 @@ impl Store {
         Ok(tree)
     }
 
-    pub fn recycle_paths(&self, disks: Option<&[DiskName]>) -> Result<Vec<(DiskName, PathBuf)>> {
+    pub fn recycle_paths(&self) -> Result<Vec<(DiskName, PathBuf)>> {
         let batches = self
             .paths
             .recycle_disks
             .par_iter()
-            .filter(|disk| disks.is_none_or(|names| names.contains(&disk.name)))
             .map(|disk| self.recycle_batches(&disk.name))
             .collect::<Result<Vec<_>>>()?;
         Ok(batches.into_iter().flatten().collect())

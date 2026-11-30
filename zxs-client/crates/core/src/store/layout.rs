@@ -205,14 +205,10 @@ pub fn create_private(path: &Path) -> Result<()> {
         Some(EntryKind::Directory) => Ok(()),
         Some(EntryKind::File) => Err(invalid(format!("directory required: {}", path.display()))),
         None => {
+            let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
-            let result = {
-                use std::os::unix::fs::DirBuilderExt;
-                fs::DirBuilder::new().mode(0o700).create(path)
-            };
-            #[cfg(not(unix))]
-            let result = fs::create_dir(path);
-            match result {
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            match builder.recursive(false).create(path) {
                 Ok(()) => Ok(()),
                 Err(error)
                     if error.kind() == ErrorKind::AlreadyExists

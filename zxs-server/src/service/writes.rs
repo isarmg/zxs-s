@@ -21,6 +21,7 @@ struct Active {
 pub(super) enum FolderOperation {
     Move,
     Recycle,
+    Prune,
 }
 
 pub(super) struct WritePermit {
@@ -37,11 +38,14 @@ impl Writes {
     pub(super) fn admit(self: &Arc<Self>, id: &TxId, paths: &[&FolderPath]) -> Result<WritePermit> {
         let paths: Vec<_> = paths.iter().map(|path| path.key()).collect();
         let mut state = self.state.lock().map_err(|_| Error::Recovery)?;
-        if let Some(folder) = state
+        if let Some((folder, operation)) = state
             .frozen
-            .keys()
-            .find(|folder| paths.iter().any(|path| overlaps(folder, path)))
+            .iter()
+            .find(|(folder, _)| paths.iter().any(|path| overlaps(folder, path)))
         {
+            if *operation == FolderOperation::Prune {
+                return Err(Error::Conflict("container history is being pruned".into()));
+            }
             return Err(Error::FolderMoving(format!(
                 "folder {folder} is moving across disks or being recycled. Retry after the operation completes"
             )));
@@ -60,6 +64,9 @@ impl Writes {
     ) -> Result<FrozenFolder<'_>> {
         let key = folder.key();
         let mut state = self.state.lock().map_err(|_| Error::Recovery)?;
+        if operation == FolderOperation::Prune && state.frozen.get(&key) == Some(&operation) {
+            return Err(Error::Conflict("container history is being pruned".into()));
+        }
         if state.frozen.iter().any(|(path, active)| {
             overlaps(path, &key) || (*active == FolderOperation::Move && operation == *active)
         }) {

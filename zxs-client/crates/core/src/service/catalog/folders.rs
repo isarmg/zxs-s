@@ -7,8 +7,7 @@ impl Remote {
         let disk = folder.disk()?;
         let expected = format!("/{disk}");
         if self
-            .folders(&FolderPath::root())?
-            .folders
+            .folders(&FolderPath::root(), false)?
             .iter()
             .any(|folder| folder.folder.as_str() == expected)
         {

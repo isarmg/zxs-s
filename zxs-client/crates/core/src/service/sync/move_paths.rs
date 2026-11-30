@@ -4,9 +4,7 @@ use std::{
 };
 
 use crate::{
-    domain::{
-        ContainerId, Filter, Folder, FolderMove, LocalPath, Patch, RecycleId, Restore, Snapshot,
-    },
+    domain::{ContainerId, Error, Filter, Folder, FolderMove, LocalPath, Patch, Snapshot},
     store::{db::Db, layout::Layout},
     zip_bundle::{bundle_name, remove_empty, zip_stem},
 };
@@ -34,26 +32,20 @@ impl Workspace {
             *name = bundle_name(name)?;
         }
         let container = remote.patch(id, &patch)?;
-        let report = if patch.folder.is_some() || patch.name.is_some() {
-            follow_file(root, remote, &container)
-        } else {
-            SyncReport::default()
-        };
-        Ok((container, report))
-    }
-
-    /// Restores a remote file and follows the resulting path for its tracked copy.
-    ///
-    /// # Errors
-    /// Returns an error if the server rejects the restore. Local issues are returned in the report.
-    pub fn restore_file(
-        root: &Path,
-        remote: &Remote,
-        id: &RecycleId,
-        restore: &Restore,
-    ) -> Result<(Container, SyncReport)> {
-        let container = remote.restore(id, restore)?;
-        let report = follow_file(root, remote, &container);
+        let mut report = SyncReport::default();
+        if (patch.folder.is_some() || patch.name.is_some())
+            && let Err(error) = open_existing(root).and_then(|workspace| {
+                if let Some(workspace) = workspace
+                    && let Some(track) = workspace.db.track_for_container(id)?
+                {
+                    workspace.follow_track(remote, &container, track, &mut report);
+                }
+                Ok(())
+            })
+        {
+            let destination = format!("{}/{}", container.folder, container.name);
+            report.record_sync(destination, Err(error));
+        }
         Ok((container, report))
     }
 
@@ -73,13 +65,18 @@ impl Workspace {
         let moved = remote.move_folder(change)?;
         let mut report = SyncReport::default();
         let followed = workspace.map_or(Ok(()), |workspace| {
+            if change.from.disk()? != change.to.disk()? {
+                return Err(Error::LocalConflict(
+                    "请同步目标文件夹；本地原件保留。".into(),
+                ));
+            }
             let mut filter = Filter {
                 recursive: true,
                 folder: Some(moved.folder.clone()),
                 ..Filter::default()
             };
             let prefix = format!("{}/", moved.folder);
-            let mut pending = Vec::new();
+            let mut pending = BTreeMap::new();
             let mut tracks = BTreeMap::new();
             let listing = (|| loop {
                 let page = remote.list(&filter)?;
@@ -93,7 +90,7 @@ impl Workspace {
                             || workspace.moved_mirror(&track, &container)?.is_some()
                         {
                             tracks.insert(container.container_id.clone(), track);
-                            pending.push(container);
+                            pending.insert(container.container_id.clone(), container);
                         } else {
                             workspace.follow_track(remote, &container, track, &mut report);
                         }
@@ -145,6 +142,25 @@ impl Workspace {
         report: &mut SyncReport,
     ) -> bool {
         let result = (|| {
+            // A new ID is trusted only from the completed single-file PATCH.
+            if track.container_id != container.container_id {
+                if track.endpoint != remote.endpoint() {
+                    return Err(Error::LocalConflict(
+                        "原追踪属于另一服务器；请手动检出新文件。".into(),
+                    ));
+                }
+                for id in [&track.container_id, &container.container_id] {
+                    if self.db.interrupted_checkout(id)?.is_some() {
+                        return Err(Error::LocalConflict(
+                            "原检出未迁移；请手动检出新文件。".into(),
+                        ));
+                    }
+                }
+                track.check_revision(container)?;
+                track.container_id.clone_from(&container.container_id);
+                track.remote_missing = false;
+                self.db.relocate(&track.path, &track)?;
+            }
             self.check_sync(remote, container, Some(&mut track))?;
             let Some(target) = self.moved_mirror(&track, container)? else {
                 return Ok(SyncResult::Current);
@@ -156,23 +172,6 @@ impl Workspace {
         report.record_sync(track.path.into(), result);
         relocated
     }
-}
-
-fn follow_file(root: &Path, remote: &Remote, container: &Container) -> SyncReport {
-    let mut report = SyncReport::default();
-    let followed = open_existing(root).and_then(|workspace| {
-        if let Some(workspace) = workspace
-            && let Some(track) = workspace.db.track_for_container(&container.container_id)?
-        {
-            workspace.follow_track(remote, container, track, &mut report);
-        }
-        Ok(())
-    });
-    if let Err(error) = followed {
-        let path = format!("{}/{}", container.folder.as_str(), container.name);
-        report.record_sync(path, Err(error));
-    }
-    report
 }
 
 fn open_existing(root: &Path) -> Result<Option<Workspace>> {

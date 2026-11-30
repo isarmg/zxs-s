@@ -71,14 +71,8 @@ impl LocalPath {
 
     #[must_use]
     pub fn parent(&self) -> Option<Self> {
-        (!self.is_root()).then(|| {
-            Self(
-                self.0
-                    .rsplit_once('/')
-                    .map_or(".", |(prefix, _)| prefix)
-                    .into(),
-            )
-        })
+        let parent = self.0.rsplit_once('/').map_or(".", |(parent, _)| parent);
+        (!self.is_root()).then(|| Self(parent.into()))
     }
 }
 

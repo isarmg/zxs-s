@@ -157,7 +157,7 @@ class TransferBehavior(ServerCase):
                     nonlocal moved
                     if not moved and request.command == "GET" and request.path == f"/containers?ids={cid}":
                         self.assertEqual(reply.status, 200)
-                        t.http("PATCH", remote, 200, {"folder": "/disk2", "name": name.upper()})
+                        t.http("PATCH", remote, 200, {"folder": "/disk1/Moved", "name": name.upper()})
                         moved = True
                     return True
 
@@ -171,7 +171,7 @@ class TransferBehavior(ServerCase):
 
                 self.assertTrue(moved)
                 self.assertEqual(result.returncode, 3, (result.stdout, result.stderr))
-                self.assertIn(f"/disk2/{name.upper()}", result.stderr)
+                self.assertIn(f"/disk1/Moved/{name.upper()}", result.stderr)
                 self.assertEqual(self.detail(cid)["versions"], [original["version"]])
                 self.assertEqual(local.read_bytes(), b"unpublished local edit")
 
@@ -189,7 +189,7 @@ class TransferBehavior(ServerCase):
                 upload.putheader(name, value)
             upload.endheaders(b"ne")
             deadline = monotonic() + 5
-            while not any(stage.glob("*/version/note.txt")):
+            while not any(stage.rglob("note.txt")):
                 self.assertLess(monotonic(), deadline, "upload did not reach staging")
                 sleep(.025)
 
@@ -250,8 +250,54 @@ class TransferBehavior(ServerCase):
                     if mover.poll() is None:
                         mover.kill()
 
-        self.assertEqual(self.detail(cid)["container"]["folder"], target)
-        self.assertEqual(t.http("GET", payload + "/2/payload", 200)[0], b"next")
+        t.http("GET", f"/containers/{cid}", 404)
+        (moved,) = self.listing(folder=target)["containers"]
+        self.assertNotEqual(moved["container_id"], cid)
+        self.assertEqual(t.http("GET", f"/containers/{moved['container_id']}/versions/2/payload", 200)[0],
+                         b"next")
+
+    def test_prune_waits_for_an_accepted_same_container_upload_then_rejects_stale_cut(self):
+        t = self.zxs
+        first = self.create("/disk1", "cut.txt", b"oldest")
+        cid = first["container"]["container_id"]
+        second = self.append(cid, 1, b"confirmed latest")["version"]
+        other = self.create("/disk1", "keep.txt", b"unrelated")["container"]["container_id"]
+        base = f"/containers/{cid}"
+        auth = {"Authorization": f"Bearer {t.token}"}
+        confirmed = self.detail(cid)["container"]["latest_version"]
+        self.assertEqual(confirmed, 2)
+        proposal = {"first_retained_version": 2, "expected_latest_version": confirmed,
+                    "expected_first_retained_version": 1}
+        stage = t.data / "disk1/.zxs/staging"
+        with ThreadPoolExecutor(max_workers=1) as workers, context_connection(t.port) as upload, \
+             context_connection(t.port) as prune:
+            upload.putrequest("POST", base + "/versions")
+            headers = upload_headers({"expected_version": confirmed}) | auth | {"Content-Length": "4"}
+            for name, value in headers.items():
+                upload.putheader(name, value)
+            upload.endheaders(b"ne")
+            deadline = monotonic() + 5
+            while not any(stage.rglob("cut.txt")):
+                self.assertLess(monotonic(), deadline, "upload did not reach staging")
+                sleep(.025)
+
+            prune.request("POST", base + "/prune", json.dumps(proposal),
+                          auth | {"Content-Type": "application/json"})
+            reply = workers.submit(prune.getresponse)
+            with self.assertRaises(TimeoutError):
+                reply.result(timeout=.25)
+            self.assertEqual(t.http("GET", base + "/versions/1/payload", 200)[0], b"oldest")
+            self.assertEqual(self.append(other, 1, b"independent update")["version"]["version"], 2)
+            upload.send(b"xt")
+            accepted = upload.getresponse()
+            self.assertEqual(accepted.status, 201)
+            third = json.loads(accepted.read())["version"]
+            refused = reply.result(timeout=5)
+            self.assertEqual(refused.status, 409)
+            self.assertEqual(json.loads(refused.read())["code"], "conflict")
+
+        self.assertEqual(self.detail(cid)["versions"], [first["version"], second, third])
+        self.assertEqual(t.http("GET", base + "/versions/3/payload", 200)[0], b"next")
 
     def test_desktop_disconnect_releases_the_workspace_during_a_move(self):
         self.check_desktop_disconnect_during_move()

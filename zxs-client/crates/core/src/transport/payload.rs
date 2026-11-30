@@ -1,8 +1,8 @@
 use std::{fs::File, io, path::Path};
 
 use super::{
-    Blake3Hash, Body, Container, ContainerId, Method, Read, Remote, Response, Result, Version,
-    VersionNum, invalid, progress::TransferDirection, remote_error,
+    Blake3Hash, Body, ContainerId, Method, Read, Remote, Response, Result, Version, VersionNum,
+    invalid, progress::TransferDirection, remote_error,
 };
 use crate::store::digest;
 
@@ -86,13 +86,6 @@ impl Remote {
             let _ = std::fs::remove_file(path);
         }
         result
-    }
-    pub(crate) fn version(
-        &self,
-        id: &ContainerId,
-        number: Option<VersionNum>,
-    ) -> Result<(Container, Version)> {
-        self.detail(id)?.select_version(number)
     }
 }
 

@@ -1,10 +1,11 @@
 use std::{fs::File, io, path::PathBuf};
 
-use crate::store::DiskKind;
-
-use super::{
-    Change, Db, Detail, Error, Pending, Recycled, Result, StageGuard, State, Store, TxId, db,
+use crate::{
+    domain::invalid,
+    store::{remove_file, sync},
 };
+
+use super::{Change, Db, Detail, Error, Pending, Recycled, Result, State, Store, TxId, db};
 
 #[derive(Clone, Copy)]
 pub(super) enum Prepared<'a> {
@@ -14,34 +15,34 @@ pub(super) enum Prepared<'a> {
 }
 
 pub(super) fn recover(store: &Store, db: &Db, rebuild: bool, indexed: bool) -> Result<()> {
-    let pending = store.pending_changes()?;
-    // The journal may be on a separate filesystem from the data and recycle disks.
-    if !pending.is_empty() {
-        File::open(store.paths.inflight())?.sync_all()?;
-        // Make directories and renames left by the interrupted process durable before replay.
-        for (kind, disks) in [
-            (DiskKind::Data, &store.paths.data_disks),
-            (DiskKind::Recycle, &store.paths.recycle_disks),
-        ] {
-            for disk in disks {
-                let root = store.paths.disk_root(kind, &disk.name);
-                rustix::fs::syncfs(File::open(root)?).map_err(io::Error::from)?;
-            }
+    let dirty = store.dirty_disks()?;
+    if let Some(required) = &dirty {
+        sync(&store.paths.inflight())?;
+        for id in required {
+            let (kind, disk) = store
+                .paths
+                .disks()
+                .find(|(_, disk)| &disk.disk_id == id)
+                .ok_or_else(|| invalid(format!("reconnect disk {id} before recovery")))?;
+            let root = store.paths.disk_root(kind, &disk.name);
+            rustix::fs::syncfs(File::open(root)?).map_err(io::Error::from)?;
         }
     }
-    for transaction in &pending {
-        if let Err(error) = store.apply(transaction, None) {
-            tracing::error!(tx_id = %transaction.tx_id, %error, "could not finish journaled transaction");
-            return Err(error);
-        }
+    let online = serde_json::to_string(&(&store.paths.data_disks, &store.paths.recycle_disks))?;
+    if rebuild || dirty.is_some() || !db.online_matches(&online)? {
+        super::maintenance::rebuild(
+            store,
+            db,
+            indexed && dirty.is_none(),
+            dirty.as_deref(),
+            &online,
+        )?;
     }
-    if rebuild || !pending.is_empty() {
-        super::maintenance::rebuild(store, db, indexed && pending.is_empty())?;
+    store.clean_stages()?;
+    if dirty.is_some() {
+        remove_file(&store.dirty_path())?;
     }
-    for transaction in &pending {
-        store.end(transaction)?;
-    }
-    store.clean_stages()
+    Ok(())
 }
 
 impl State {
@@ -66,37 +67,21 @@ impl State {
         &self,
         tx_id: TxId,
         change: Change,
-        stages: &mut [StageGuard],
         prepared: Prepared<'_>,
     ) -> Result<Vec<PathBuf>> {
         let pending = &Pending { tx_id, change };
-        let (archives, restored) = match prepared {
-            Prepared::None => (None, None),
-            Prepared::Restore(detail) => (None, Some(detail)),
-            Prepared::Archives(archives) => (Some(archives), None),
+        let (archives, restored): (&[Recycled], _) = match prepared {
+            Prepared::None => (&[], None),
+            Prepared::Restore(detail) => (&[], Some(detail)),
+            Prepared::Archives(entries) => (entries, None),
         };
-        let mut metadata = self.store.prepare_metadata(pending, restored)?;
-        let recorded = self.store.start(pending);
-        if recorded.is_ok() || !matches!(self.store.journal(pending).try_exists(), Ok(false)) {
-            for stage in stages.iter_mut().chain(metadata.iter_mut()) {
-                stage.mark_journaled();
-            }
-            self.mark_on_error(recorded)?;
-        } else {
-            recorded?;
-        }
+        self.store.prepare_pointer(&pending.change)?;
+        self.mark_on_error(self.store.start(&pending.change, archives))?;
         self.mark_on_error((|| {
-            let mut cleanup = self.store.apply(pending, archives)?;
-            self.db.write(|tx| {
-                db::apply_change(tx, pending, restored, archives.unwrap_or_default())
-            })?;
-            self.store.end(pending)?;
-            cleanup.extend(
-                stages
-                    .iter()
-                    .chain(metadata.iter())
-                    .map(|stage| stage.path.clone()),
-            );
+            let cleanup = self.store.apply(pending, archives)?;
+            self.db
+                .write(|tx| db::apply_change(tx, pending, restored, archives))?;
+            remove_file(&self.store.dirty_path())?;
             Ok(cleanup)
         })())
     }

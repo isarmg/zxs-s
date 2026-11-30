@@ -66,8 +66,11 @@ impl Workspace {
                 crate::zip_bundle::require_bundle_suffix(current.name.as_str())?;
             }
             let id = &current.container_id;
-            let (container, version) =
-                self.record_unavailable(job, id, job.remote.version(id, None))?;
+            let latest = job
+                .remote
+                .detail(id)
+                .and_then(|detail| detail.select_version(None));
+            let (container, version) = self.record_unavailable(job, id, latest)?;
             if matches!(target, Target::Existing(_)) {
                 confirmation(&current, &container)?;
             }
