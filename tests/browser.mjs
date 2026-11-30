@@ -193,6 +193,143 @@ test("a saved draft keeps its success receipt when the follow-up browse fails", 
   await submit.waitFor({ state: "detached" });
 });
 
+for (const [outage, title] of [
+  [false, "a delayed single-file submission leaves an unrelated paginated history open"],
+  [true, "an unrelated list outage cannot reset pagination after a single-file submission"],
+]) test(title, { timeout: 30_000 }, async t => {
+  const other = "disk0/资";
+  const fixture = await startFixture(t, { observeServer(request) {
+    const url = new URL(request.url, "http://localhost");
+    if (request.method === "GET" && url.pathname === "/containers" && url.searchParams.get("folder") === "/" + other) {
+      url.searchParams.set("limit", "1");
+      request.url = url.pathname + url.search;
+    }
+  } });
+  const { folder, source, data } = fixture;
+  await mkdir(join(source, other));
+  for (const file of ["a.txt", "b.txt", "c.txt"]) {
+    const path = other + "/" + file;
+    await writeFile(join(source, path), file);
+    await fixture.cliAsync(source, "commit", path);
+  }
+  const { page, submit, name: draft } = await openDraft(fixture);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const history = fileDetails(page, "b.txt");
+  const requests = observeApi(page);
+  let reviewing = false;
+  const accepted = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route("**/api", async route => {
+    const request = route.request().postDataJSON();
+    if (request.action === "commit") {
+      const response = await route.fetch();
+      accepted.resolve([response.status(), await response.json()]);
+      await release.promise;
+      return route.fulfill({ response });
+    }
+    if (outage && reviewing && request.action === "list" && request.filter.folder === "/" + other && !request.filter.cursor) {
+      return route.fulfill({ status: 502, json: { message: "fixture temporary list outage" } });
+    }
+    return route.continue();
+  });
+  try {
+    await submit.click();
+    const [status, body] = await accepted.promise;
+    assert.deepEqual([status, body.outcome, body.data.container.folder, body.data.container.name, body.data.version.version],
+      [200, "committed", "/" + folder, draft, 1]);
+    assert.equal(await readFile(join(data, folder, draft, "v000001", draft), "utf8"), "local draft");
+    await button("文件").click();
+    await row("disk0").click();
+    await row("资").click();
+    await row("a.txt").waitFor();
+    const more = button("加载下一页");
+    await more.click();
+    await row("b.txt").click();
+    await history.waitFor();
+    const reads = requests("list").length;
+    reviewing = true;
+    release.resolve();
+    await page.locator("#notice").getByText("已提交 v1。", { exact: true }).waitFor();
+    assert.ok(await more.isVisible());
+    assert.ok(await history.isVisible());
+    assert.equal(requests("list").length, reads);
+    assert.equal(await row("b.txt").getAttribute("aria-current"), "true");
+    assert.ok(await page.getByRole("dialog").isHidden());
+    assert.equal(requests("commit").length, 1);
+    await more.click();
+    await row("c.txt").waitFor();
+    assert.ok(await history.isVisible());
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
+for (const [searching, title] of [
+  [false, "single-file submission updates an already open ancestor with its new child folder"],
+  [true, "single-file submission adds a new match to an already open global search"],
+]) test(title, { timeout: 30_000 }, async t => {
+  const { browser, entrance, mirror, data } = await startFixture(t);
+  const parent = "新建上层目录";
+  const inner = "下层目录";
+  const relative = "disk0/" + parent + "/" + inner;
+  const filename = "唯一计划表.txt";
+  await mkdir(join(mirror, relative), { recursive: true });
+  await writeFile(join(mirror, relative, filename), "an ordinary first version");
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const requests = observeApi(page);
+
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await row("disk0").click();
+  await row(parent).click();
+  await row(inner).click();
+  await page.route("**/api", async route => {
+    if (route.request().postDataJSON().action === "commit") {
+      entered.resolve();
+      await release.promise;
+    }
+    return route.continue();
+  });
+  try {
+    await page.getByRole("row").filter({ has: button(filename) }).getByRole("button", { name: "提交", exact: true }).click();
+    await entered.promise;
+    await button("文件").click();
+    await row("disk0").waitFor();
+    const search = page.getByRole("searchbox", { name: "搜索文件名" });
+    if (searching) {
+      await search.fill("唯一");
+      await page.getByText("此处没有文件。", { exact: true }).waitFor();
+    } else {
+      await row("disk0").click();
+      await row("资料").waitFor();
+      assert.ok(await row(parent).isHidden());
+    }
+    const before = requests("list").length;
+    release.resolve();
+    await page.locator("#notice").getByText("已提交 v1。", { exact: true }).waitFor();
+    assert.equal(requests("list").length, before + 1);
+    assert.equal(requests("commit").length, 1);
+    if (searching) {
+      assert.equal(await search.inputValue(), "唯一");
+    } else {
+      await row(parent).click();
+      await row(inner).click();
+    }
+    await row(filename).waitFor();
+    assert.equal(await readFile(join(data, relative, filename, "v000001", filename), "utf8"), "an ordinary first version");
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 async function openDraft({ browser, entrance, mirror, folder }) {
   const name = "本地草稿.txt";
   await rm(join(mirror, folder, ".zxsignore"));
@@ -659,20 +796,39 @@ test("refresh keeps the current workspace directory after a connection change", 
   await dialog.getByRole("button", { name: "断开连接", exact: true }).click();
   await button(peer, "连接服务器").waitFor();
 
-  await button(workbench, "刷新").click();
-  await button(workbench, "连接服务器").waitFor();
-  await workbench.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
-  assert.equal(await current(workbench).textContent(), "资料");
-  assert.ok(await button(workbench, draft).isVisible());
-  assert.deepEqual(requests("browse_workspace").map(request => request.directory), [folder]);
+  const ready = workbench.locator("#table:not([aria-busy])");
+  const browse = await holdApiResponse(workbench, ({ action, directory }) => action === "browse_workspace" && directory === folder,
+    async reply => [reply.status(), (await reply.json()).entries.some(entry => entry.path === folder + "/" + draft)]);
+  try {
+    await button(workbench, "刷新").click();
+    await button(workbench, "连接服务器").waitFor();
+    assert.deepEqual(await browse.response, [200, true]);
+    assert.equal(await workbench.locator("#table").getAttribute("aria-busy"), "true");
+    browse.release();
+    await ready.waitFor();
+    await workbench.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
+    assert.equal(await current(workbench).textContent(), "资料");
+    assert.ok(await button(workbench, draft).isVisible());
+    assert.deepEqual(requests("browse_workspace").map(request => request.directory), [folder]);
+  } finally {
+    browse.release();
+    await workbench.unrouteAll({ behavior: "wait" });
+  }
 
   await button(peer, "工作区").click();
   await button(peer, "选择工作区").click();
   await dialog.getByRole("textbox", { name: "工作区目录" }).fill(otherPath);
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
   await button(peer, other).waitFor();
+  const newBrowse = workbench.waitForResponse(reply => {
+    if (!reply.url().endsWith("/api")) return false;
+    const { action, directory } = reply.request().postDataJSON();
+    return action === "browse_workspace" && directory === ".";
+  });
   await button(workbench, "刷新").click();
   await button(workbench, other).waitFor();
+  assert.equal((await newBrowse).status(), 200);
+  await ready.waitFor();
   await workbench.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
   assert.equal(await current(workbench).textContent(), other);
   assert.ok(await button(workbench, draft).isHidden());

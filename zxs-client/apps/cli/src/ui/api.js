@@ -36,6 +36,7 @@ export async function post(route, data, transfer = null, expectedTarget = null) 
 }
 
 const changesFilePath = patch => Boolean(patch.name || patch.folder);
+const folderKey = path => path.normalize("NFC").toLowerCase().normalize("NFC");
 const transferLabels = {
   checkout: "检出", commit: "提交", commit_directory: "提交目录", sync: "同步",
   move_folder: "移动目录", restore: "还原", patch: "更新文件",
@@ -221,9 +222,8 @@ export function edit(app, container, bundle) {
     const result = await updateContainer(app, container.container_id, patch, saved => {
       const { view, folder } = app.state;
       if (view !== "files" || $("search").value.trim() || $("filters").elements.tag.value) return true;
-      const key = path => path.normalize("NFC").toLowerCase().normalize("NFC");
-      const current = key(folder), destination = key(saved.container.folder);
-      return current === key(container.folder) || current === destination ||
+      const current = folderKey(folder), destination = folderKey(saved.container.folder);
+      return current === folderKey(container.folder) || current === destination ||
         (patch.folder && destination.startsWith(current + "/"));
     });
     const name = result?.container.name;
@@ -359,7 +359,12 @@ export function submitLocal(app, path, expectedContainer = null, isOpen) {
 async function commit(app, request, isOpen) {
   const origin = { target, dialog: getDialogVersion() };
   try {
-    const result = await update(app, "commit", request);
+    const result = await update(app, "commit", request, receipt => {
+      const { view, folder } = app.state;
+      if (receipt?.outcome !== "committed" || view !== "files" || $("search").value.trim() || $("filters").elements.tag.value) return true;
+      const current = folderKey(folder), destination = folderKey(receipt.data.container.folder);
+      return current === destination || destination.startsWith(current + "/");
+    });
     if (!result) return;
     if (result.outcome === "pulled") {
       show("已检出远端最新版到 " + result.data.local + (result.data.backup ? "，本地备份位于 " + result.data.backup : ""));
