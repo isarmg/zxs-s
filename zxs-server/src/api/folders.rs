@@ -24,7 +24,7 @@ pub async fn create(
     let change = Change::CreateFolder {
         folder: checked(request)?.folder,
     };
-    let (folder, created) = blocking(move || state.edit_folder(change)).await?;
+    let (folder, created) = blocking(move || state.edit_folder(&change)).await?;
     let status = if created {
         StatusCode::CREATED
     } else {

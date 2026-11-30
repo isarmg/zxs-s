@@ -5,14 +5,7 @@ use crate::{
     store::{remove_file, sync},
 };
 
-use super::{Change, Db, Detail, Error, Pending, Recycled, Result, State, Store, TxId, db};
-
-#[derive(Clone, Copy)]
-pub(super) enum Prepared<'a> {
-    None,
-    Restore(&'a Detail),
-    Archives(&'a [Recycled]),
-}
+use super::{Change, Db, Error, Result, State, Store, TxId, db};
 
 pub(super) fn recover(store: &Store, db: &Db, rebuild: bool, indexed: bool) -> Result<()> {
     let dirty = store.dirty_disks()?;
@@ -63,24 +56,12 @@ impl State {
         Ok(value)
     }
 
-    pub(super) fn transact(
-        &self,
-        tx_id: TxId,
-        change: Change,
-        prepared: Prepared<'_>,
-    ) -> Result<Vec<PathBuf>> {
-        let pending = &Pending { tx_id, change };
-        let (archives, restored): (&[Recycled], _) = match prepared {
-            Prepared::None => (&[], None),
-            Prepared::Restore(detail) => (&[], Some(detail)),
-            Prepared::Archives(entries) => (entries, None),
-        };
-        self.store.prepare_pointer(&pending.change)?;
-        self.mark_on_error(self.store.start(&pending.change, archives))?;
+    pub(super) fn transact(&self, tx_id: &TxId, change: &Change) -> Result<Vec<PathBuf>> {
+        self.store.prepare_pointer(change)?;
+        self.mark_on_error(self.store.start(change))?;
         self.mark_on_error((|| {
-            let cleanup = self.store.apply(pending, archives)?;
-            self.db
-                .write(|tx| db::apply_change(tx, pending, restored, archives))?;
+            let cleanup = self.store.apply(tx_id, change)?;
+            self.db.write(|tx| db::apply_change(tx, change))?;
             remove_file(&self.store.dirty_path())?;
             Ok(cleanup)
         })())

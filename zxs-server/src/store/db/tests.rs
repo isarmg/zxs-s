@@ -4,8 +4,8 @@ use rusqlite::{Connection, StatementStatus, params};
 
 use crate::{
     domain::{
-        Blake3Hash, Change, Container, ContainerId, Error, FileName, Filter, FolderPath, Pending,
-        Result, TxId, VersionNum,
+        Blake3Hash, Change, Container, ContainerId, Error, FileName, Filter, FolderPath, Result,
+        VersionNum,
     },
     test_support::TestDir,
 };
@@ -52,15 +52,12 @@ fn rename_does_not_rewrite_unchanged_tags() -> Result<()> {
         updated_at: 2,
         ..previous.clone()
     };
-    let pending = Pending {
-        tx_id: TxId::parse("b".repeat(32))?,
-        change: Change::Patch {
-            previous,
-            container,
-            staged: false,
-        },
+    let change = Change::Patch {
+        previous,
+        container,
+        staged: false,
     };
-    apply_change(&tx, &pending, None, &[])?;
+    apply_change(&tx, &change)?;
     assert_eq!(tx.total_changes() - changes, 1);
     assert_eq!(
         tx.query_row("SELECT count(*) FROM tags", [], |r| r.get::<_, u64>(0))?,

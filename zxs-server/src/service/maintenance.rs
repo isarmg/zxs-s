@@ -6,7 +6,7 @@ use std::path::Path;
 
 use rayon::prelude::*;
 
-use super::{Change, ContainerId, Result, State, Store, invalid, new_tx_id, publication::Prepared};
+use super::{Change, ContainerId, Result, State, Store, invalid, new_tx_id};
 
 impl State {
     pub fn prune(&self, id: &ContainerId, request: crate::domain::Prune) -> Result<()> {
@@ -40,12 +40,11 @@ impl State {
             Ok((
                 (),
                 self.transact(
-                    tx,
-                    Change::Prune {
+                    &tx,
+                    &Change::Prune {
                         container: c,
                         first_retained_version: first,
                     },
-                    Prepared::None,
                 )?,
             ))
         })
@@ -108,7 +107,7 @@ mod tests {
         let change = Change::CreateFolder {
             folder: FolderPath::parse("/disk1/pending")?,
         };
-        store.start(&change, &[])?;
+        store.start(&change)?;
         assert!(
             matches!(verify(&store), Err(Error::Invalid(message)) if message.contains("rebuild-index"))
         );

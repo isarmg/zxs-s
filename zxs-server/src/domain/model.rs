@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Blake3Hash, ContainerCursor, ContainerId, DiskName, FileName, FolderPath, RecycleCursor,
-    RecycleId, SessionToken, TxId, VersionNum, cursor,
+    RecycleId, SessionToken, VersionNum, cursor,
 };
 
 // Active and archived summaries share the wire fields and differ only in
@@ -259,7 +259,7 @@ pub enum Change {
         entry: Recycled,
     },
     Restore {
-        container: Container,
+        detail: Detail,
         entry: Recycled,
     },
     Prune {
@@ -279,16 +279,14 @@ pub enum Change {
     },
     RecycleTree {
         folder: FolderPath,
+        entries: Vec<Recycled>,
     },
     Purge {
         entry: Box<Recycled>,
     },
-    PurgeAll,
-}
-
-pub struct Pending {
-    pub tx_id: TxId,
-    pub change: Change,
+    PurgeAll {
+        entries: Vec<Recycled>,
+    },
 }
 
 #[cfg(test)]

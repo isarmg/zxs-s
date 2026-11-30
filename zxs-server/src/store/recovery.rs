@@ -21,7 +21,7 @@ use super::{
 };
 use crate::domain::{
     Change, Commit, Container, ContainerId, ContainerMeta, DiskId, DiskName, Error, FileName,
-    FolderPath, Pending, RecycleId, Recycled, Result, TxId, VersionNum, invalid,
+    FolderPath, RecycleId, Result, TxId, VersionNum, invalid,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -91,7 +91,7 @@ impl Store {
         write_staged_json(&self.pointer_temp(&disk, &c.id), &c.metadata(first))
     }
 
-    pub fn start(&self, change: &Change, archives: &[Recycled]) -> Result<()> {
+    pub fn start(&self, change: &Change) -> Result<()> {
         let mut disks = std::collections::BTreeSet::new();
         let mut add = |kind, name: &DiskName| {
             let group = match kind {
@@ -119,27 +119,34 @@ impl Store {
                 add(data, &previous.folder.disk()?)?;
                 add(data, &container.folder.disk()?)?;
             }
-            Change::Restore { container, entry } => {
-                add(data, &container.folder.disk()?)?;
+            Change::Restore { detail, entry } => {
+                add(data, &detail.container.folder.disk()?)?;
                 add(recycle, &entry.recycle_disk)?;
             }
             Change::Recycle { source, entry } => {
                 add(data, &source.disk()?)?;
                 add(recycle, &entry.recycle_disk)?;
             }
-            Change::CreateFolder { folder }
-            | Change::DeleteFolder { folder }
-            | Change::RecycleTree { folder } => add(data, &folder.disk()?)?,
+            Change::CreateFolder { folder } | Change::DeleteFolder { folder } => {
+                add(data, &folder.disk()?)?;
+            }
+            Change::RecycleTree { folder, entries } => {
+                add(data, &folder.disk()?)?;
+                for entry in entries {
+                    add(recycle, &entry.recycle_disk)?;
+                }
+            }
             Change::Prune { container, .. } => add(data, &container.folder.disk()?)?,
             Change::MoveFolder { from, to, .. } => {
                 add(data, &from.disk()?)?;
                 add(data, &to.disk()?)?;
             }
             Change::Purge { entry } => add(recycle, &entry.recycle_disk)?,
-            Change::PurgeAll => {}
-        }
-        for entry in archives {
-            add(recycle, &entry.recycle_disk)?;
+            Change::PurgeAll { entries } => {
+                for entry in entries {
+                    add(recycle, &entry.recycle_disk)?;
+                }
+            }
         }
         atomic_json(&self.dirty_path(), &disks)
     }
@@ -165,10 +172,9 @@ impl Store {
         Ok(())
     }
 
-    pub fn apply(&self, pending: &Pending, archives: &[Recycled]) -> Result<Vec<PathBuf>> {
-        let tx = &pending.tx_id;
+    pub fn apply(&self, tx: &TxId, change: &Change) -> Result<Vec<PathBuf>> {
         let mut cleanup = Vec::new();
-        match &pending.change {
+        match change {
             Change::Publish { commit } => self.publish(commit, tx)?,
             Change::Patch {
                 previous,
@@ -179,16 +185,16 @@ impl Store {
                 let source = source.child(entry.container.name.as_str())?;
                 cleanup.push(self.apply_archives(&source, tx, std::slice::from_ref(entry))?);
             }
-            Change::Restore { container, entry } => {
-                return self.install_restore(container, entry, tx);
+            Change::Restore { detail, entry } => {
+                return self.install_restore(&detail.container, entry, tx);
             }
-            Change::RecycleTree { folder } => {
-                cleanup.push(self.apply_archives(folder, tx, archives)?);
+            Change::RecycleTree { folder, entries } => {
+                cleanup.push(self.apply_archives(folder, tx, entries)?);
             }
             Change::Purge { entry } => {
                 return self.move_recycle_batches(tx, std::slice::from_ref(entry), false);
             }
-            Change::PurgeAll => return self.move_recycle_batches(tx, archives, false),
+            Change::PurgeAll { entries } => return self.move_recycle_batches(tx, entries, false),
             Change::CreateFolder { folder } => {
                 mkdir(&self.paths.folder(folder))?;
             }

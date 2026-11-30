@@ -20,9 +20,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::{
     domain::{
         Blake3Hash, Change, Commit, Container, ContainerId, ContainerPage, Detail, Error, FileName,
-        Filter, FolderPath, NewContainer, NewVersion, Patch, Pending, RecycleFilter, RecycleId,
-        RecycleInfo, RecyclePage, Recycled, Restore, Result, SessionToken, TxId, Version,
-        VersionNum, invalid, normalize_tags,
+        Filter, FolderPath, NewContainer, NewVersion, Patch, RecycleFilter, RecycleId, RecycleInfo,
+        RecyclePage, Recycled, Restore, Result, SessionToken, TxId, Version, VersionNum, invalid,
+        normalize_tags,
     },
     store::{
         Config, StageGuard, Store,

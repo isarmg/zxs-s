@@ -18,8 +18,8 @@ use std::{
 use rusqlite::{Connection, Params, Transaction, params};
 
 use crate::domain::{
-    Change, Commit, Container, ContainerId, Detail, Error, Filter, FolderPath, Pending, Recycled,
-    Result, Version, VersionNum, invalid,
+    Change, Commit, Container, ContainerId, Detail, Error, Filter, FolderPath, Recycled, Result,
+    Version, VersionNum, invalid,
 };
 use rows::json;
 
@@ -261,13 +261,8 @@ fn reidentify(tx: &Transaction<'_>, old: &ContainerId, new: &ContainerId) -> Res
     execute(tx, "UPDATE tags SET id=?1 WHERE id=?2", ids)
 }
 
-pub fn apply_change(
-    tx: &Transaction<'_>,
-    pending: &Pending,
-    restored: Option<&Detail>,
-    tree_entries: &[Recycled],
-) -> Result<()> {
-    match &pending.change {
+pub fn apply_change(tx: &Transaction<'_>, change: &Change) -> Result<()> {
+    match change {
         Change::Publish { commit } => put_commit(tx, commit),
         Change::Patch {
             previous,
@@ -293,14 +288,11 @@ pub fn apply_change(
             execute(tx, sql, [entry.container.id.as_str()])?;
             put_recycle(tx, entry)
         }
-        Change::RecycleTree { folder, .. } => {
+        Change::RecycleTree { folder, entries } => {
             remove_subtree(tx, folder)?;
-            tree_entries
-                .iter()
-                .try_for_each(|entry| put_recycle(tx, entry))
+            entries.iter().try_for_each(|entry| put_recycle(tx, entry))
         }
-        Change::Restore { entry, .. } => {
-            let detail = restored.ok_or(Error::Recovery)?;
+        Change::Restore { entry, detail } => {
             remove_recycle(tx, entry)?;
             add_container(tx, &detail.container, true)?;
             put_versions(tx, detail)
@@ -326,7 +318,7 @@ pub fn apply_change(
             Ok(())
         }
         Change::Purge { entry } => remove_recycle(tx, entry),
-        Change::PurgeAll => execute(tx, "DELETE FROM recycle_bin", []),
+        Change::PurgeAll { .. } => execute(tx, "DELETE FROM recycle_bin", []),
         Change::DeleteFolder { folder } => {
             execute(tx, "DELETE FROM folders WHERE path_key=?1", [folder.key()])
         }

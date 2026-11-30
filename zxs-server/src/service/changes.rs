@@ -3,8 +3,7 @@ use crate::{domain::FolderMove, store::Layout};
 use super::{
     Change, Container, ContainerId, ContainerPage, Detail, Error, File, Filter, Patch,
     RecycleFilter, RecycleId, RecycleInfo, RecyclePage, Recycled, Restore, Result, State, Store,
-    Version, VersionNum, hex, new_tx_id, normalize_tags, now, publication::Prepared, random,
-    uploads::check_expected,
+    Version, VersionNum, hex, new_tx_id, normalize_tags, now, random, uploads::check_expected,
 };
 
 impl State {
@@ -84,7 +83,7 @@ impl State {
                 container: container.clone(),
                 staged: stage.is_some(),
             };
-            let cleanup = self.transact(tx_id, change, Prepared::None)?;
+            let cleanup = self.transact(&tx_id, &change)?;
             Ok((container, cleanup))
         })
     }
@@ -125,11 +124,7 @@ impl State {
                 source: container.folder.clone(),
                 entry: entry.clone(),
             };
-            let cleanup = self.transact(
-                tx_id,
-                change,
-                Prepared::Archives(std::slice::from_ref(&entry)),
-            )?;
+            let cleanup = self.transact(&tx_id, &change)?;
             Ok((entry, cleanup))
         })
     }
@@ -165,36 +160,31 @@ impl State {
             self.db.recycled(recycle_id)?;
             self.available((&container.folder, &container.name), None, false)?;
             container.latest_blake3 = versions.last().map(|version| version.blake3.clone());
-            let change = Change::Restore {
+            let detail = Detail {
                 container: container.clone(),
-                entry,
-            };
-            let restored = Detail {
-                container,
                 versions,
             };
-            let cleanup = self.transact(tx_id, change, Prepared::Restore(&restored))?;
-            Ok((restored.container, cleanup))
+            let cleanup = self.transact(&tx_id, &Change::Restore { detail, entry })?;
+            Ok((container, cleanup))
         })
     }
 
     pub fn purge(&self, id: Option<&RecycleId>) -> Result<u64> {
         self.publish((), || {
-            let entries;
-            let (change, count, prepared) = if let Some(id) = id {
+            let (change, count) = if let Some(id) = id {
                 let entry = Box::new(self.db.recycled(id)?);
                 let batch = self.store.paths.recycled_entry(&entry);
                 if !batch.try_exists()? {
                     return Err(Error::IncompleteHistory(batch));
                 }
-                (Change::Purge { entry }, 1, Prepared::None)
+                (Change::Purge { entry }, 1)
             } else {
-                entries = self.store.prepare_purge()?;
+                let entries = self.store.prepare_purge()?;
                 self.db.check_purge(&self.store.paths, &entries)?;
-                let prepared = Prepared::Archives(&entries);
-                (Change::PurgeAll, entries.len() as u64, prepared)
+                let count = entries.len() as u64;
+                (Change::PurgeAll { entries }, count)
             };
-            let cleanup = self.transact(new_tx_id()?, change, prepared)?;
+            let cleanup = self.transact(&new_tx_id()?, &change)?;
             Ok((count, cleanup))
         })
     }

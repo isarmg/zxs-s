@@ -2,7 +2,7 @@ use super::{Layout, Store, copy_tree, mkdir, rename};
 use crate::{
     domain::{
         Blake3Hash, Change, Commit, Container, ContainerId, Error, FileName, FolderPath, Patch,
-        Pending, Prune, Restore, Result, TxId, Version, VersionNum,
+        Prune, Restore, Result, TxId, Version, VersionNum,
     },
     service::{State, verify},
     store::{
@@ -73,12 +73,9 @@ fn boot(store: &Store, rebuild: bool) -> Result<State> {
     State::open(store.clone(), config(store), store.lock()?, rebuild)
 }
 fn dirty(store: &Store) -> Result<()> {
-    store.start(
-        &Change::CreateFolder {
-            folder: FolderPath::parse("/disk1/fixture")?,
-        },
-        &[],
-    )
+    store.start(&Change::CreateFolder {
+        folder: FolderPath::parse("/disk1/fixture")?,
+    })
 }
 
 #[test]
@@ -91,19 +88,16 @@ fn complete_first_container_is_visible_only_after_publishing_the_whole_tree() ->
         let op = tx(7)?;
         let spool = store.stage_upload(&disk, &op)?;
         let v = ordinary_version(&Layout::staged_version(&spool.path), &c, 1)?;
-        let p = Pending {
-            tx_id: op,
-            change: Change::Publish {
-                commit: Box::new(Commit {
-                    container: c.clone(),
-                    version: v,
-                }),
-            },
+        let change = Change::Publish {
+            commit: Box::new(Commit {
+                container: c.clone(),
+                version: v,
+            }),
         };
-        store.prepare_pointer(&p.change)?;
-        store.start(&p.change, &[])?;
+        store.prepare_pointer(&change)?;
+        store.start(&change)?;
         if published {
-            store.apply(&p, &[])?;
+            store.apply(&op, &change)?;
         }
         let path = store.paths.container(&c);
         assert_eq!(path.exists(), published);
@@ -242,7 +236,7 @@ fn cross_disk_move_publishes_target_before_detaching_and_crash_keeps_both() -> R
         container: target.clone(),
         staged: true,
     };
-    store.start(&change, &[])?;
+    store.start(&change)?;
     assert_eq!(store.dirty_disks()?.ok_or(Error::Recovery)?.len(), 2);
     // Make the source detach fail *after* target publication using an existing nonempty temporary directory.
     let trash = store
@@ -250,7 +244,7 @@ fn cross_disk_move_publishes_target_before_detaching_and_crash_keeps_both() -> R
         .trash(DiskKind::Data, &source.folder.disk()?, &op);
     mkdir(&trash)?;
     fs::write(trash.join("occupied"), b"test")?;
-    assert!(store.apply(&Pending { tx_id: op, change }, &[]).is_err());
+    assert!(store.apply(&op, &change).is_err());
     assert!(store.paths.container(&source).is_dir() && store.paths.container(&target).is_dir());
     let state = boot(&store, false)?;
     let a = state.detail(&source.id)?;
@@ -383,13 +377,10 @@ fn recycle_and_restore_preserve_visible_copies_after_a_target_only_publication()
     let batch = store.paths.recycled_entry(&archived);
     let inside = batch.join(c.name.as_str());
     copy_tree(&inside, &store.paths.container(&c))?;
-    store.start(
-        &Change::Recycle {
-            source: c.folder.clone(),
-            entry: archived.clone(),
-        },
-        &[],
-    )?;
+    store.start(&Change::Recycle {
+        source: c.folder.clone(),
+        entry: archived.clone(),
+    })?;
     let state = boot(&store, false)?;
     assert_eq!(state.detail(&c.id)?.versions.len(), 2);
     let backup = dir.0.join("held-archive-content");
@@ -402,15 +393,13 @@ fn recycle_and_restore_preserve_visible_copies_after_a_target_only_publication()
         },
     )?;
     assert_ne!(restored.id, c.id);
+    let detail = state.detail(&restored.id)?;
     drop(state);
     copy_tree(&backup, &batch)?;
-    store.start(
-        &Change::Restore {
-            container: restored.clone(),
-            entry: archived.clone(),
-        },
-        &[],
-    )?;
+    store.start(&Change::Restore {
+        detail,
+        entry: archived.clone(),
+    })?;
     let state = boot(&store, false)?;
     assert_eq!(
         state.detail(&restored.id)?.versions,
@@ -440,7 +429,9 @@ fn only_explicitly_detached_recycle_items_disappear_after_interrupted_purge() ->
     let first = state.recycle(&a.id, None)?;
     let second = state.recycle(&b.id, None)?;
     drop(state);
-    store.start(&Change::PurgeAll, &[first.clone(), second.clone()])?;
+    store.start(&Change::PurgeAll {
+        entries: vec![first.clone(), second.clone()],
+    })?;
     let detached = store.move_recycle_batches(&tx(20)?, std::slice::from_ref(&first), false)?;
     let state = boot(&store, false)?;
     assert!(

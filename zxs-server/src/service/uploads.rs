@@ -5,7 +5,7 @@ use tokio::sync::mpsc::Receiver;
 use super::{
     Blake3Hash, Change, Commit, Container, ContainerId, Error, NewContainer, NewVersion, Result,
     StageGuard, State, TxId, Version, VersionNum, new_container_id, new_tx_id, normalize_tags, now,
-    publication::Prepared, writes::WritePermit,
+    writes::WritePermit,
 };
 
 pub enum UploadIntent {
@@ -118,7 +118,7 @@ impl State {
             let change = Change::Publish {
                 commit: Box::new(commit.clone()),
             };
-            let cleanup = self.transact(upload.tx_id, change, Prepared::None)?;
+            let cleanup = self.transact(&upload.tx_id, &change)?;
             Ok((commit, cleanup))
         })
     }

@@ -6,8 +6,7 @@ use crate::{
 };
 
 use super::{
-    Change, FolderPath, Result, StageGuard, State, invalid, new_tx_id, now, publication::Prepared,
-    writes::FolderOperation,
+    Change, FolderPath, Result, StageGuard, State, invalid, new_tx_id, now, writes::FolderOperation,
 };
 
 impl State {
@@ -16,9 +15,9 @@ impl State {
         self.db.folders(folder, recursive)
     }
 
-    pub fn edit_folder(&self, change: Change) -> Result<(Folder, bool)> {
+    pub fn edit_folder(&self, change: &Change) -> Result<(Folder, bool)> {
         let tx_id = new_tx_id()?;
-        let (folder, create) = match &change {
+        let (folder, create) = match change {
             Change::CreateFolder { folder } => (folder, true),
             Change::DeleteFolder { folder } => (folder, false),
             _ => return Err(invalid("expected a folder operation")),
@@ -38,7 +37,7 @@ impl State {
                 self.db.check_delete_folder(&result.folder)?;
                 self.store.check_empty_folder(&result.folder)?;
             }
-            let cleanup = self.transact(tx_id, change, Prepared::None)?;
+            let cleanup = self.transact(&tx_id, change)?;
             Ok(((result, create), cleanup))
         })
     }
@@ -84,7 +83,7 @@ impl State {
                 to,
                 replacements: cross_disk.then_some(replacements),
             };
-            let cleanup = self.transact(tx_id, change, Prepared::None)?;
+            let cleanup = self.transact(&tx_id, &change)?;
             Ok((result, cleanup))
         })
     }
@@ -154,7 +153,7 @@ impl State {
 
     pub fn remove_folder(&self, folder: FolderPath, recursive: bool) -> Result<Folder> {
         if !recursive {
-            return Ok(self.edit_folder(Change::DeleteFolder { folder })?.0);
+            return Ok(self.edit_folder(&Change::DeleteFolder { folder })?.0);
         }
         self.folder_disk(&folder)?;
         self.read_publication(|| self.db.require_folder(&folder))?;
@@ -165,9 +164,10 @@ impl State {
         let archives = self.prepare_recycle_tree(&folder, &tx_id, &mut stages)?;
         let change = Change::RecycleTree {
             folder: folder.clone(),
+            entries: archives,
         };
         self.publish(frozen, || {
-            let cleanup = self.transact(tx_id, change, Prepared::Archives(&archives))?;
+            let cleanup = self.transact(&tx_id, &change)?;
             Ok((Folder { folder }, cleanup))
         })
     }
