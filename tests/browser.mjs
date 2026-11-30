@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, chmod, constants, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, chmod, constants, mkdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -6425,6 +6425,79 @@ test("a different history version identifies the interrupted checkout without of
     assert.ok(await dialog.isHidden(), "the older v2 error must not interrupt the completed v1 recovery");
   } finally {
     delayed.release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
+test("clicking an interrupted file without local bytes resumes the recorded revision", { timeout: 30_000 }, async t => {
+  let interrupt;
+  const fixture = await startFixture(t, { secondDisk: true, async observeServer(request) {
+    if (interrupt && request.url.endsWith("/versions/1/payload")) {
+      const parent = interrupt;
+      interrupt = null;
+      await rmdir(parent);
+      await writeFile(parent, "a temporary local obstruction");
+    }
+  } });
+  const { browser, entrance, folder, mirror, source } = fixture;
+  const [file] = (await fixture.cliAsync(source, "ls", "/" + folder)).containers;
+  const id = file.container_id;
+  const previous = folder + "/" + file.name;
+  const destination = "disk1/恢复";
+  const path = destination + "/" + file.name;
+  const parent = join(mirror, destination);
+  const local = join(mirror, path);
+  const current = "published second version";
+  await rm(join(mirror, folder, ".zxsignore"));
+  await writeFile(join(source, previous), current);
+  await fixture.cliAsync(source, "commit", previous);
+  await fixture.cliAsync(mirror, "checkout", id);
+  await fixture.cliAsync(source, "patch", id, "--folder", "/" + destination);
+  await mkdir(parent, { recursive: true });
+  interrupt = parent;
+  await assert.rejects(fixture.cliAsync(mirror, "checkout", id, "--version", "1"), { code: 1 });
+  assert.equal(await readFile(parent, "utf8"), "a temporary local obstruction");
+  await rm(parent);
+  await mkdir(parent);
+  const saved = fixture.cli(mirror, "status").entries.find(entry => entry.container_id === id);
+  assert.deepEqual([saved.state, saved.path, saved.version], ["interrupted", path, 1]);
+  assert.equal(await readFile(saved.backup, "utf8"), current);
+  await assert.rejects(stat(local), { code: "ENOENT" });
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await row("disk1").click();
+  await row("恢复").click();
+  const name = row(file.name);
+  const retry = button("重新检出");
+  await page.getByText("上次检出中断", { exact: true }).waitFor();
+  const held = await holdApiResponse(page, ({ action }) => action === "checkout" || action === "open",
+    reply => reply.json());
+  try {
+    await name.click();
+    const response = await held.response;
+    const first = { action: "checkout", id, version: 1, to: path, choice: "if_clean" };
+    assert.deepEqual(requests("checkout"), [first]);
+    assert.deepEqual(requests("open"), []);
+    assert.equal(response.code, "checkout_interrupted");
+    assert.ok(await name.isDisabled() && await retry.isDisabled());
+    held.release();
+    await dialog.getByText("备份当前修改后恢复 v1。", { exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "备份后恢复", exact: true }).click();
+    await page.locator("#notice").getByText(/已恢复 v1 到工作区.*待提交/).waitFor();
+    assert.deepEqual(requests("checkout"), [first, { ...first, choice: "backup" }]);
+    assert.equal(await readFile(local, "utf8"), "published content");
+    assert.equal(await readFile(saved.backup, "utf8"), current);
+    const { containers } = await fixture.cliAsync(source, "ls", "/" + destination);
+    assert.equal(containers.find(container => container.container_id === id).latest_version, 2);
+  } finally {
+    held.release();
     await page.unrouteAll({ behavior: "wait" });
   }
 });

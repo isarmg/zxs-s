@@ -151,21 +151,25 @@ function workspaceRows(app, items) {
       badge.dataset.status = entry.remote_missing ? "missing" : entry.state;
       if (entry.backup) badge.title = "备份位于 " + entry.backup;
     }
-    const missing = entry.state === "missing" && !aliases;
-    const job = missing
-      ? () => checkout(app, entry.container_id)
+    const missing = entry.state === "missing";
+    const interrupted = entry.state === "interrupted";
+    const needsCheckout = missing || (interrupted && !entry.local_kind);
+    const version = interrupted ? entry.version : null;
+    const checkoutKey = missing || interrupted ? operationKey("checkout", entry.container_id, version) : undefined;
+    const job = checkoutKey
+      ? () => checkout(app, entry.container_id, { version, to: interrupted ? entry.path : null })
       : group ? () => submitDirectory(app, entry.path) : () => submitLocal(app, entry.path, entry.container_id);
-    const control = aliases ? "" : workspaceActions(app, entry, job, missing, group);
+    const control = aliases ? "" : workspaceActions(app, entry, job, checkoutKey, group);
     const name = entry.path === "." ? "工作区根目录" : entry.path.split("/").at(-1);
     const kind = entry.bundle ? "bundle" : directory ? "folder" : fileKind(name);
-    const busyKey = missing && !entry.remote_missing ? operationKey("checkout", entry.container_id) : undefined;
+    const busyKey = needsCheckout && !aliases && !entry.remote_missing ? checkoutKey : undefined;
     const file = { key: entry.path, name, kind, busyKey, subtitle: aliases,
       tooltip: aliases ? `${name} · 本地实际路径：${aliases}` : undefined };
     const open = aliases ? () => show(`请将「${aliases}」改回「${entry.path}」后再提交。`)
       : entry.remote_missing && !entry.local_kind
         ? (entry.state === "interrupted" ? () => show("远端当前不可用。") : () => untrack(app, entry))
       : directory ? () => app.select("workspace", entry.path)
-      : missing ? (app.state.server ? job : () => show("请先连接服务器再检出。"))
+      : needsCheckout ? (app.state.server ? job : () => show("请先连接服务器再检出。"))
       : () => openLocal(entry.path);
     return row("workspace", file, [versionLabel(entry.restored_from ?? entry.version), badge, control], open);
   });
@@ -184,19 +188,15 @@ function localRows(app, entries, search) {
   });
 }
 
-function workspaceActions(app, entry, job, missing, group) {
+function workspaceActions(app, entry, job, checkoutKey, group) {
   if (!app.state.server && !entry.remote_missing) return "";
-  if (entry.state === "interrupted") {
-    if (entry.remote_missing) return "";
-    return action("重新检出", () => checkout(app, entry.container_id, { to: entry.path, version: entry.version }),
-      { busyKey: operationKey("checkout", entry.container_id, entry.version) });
-  }
+  const recheck = () => action("重新检出", job, { busyKey: checkoutKey });
+  if (entry.state === "interrupted") return entry.remote_missing ? "" : recheck();
   if (entry.remote_missing) return action("解除追踪", () => untrack(app, entry));
   if (!entry.can_submit) return "";
-  if (!missing) return action(group ? "提交目录" : "提交", job, { busyKey: operationKey(group ? "directory" : "commit", entry.path) });
+  if (entry.state !== "missing") return action(group ? "提交目录" : "提交", job, { busyKey: operationKey(group ? "directory" : "commit", entry.path) });
   const controls = create("div", null, "workspace-actions");
-  controls.append(action("重新检出", job, { busyKey: operationKey("checkout", entry.container_id) }),
-    action("同步删除", () => syncDelete(app, entry), { variant: "ghost danger" }));
+  controls.append(recheck(), action("同步删除", () => syncDelete(app, entry), { variant: "ghost danger" }));
   return controls;
 }
 
