@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use super::{
     Container, ContainerId, EntryKind, Error, LocalPath, Remote, Result, Track, VersionNum,
-    Workspace, local_state,
+    Workspace, local_state, occupied_path,
 };
 use crate::{
     domain::{ContentHashes, FileState, InterruptedCheckout, Revision},

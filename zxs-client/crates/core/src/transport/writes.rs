@@ -7,12 +7,11 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Serialize;
-use serde_json::json;
 
 use super::{
-    Blake3Hash, Body, Commit, Container, ContainerId, DeserializeOwned, Error, Method,
-    NewContainer, NewVersion, Patch, RecycleId, Recycled, Remote, Response, Restore, Result,
-    Session, TransferDirection, VersionNum, checked, decode, invalid,
+    Blake3Hash, Body, Commit, Container, ContainerId, Error, Method, NewContainer, NewVersion,
+    Patch, RecycleId, Recycled, Remote, Response, Restore, Result, TransferDirection, VersionNum,
+    checked, decode, invalid,
 };
 use crate::{domain::Prune, store::digest};
 
@@ -89,55 +88,6 @@ impl Read for UploadReader<'_> {
 impl Remote {
     /// # Errors
     ///
-    /// Returns an error if authentication or the session response fails.
-    pub fn login(&self, password: &str) -> Result<Session> {
-        let request = self
-            .request(Method::POST, "/sessions")
-            .header("content-type", "application/json");
-        let response = self.send(
-            request,
-            &serde_json::to_vec(&json!({"password": password}))?,
-        )?;
-        decode(checked(response).map_err(|error| match error {
-            Error::Remote {
-                status: 401,
-                message,
-            } => Error::PasswordRejected(message),
-            error => error,
-        })?)
-    }
-
-    /// Revokes the session and closes this client's connections, including active requests.
-    ///
-    /// # Errors
-    /// Returns an error if the server cannot confirm session revocation.
-    pub fn logout(&self) -> Result<()> {
-        // A login can hold the session lock while waiting on this agent.
-        self.agent.clone().shutdown();
-        self.revoke_session(self.take_session()?)
-    }
-
-    fn revoke_session(&self, token: Option<super::SessionToken>) -> Result<()> {
-        let Some(token) = token else {
-            return Ok(());
-        };
-        let reply = ureq::Agent::new_with_config(self.agent.config().clone())
-            .delete(format!("{}/sessions/current", self.endpoint()))
-            .header("authorization", format!("Bearer {token}"))
-            .config()
-            .timeout_global(Some(std::time::Duration::from_secs(2)))
-            .build()
-            .call()
-            .map_err(Error::from)
-            .and_then(checked);
-        match reply {
-            Ok(_) | Err(Error::Remote { status: 401, .. }) => Ok(()),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// # Errors
-    ///
     /// Returns an error if the server rejects the upload or the outcome cannot be confirmed.
     pub fn create(&self, params: &NewContainer, body: &mut UploadFile) -> Result<Commit> {
         self.upload("/containers", params, body)
@@ -159,7 +109,8 @@ impl Remote {
     ///
     /// Returns an error if the update is rejected or its outcome cannot be confirmed.
     pub fn patch(&self, id: &ContainerId, patch: &Patch) -> Result<Container> {
-        self.change(Method::PATCH, &format!("/containers/{id}"), Some(patch))
+        self.send_change(Method::PATCH, &format!("/containers/{id}"), Some(patch))
+            .and_then(decode)
     }
 
     /// # Errors
@@ -170,18 +121,20 @@ impl Remote {
             Some(version) => format!("/containers/{id}?expected_version={version}"),
             None => format!("/containers/{id}"),
         };
-        self.change(Method::DELETE, &path, None::<&()>)
+        self.send_change(Method::DELETE, &path, None::<&()>)
+            .and_then(decode)
     }
 
     /// # Errors
     ///
     /// Returns an error if the recycle entry cannot be restored or the outcome is unknown.
     pub fn restore(&self, id: &RecycleId, restore: &Restore) -> Result<Container> {
-        self.change(
+        self.send_change(
             Method::POST,
             &format!("/recycle/{id}/restore"),
             Some(restore),
         )
+        .and_then(decode)
     }
 
     /// Discards versions before the confirmed retained boundary.
@@ -192,17 +145,8 @@ impl Remote {
             Method::POST,
             &format!("/containers/{id}/prune"),
             Some(prune),
-        )?;
-        Ok(())
-    }
-
-    fn change<T: DeserializeOwned, P: Serialize>(
-        &self,
-        method: Method,
-        path: &str,
-        value: Option<&P>,
-    ) -> Result<T> {
-        decode(self.send_change(method, path, value)?)
+        )
+        .map(drop)
     }
 
     fn send_change<P: Serialize>(
@@ -212,13 +156,13 @@ impl Remote {
         value: Option<&P>,
     ) -> Result<Response<Body>> {
         let encoded = value.map(serde_json::to_vec).transpose()?;
-        let response = self.authorized(method, path, |mut request| {
+        self.authorized(method, path, |mut request| {
             if encoded.is_some() {
                 request = request.header("content-type", "application/json");
             }
             self.send_write(request, encoded.as_deref().unwrap_or_default(), None)
-        })?;
-        checked(response)
+        })
+        .and_then(checked)
     }
 
     fn send_write(
@@ -247,7 +191,8 @@ impl Remote {
     }
 
     pub(crate) fn move_folder(&self, change: &super::FolderMove) -> Result<super::Folder> {
-        self.change(Method::PATCH, "/folders", Some(change))
+        self.send_change(Method::PATCH, "/folders", Some(change))
+            .and_then(decode)
     }
 
     /// # Errors
@@ -258,14 +203,16 @@ impl Remote {
         recursive: bool,
     ) -> Result<super::Folder> {
         let path = super::folder_url(folder, recursive);
-        self.change(Method::DELETE, &path, None::<&()>)
+        self.send_change(Method::DELETE, &path, None::<&()>)
+            .and_then(decode)
     }
 
     /// # Errors
     /// Returns an error if the recycle items cannot be removed or the result cannot be confirmed.
     pub fn purge(&self, id: Option<&RecycleId>) -> Result<crate::domain::Purged> {
         let path = id.map_or_else(|| "/recycle".into(), |id| format!("/recycle/{id}"));
-        self.change(Method::DELETE, &path, None::<&()>)
+        self.send_change(Method::DELETE, &path, None::<&()>)
+            .and_then(decode)
     }
 
     fn upload(&self, path: &str, params: &impl Serialize, file: &mut UploadFile) -> Result<Commit> {

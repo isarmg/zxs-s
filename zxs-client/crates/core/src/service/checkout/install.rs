@@ -20,7 +20,7 @@ use crate::{
 
 use super::{
     CheckoutResult, ContainerId, EntryKind, Error, Install, InterruptedCheckout, Remote, Result,
-    Revision, Track, Workspace, preflight::occupied_path,
+    Revision, Track, Workspace, occupied_path,
 };
 
 pub(super) struct Publication<'a> {

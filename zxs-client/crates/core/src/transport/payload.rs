@@ -1,8 +1,8 @@
 use std::{fs::File, io, path::Path};
 
 use super::{
-    Blake3Hash, Body, ContainerId, Method, Read, Remote, Response, Result, Version, VersionNum,
-    invalid, progress::TransferDirection, remote_error,
+    Blake3Hash, Body, ContainerId, Read, Remote, Response, Result, Version, VersionNum, invalid,
+    progress::TransferDirection, remote_error,
 };
 use crate::store::digest;
 
@@ -44,9 +44,10 @@ impl Remote {
         version: &DownloadVersion,
         output: &File,
     ) -> Result<()> {
-        let response = self.authorized(Method::GET, &path(id, version.number), |request| {
-            self.send(request, ())
-        })?;
+        let response = self.get_response(&format!(
+            "/containers/{id}/versions/{}/payload",
+            version.number
+        ))?;
         match response.status().as_u16() {
             200 => (),
             206 | 416 => return Err(invalid("full payload download expected")),
@@ -87,8 +88,4 @@ impl Remote {
         }
         result
     }
-}
-
-fn path(id: &ContainerId, version: VersionNum) -> String {
-    format!("/containers/{id}/versions/{version}/payload")
 }

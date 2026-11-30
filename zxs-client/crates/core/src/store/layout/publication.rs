@@ -10,7 +10,7 @@ use crate::{
     store::digest,
 };
 
-use super::{Layout, kind, parent};
+use super::{Layout, kind, parent, warn_cleanup_failure};
 
 pub fn publish_staged_file(
     source: &Path,
@@ -26,11 +26,7 @@ pub fn publish_staged_file(
     let name = Layout::checkout_scratch(target, id);
     let file = fs::File::create_new(&name)?;
     let scratch = DropGuard::new(name, |path| {
-        if let Err(error) = fs::remove_file(&path)
-            && error.kind() != ErrorKind::NotFound
-        {
-            eprintln!("could not remove {}: {error}", path.display());
-        }
+        warn_cleanup_failure(&path, fs::remove_file(&path));
     });
     let (_, actual) = digest::copy(fs::File::open(source)?, &file, BUFFER)?;
     if &actual != hash {

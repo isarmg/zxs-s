@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     domain::{ContainerId, Filter, Snapshot},
-    store::layout::same_existing_path,
+    store::layout::{same_existing_path, warn_cleanup_failure},
     transport::DownloadVersion,
 };
 
@@ -342,10 +342,7 @@ impl Workspace {
                 let path = self.layout.mirror_destination(&track.path, target)?;
                 if path.try_exists()? && !same_existing_path(&path, &self.layout.path(&track.path)?)
                 {
-                    return Err(Error::LocalConflict(format!(
-                        "本地目标已被占用 {}",
-                        path.display()
-                    )));
+                    return Err(super::occupied_path(&path));
                 }
             }
         }
@@ -411,11 +408,7 @@ fn discard_sync_backup(path: &Path) {
     } else {
         fs::remove_file(path)
     };
-    if let Err(error) = result
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        eprintln!("could not remove {}: {error}", path.display());
-    }
+    warn_cleanup_failure(path, result);
 }
 
 impl SyncReport {

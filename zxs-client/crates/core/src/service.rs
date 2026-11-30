@@ -36,6 +36,10 @@ pub use commit::{CommitOutcome, CommitRequest, ConflictChoice};
 use inspect::local_state;
 pub use sync::SyncReport;
 
+fn occupied_path(path: &Path) -> Error {
+    Error::LocalConflict(format!("本地目标已被占用 {}", path.display()))
+}
+
 pub struct Workspace {
     layout: Layout,
     db: Db,

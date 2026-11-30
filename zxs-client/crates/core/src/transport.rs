@@ -6,14 +6,14 @@ mod writes;
 use std::{
     collections::BTreeMap,
     io::{BufReader, Read},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
 };
 
 use serde::de::DeserializeOwned;
 use ureq::{
     Agent, Body,
-    http::{Method, Request, Response, Uri, request::Builder},
+    http::{Method, Response, Uri, request::Builder},
 };
 
 use crate::domain::{
@@ -32,6 +32,7 @@ pub struct Remote {
     agent: Agent,
     endpoint: String,
     auth: Arc<Mutex<auth::Credentials>>,
+    closed: Arc<AtomicBool>,
     progress: Option<TransferObserver>,
 }
 
@@ -55,6 +56,7 @@ impl Remote {
             agent: Agent::new_with_config(config),
             endpoint,
             auth: Arc::default(),
+            closed: Arc::default(),
             progress: None,
         })
     }
@@ -145,21 +147,16 @@ impl Remote {
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let response = self.authorized(Method::GET, path, |request| self.send(request, ()))?;
-        decode(checked(response)?)
+        decode(checked(self.get_response(path)?)?)
     }
 
-    fn request(&self, method: Method, path: &str) -> Builder {
-        Request::builder()
-            .method(method)
-            .uri(format!("{}{path}", self.endpoint))
-    }
-
-    fn send(&self, request: Builder, body: impl ureq::AsSendBody) -> Result<Response<Body>> {
-        let request = request
-            .body(body)
-            .map_err(|error| invalid(error.to_string()))?;
-        self.agent.run(request).map_err(Into::into)
+    fn get_response(&self, path: &str) -> Result<Response<Body>> {
+        self.authorized(Method::GET, path, |request| {
+            let request = request
+                .body(())
+                .map_err(|error| invalid(error.to_string()))?;
+            Ok(self.agent.run(request)?)
+        })
     }
 }
 
@@ -190,6 +187,11 @@ fn checked(response: Response<Body>) -> Result<Response<Body>> {
 }
 
 fn remote_error(response: Response<Body>) -> Error {
+    let (status, message) = response_failure(response);
+    Error::Remote { status, message }
+}
+
+fn response_failure(response: Response<Body>) -> (u16, String) {
     #[derive(serde::Deserialize)]
     struct RemoteMessage {
         message: String,
@@ -206,10 +208,7 @@ fn remote_error(response: Response<Body>) -> Error {
         .filter(|&length| length <= METADATA_LIMIT)
         .and_then(|_| serde_json::from_slice::<RemoteMessage>(&bytes).ok())
         .map_or_else(|| fallback.to_owned(), |body| body.message);
-    Error::Remote {
-        status: status.as_u16(),
-        message,
-    }
+    (status.as_u16(), message)
 }
 
 fn decode<T: DeserializeOwned>(response: Response<Body>) -> Result<T> {

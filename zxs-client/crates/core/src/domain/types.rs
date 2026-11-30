@@ -67,7 +67,7 @@ pub(super) fn normalized(value: String) -> String {
     }
 }
 
-fn component(value: &str) -> bool {
+pub(super) fn component(value: &str) -> bool {
     (1..=255).contains(&value.len())
         && !value.ends_with(['.', ' '])
         && !value.eq_ignore_ascii_case(".zxs")

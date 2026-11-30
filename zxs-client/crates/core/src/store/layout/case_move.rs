@@ -132,11 +132,8 @@ fn clear_move(journal: &Path, mounted: Option<&Path>) -> Result<()> {
     // Retire the journal first so a completed move cannot look like a missing mount.
     fs::remove_dir_all(journal)?;
     sync_parent(journal)?;
-    if let Some(mounted) = mounted
-        && let Err(error) = fs::remove_dir(mounted)
-        && error.kind() != ErrorKind::NotFound
-    {
-        eprintln!("could not remove {}: {error}", mounted.display());
+    if let Some(mounted) = mounted {
+        super::warn_cleanup_failure(mounted, fs::remove_dir(mounted));
     }
     Ok(())
 }

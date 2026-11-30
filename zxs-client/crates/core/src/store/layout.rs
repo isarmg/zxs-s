@@ -222,6 +222,14 @@ pub fn create_private(path: &Path) -> Result<()> {
     }
 }
 
+pub(crate) fn warn_cleanup_failure(path: &Path, result: io::Result<()>) {
+    if let Err(error) = result
+        && error.kind() != ErrorKind::NotFound
+    {
+        eprintln!("could not remove {}: {error}", path.display());
+    }
+}
+
 pub struct TempDir {
     path: PathBuf,
     cleanup: bool,
@@ -256,11 +264,8 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        if self.cleanup
-            && let Err(error) = fs::remove_dir_all(&self.path)
-            && error.kind() != ErrorKind::NotFound
-        {
-            eprintln!("could not remove {}: {error}", self.path.display());
+        if self.cleanup {
+            warn_cleanup_failure(&self.path, fs::remove_dir_all(&self.path));
         }
     }
 }

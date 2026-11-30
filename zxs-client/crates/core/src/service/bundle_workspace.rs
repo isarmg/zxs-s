@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, io::ErrorKind, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
 use super::{
     Error, FileName, FolderPath, LocalPath, Remote, Result, Snapshot, Workspace, invalid,
@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     domain::{InterruptedCheckout, Track, file_name_key},
-    store::layout::IGNORE_FILE,
+    store::layout::{IGNORE_FILE, if_present},
 };
 
 impl Workspace {
@@ -41,10 +41,7 @@ impl Workspace {
         if local != renamed {
             self.check_bundle_directory(&renamed, None)?;
             if destination.try_exists()? {
-                return Err(Error::LocalConflict(format!(
-                    "本地目标已被占用 {}",
-                    destination.display()
-                )));
+                return Err(super::occupied_path(&destination));
             }
         }
         zip_bundle::init_bundle(&path, &destination)?;
@@ -103,12 +100,9 @@ impl Workspace {
                 Err(Error::SymbolicLink(_)) => continue,
                 Err(error) => return Err(error),
             };
-            match fs::symlink_metadata(path) {
-                Ok(metadata) if !metadata.is_dir() => warnings.push(directory),
-                Ok(_) => {}
-                Err(error)
-                    if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
-                Err(error) => return Err(error.into()),
+            let manifest = if_present(fs::symlink_metadata(path))?;
+            if manifest.is_some_and(|metadata| !metadata.is_dir()) {
+                warnings.push(directory);
             }
         }
         Ok(warnings)

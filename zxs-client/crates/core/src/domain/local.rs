@@ -16,10 +16,8 @@ impl LocalPath {
         if value == "." {
             return Ok(Self(value));
         }
-        if value
-            .split('/')
-            .any(|segment| FileName::parse(segment).is_err())
-        {
+        // Each component of an NFC path is already NFC.
+        if !value.split('/').all(super::types::component) {
             return Err(invalid(format!("invalid local path: {value}")));
         }
         Ok(Self(value))
@@ -294,6 +292,15 @@ mod tests {
     use crate::domain::Result;
 
     use super::{FileName, LocalPath};
+
+    #[test]
+    fn validates_portable_components_after_normalizing_the_path() -> Result<()> {
+        let path = LocalPath::parse("Cafe\u{0301}/か\u{3099}.txt")?;
+        assert_eq!(path.as_str(), "Café/が.txt");
+        let name = "e\u{0301}".repeat(127);
+        assert_eq!(LocalPath::parse(name)?.as_str(), "é".repeat(127));
+        Ok(())
+    }
 
     #[test]
     fn portable_paths_cover_windows_names_and_path_crossing() -> Result<()> {

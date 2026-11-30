@@ -4,7 +4,7 @@ use crate::store::layout::{check_unique_name, parent};
 
 use super::{
     Checkout, CheckoutRequest, EntryKind, Error, Install, LocalPath, Result, Revision, Selection,
-    Track, Workspace, kind, zip_bundle,
+    Track, Workspace, kind, occupied_path, zip_bundle,
 };
 use crate::domain::Snapshot;
 
@@ -136,10 +136,6 @@ impl Workspace {
         }
         self.destination(target.container)
     }
-}
-
-pub(super) fn occupied_path(path: &Path) -> Error {
-    Error::LocalConflict(format!("本地目标已被占用 {}", path.display()))
 }
 
 impl Install {

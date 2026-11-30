@@ -1,6 +1,17 @@
-use std::sync::{Arc, MutexGuard};
+use std::{
+    io,
+    sync::{Arc, MutexGuard, atomic::Ordering::Relaxed, mpsc},
+    thread,
+    time::Duration,
+};
 
-use super::{Body, Builder, Error, Method, Remote, Response, Result, SessionToken, invalid};
+use serde_json::json;
+use ureq::http::Request;
+
+use super::{
+    Body, Builder, Error, Method, Remote, Response, Result, Session, SessionToken, checked, decode,
+    invalid, remote_error, response_failure,
+};
 
 type Observer = Arc<dyn Fn() -> Result<()> + Send + Sync>;
 
@@ -43,26 +54,83 @@ impl Remote {
             .is_ok_and(|auth| auth.password.is_none() && auth.token.is_none())
     }
 
-    pub(super) fn take_session(&self) -> Result<Option<SessionToken>> {
-        let mut auth = self.credentials()?;
-        auth.password = None;
-        Ok(auth.token.take())
+    /// # Errors
+    /// Returns an error if authentication or the session response fails.
+    pub fn login(&self, password: &str) -> Result<Session> {
+        let response = self
+            .agent
+            .post(format!("{}/sessions", self.endpoint))
+            .header("content-type", "application/json")
+            .send(serde_json::to_vec(&json!({"password": password}))?)?;
+        if response.status().as_u16() == 401 {
+            return Err(Error::PasswordRejected(response_failure(response).1));
+        }
+        decode(checked(response)?)
+    }
+
+    /// Revokes the session and shuts down this client's connections.
+    /// Pending login callers stop waiting even if a socket read is still unwinding.
+    /// # Errors
+    /// Returns an error if the server cannot confirm session revocation.
+    pub fn logout(&self) -> Result<()> {
+        self.agent.clone().shutdown();
+        self.closed.store(true, Relaxed);
+        let token = std::mem::take(&mut *self.credentials()?).token;
+        token
+            .as_ref()
+            .map_or(Ok(()), |token| self.revoke_session(token))
+    }
+
+    fn revoke_session(&self, token: &SessionToken) -> Result<()> {
+        let response = ureq::Agent::new_with_config(self.agent.config().clone())
+            .delete(format!("{}/sessions/current", self.endpoint))
+            .header("authorization", format!("Bearer {token}"))
+            .config()
+            .timeout_global(Some(Duration::from_secs(2)))
+            .build()
+            .call()?;
+        match response.status().as_u16() {
+            200..=299 | 401 => Ok(()),
+            _ => Err(remote_error(response)),
+        }
+    }
+
+    fn wait_for_login(&self, password: &str) -> Result<Session> {
+        // A successful handoff makes the caller responsible for revoking the token.
+        let (send, receive) = mpsc::sync_channel(0);
+        let remote = self.clone();
+        let password = password.to_owned();
+        thread::Builder::new().spawn(move || {
+            if let Err(mpsc::SendError(Ok(session))) = send.send(remote.login(&password)) {
+                let _ = remote.revoke_session(&session.token);
+            }
+        })?;
+        // This interval checks cancellation; it sets no timeout on the login.
+        loop {
+            match receive.recv_timeout(Duration::from_millis(50)) {
+                Err(mpsc::RecvTimeoutError::Timeout) if !self.closed.load(Relaxed) => (),
+                result => {
+                    return result.map_err(|_| io::Error::from(io::ErrorKind::NotConnected))?;
+                }
+            }
+        }
     }
 
     pub(super) fn current_token(&self, rejected: Option<&SessionToken>) -> Result<SessionToken> {
         let mut auth = self.credentials()?;
+        if self.closed.load(Relaxed) {
+            return Err(io::Error::from(io::ErrorKind::NotConnected).into());
+        }
         if let Some(current) = &auth.token
             && Some(current) != rejected
         {
             return Ok(current.clone());
         }
-        let Some(password) = &auth.password else {
-            return Err(Error::Remote {
-                status: 401,
-                message: "请登录服务器".into(),
-            });
-        };
-        match self.login(password) {
+        let password = auth.password.as_deref().ok_or_else(|| Error::Remote {
+            status: 401,
+            message: "请登录服务器".into(),
+        })?;
+        match self.wait_for_login(password) {
             Ok(session) => {
                 auth.token = Some(session.token.clone());
                 Ok(session.token)
@@ -88,7 +156,9 @@ impl Remote {
         let token = self.current_token(None)?;
         let mut send_with = |method, token: &SessionToken| {
             send(
-                self.request(method, path)
+                Request::builder()
+                    .method(method)
+                    .uri(format!("{}{path}", self.endpoint))
                     .header("authorization", format!("Bearer {token}")),
             )
         };
