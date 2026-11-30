@@ -1,8 +1,4 @@
-use std::{
-    fs::File,
-    io::{self, Read, Write},
-    path::Path,
-};
+use std::{fs::File, io::Read, path::Path};
 
 use crate::domain::{
     BUFFER, ContainerMeta, Detail, DiskName, Error, Recycled, Result, Version, invalid,
@@ -99,7 +95,7 @@ pub(super) fn verified_versions(path: &Path, meta: &ContainerMeta) -> Result<Vec
 fn verify_payloads(path: &Path, versions: &[Version]) -> Result<()> {
     for version in versions {
         let payload = Layout::payload(path, version);
-        let (size, hash) = hash_file(File::open(&payload)?, io::sink(), version.size)?;
+        let (size, hash) = hash_file(File::open(&payload)?, version.size)?;
         if size != version.size || hash.finalize().to_hex().as_str() != version.blake3.as_str() {
             return Err(Error::CorruptPayload(payload));
         }
@@ -107,11 +103,7 @@ fn verify_payloads(path: &Path, versions: &[Version]) -> Result<()> {
     Ok(())
 }
 
-pub fn hash_file(
-    mut input: impl Read,
-    mut sink: impl Write,
-    size: u64,
-) -> Result<(u64, blake3::Hasher)> {
+fn hash_file(mut input: impl Read, size: u64) -> Result<(u64, blake3::Hasher)> {
     let capacity = usize::try_from(size).unwrap_or(BUFFER).clamp(8192, BUFFER);
     let mut buffer = vec![0; capacity];
     let mut total = 0;
@@ -123,7 +115,6 @@ pub fn hash_file(
         }
         total += n as u64;
         hasher.update_rayon(&buffer[..n]);
-        sink.write_all(&buffer[..n])?;
     }
     Ok((total, hasher))
 }

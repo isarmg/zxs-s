@@ -1207,6 +1207,14 @@ class ServerBehavior(ServerCase):
             t.start()
         t.stop()
         self.assertTrue(journal.exists())
+        journal.unlink()  # Replace the disposable fixture with an old tree plan.
+        plan = journal.with_suffix(".items")
+        plan.mkdir()
+        (plan / "plan.json").write_text("legacy plan")
+        with self.assertRaises(AssertionError):
+            t.start()
+        t.stop()
+        self.assertEqual((plan / "plan.json").read_text(), "legacy plan")
         self.assertEqual((staging / "v000001/work.txt").read_bytes(), b"still here")
         self.assertEqual((t.path(original) / "v000001/work.txt").read_bytes(), b"still here")
         self.assertFalse((t.data / "disk2/Target").exists())
@@ -1299,53 +1307,35 @@ class ServerBehavior(ServerCase):
         self.assertIn("Index rebuilt", t.offline("rebuild-index"))
         self.assertIn("Verified 2 versions", t.offline("verify"))
 
-    def test_invalid_import_preserves_the_index_and_dirty_disk(self):
+    def test_removed_import_leaves_the_index_and_pending_recovery_untouched(self):
         t = self.zxs
         original = self.create("/disk1", "original.txt", b"keep original")["container"]
         t.stop()
         index = t.data / ".zxs/index.sqlite"
         saved_index = index.read_bytes()
         dirty = t.mark_dirty(t.data / "disk1")
-        # A complete folder was made formal before the index was updated.
+        recorded = dirty.read_bytes()
         pending = t.data / "disk1/Pending"
         pending.mkdir()
-        original_dirty = dirty.read_bytes()
+        source = t.root / "source"
+        source.mkdir()
+        (source / "new.txt").write_bytes(b"keep source")
 
-        collision = t.root / "collision"
-        (collision / "Cafe\u0301").mkdir(parents=True)
-        (collision / "Café").mkdir()
-        valid = t.root / "valid"
-        (valid / "Empty").mkdir(parents=True)
-        (valid / "new.txt").write_bytes(b"imported")
-        disk = t.data / "disk2"
-        offline = disk.rename(t.root / "offline")
-        for source, folder, error in (
-            (t.root / "missing", "/disk1/Import", "No such file or directory"),
-            (collision, "/disk1/Import", "import names collide"),
-            (valid, "/", "select a registered data disk"),
-            (valid, "/absent", "unknown data disk: absent"),
-            (valid, "/disk2/Import", "unknown data disk: disk2"),
-        ):
-            with self.subTest(source=source.name, folder=folder):
-                result = subprocess.run(
-                    [SERVER, "--data-dir", t.data, "import", source, "--folder", folder],
-                    env=t.env, text=True, capture_output=True, timeout=10,
-                )
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn(error, result.stderr)
-                self.assertEqual(index.read_bytes(), saved_index)
-                self.assertEqual(dirty.read_bytes(), original_dirty)
-                self.assertTrue(pending.is_dir())
-                self.assertFalse((t.data / "disk1/Import").exists())
-                self.assertFalse((offline / "Import").exists())
-
-        offline.rename(disk)
-        target = disk / "Import"
-        self.assertIn("Imported 1 containers", t.offline("import", valid, "--folder", "/disk2/Import"))
+        result = subprocess.run(
+            [SERVER, "--data-dir", t.data, "import", source, "--folder", "/disk1/Imported"],
+            env=t.env, text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("unrecognized subcommand 'import'", result.stderr)
+        self.assertEqual(index.read_bytes(), saved_index)
+        self.assertEqual(dirty.read_bytes(), recorded)
         self.assertTrue(pending.is_dir())
+        self.assertFalse((t.data / "disk1/Imported").exists())
+        self.assertEqual((source / "new.txt").read_bytes(), b"keep source")
+
+        t.start()
         self.assertFalse(dirty.exists())
-        self.assertTrue((target / "Empty").is_dir())
-        self.assertEqual((target / "new.txt/v000001/new.txt").read_bytes(), b"imported")
+        self.assertTrue(pending.is_dir())
         self.assertEqual((t.path(original) / "v000001/original.txt").read_bytes(), b"keep original")
 
     def test_invalid_http_prune_keeps_first_version_and_disk_metadata(self):

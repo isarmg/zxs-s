@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use super::{
     DiskKind, Layout, Store,
     fs_ops::{
-        atomic_json, entries, mkdir, parent, read_json, remove_empty_folder, remove_file,
-        remove_tree_if_present, rename, sync, sync_parent, write_staged_json,
+        atomic_json, entries, mkdir, read_json, remove_empty_folder, remove_file,
+        remove_tree_if_present, rename, rename_into, sync, write_staged_json,
     },
 };
 use crate::domain::{
@@ -48,8 +48,8 @@ impl Store {
                 dirty = Some(read_json(&path)?);
             } else {
                 match path.extension().and_then(OsStr::to_str) {
-                    Some("tmp" | "items") => {}
-                    Some("json") => {
+                    Some("tmp") => {}
+                    Some("json" | "items") => {
                         return Err(invalid(
                             "unfinished legacy transaction: run the previous server's rebuild-index before upgrading",
                         ));
@@ -158,10 +158,8 @@ impl Store {
             })
         })?;
         for path in entries(&inflight)? {
-            match path.extension().and_then(OsStr::to_str) {
-                Some("items") => remove_tree_if_present(&path)?,
-                Some("tmp") => remove_file(&path)?,
-                _ => {}
+            if path.extension().is_some_and(|value| value == "tmp") {
+                remove_file(&path)?;
             }
         }
         Ok(())
@@ -182,7 +180,7 @@ impl Store {
                 cleanup.push(self.apply_archives(&source, tx, std::slice::from_ref(entry))?);
             }
             Change::Restore { container, entry } => {
-                cleanup.extend(self.install_restore(container, entry, tx)?);
+                cleanup.push(self.install_restore(container, entry, tx)?);
             }
             Change::RecycleTree { folder } => {
                 cleanup.push(self.apply_archives(folder, tx, archives)?);
@@ -198,7 +196,7 @@ impl Store {
                 replacements,
             } => {
                 if replacements.is_some() {
-                    cleanup.extend(self.install_move(from, to, tx)?);
+                    cleanup.push(self.install_move(from, to, tx)?);
                 } else {
                     self.move_folder(from, to)?;
                 }
@@ -260,8 +258,7 @@ impl Store {
             mkdir(&tree)?;
             rename(&version, &Layout::version(&tree, VersionNum::FIRST))?;
             self.install_pointer(&tree, c)?;
-            mkdir(parent(&path)?)?;
-            rename(&tree, &path)
+            rename_into(&tree, &path)
         } else {
             let old = require_container(&path, &c.id)?;
             if commit.version.number != old.latest_version.next()? {
@@ -280,11 +277,9 @@ impl Store {
         staged: bool,
     ) -> Result<Option<PathBuf>> {
         if staged {
-            return self.install_move(
-                &previous.folder.child(previous.name.as_str())?,
-                &container.folder.child(container.name.as_str())?,
-                tx,
-            );
+            let from = previous.folder.child(previous.name.as_str())?;
+            let to = container.folder.child(container.name.as_str())?;
+            return Ok(Some(self.install_move(&from, &to, tx)?));
         }
         self.paths.data_disk(&container.folder)?;
         let source = self.paths.container(previous);
@@ -293,17 +288,14 @@ impl Store {
         if source == target {
             self.install_pointer(&target, container)?;
         } else {
-            mkdir(parent(&target)?)?;
-            rename(&source, &target)?;
+            rename_into(&source, &target)?;
         }
         Ok(None)
     }
 
     fn move_folder(&self, from: &FolderPath, to: &FolderPath) -> Result<()> {
         self.paths.data_disk(to)?;
-        let target = self.paths.folder(to);
-        mkdir(parent(&target)?)?;
-        rename(&self.paths.folder(from), &target)
+        rename_into(&self.paths.folder(from), &self.paths.folder(to))
     }
 }
 
@@ -331,12 +323,8 @@ fn require_container(path: &Path, id: &ContainerId) -> Result<ContainerMeta> {
     Ok(container)
 }
 
+// Flush the copied subtree; the staging parent is synced when the tree is published.
 fn copy_tree(source: &Path, target: &Path) -> Result<()> {
-    copy_tree_contents(source, target)?;
-    sync_parent(target)
-}
-
-fn copy_tree_contents(source: &Path, target: &Path) -> Result<()> {
     fs::create_dir(target)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
@@ -344,7 +332,7 @@ fn copy_tree_contents(source: &Path, target: &Path) -> Result<()> {
         let copy = target.join(entry.file_name());
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            copy_tree_contents(&original, &copy)?;
+            copy_tree(&original, &copy)?;
         } else if kind.is_file() {
             fs::copy(&original, &copy)?;
             sync(&copy)?;

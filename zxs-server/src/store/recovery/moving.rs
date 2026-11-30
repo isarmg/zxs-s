@@ -8,7 +8,7 @@ use crate::{
     store::StageGuard,
 };
 
-use super::{Store, copy_tree, entry_exists, mkdir, parent, rename};
+use super::{DiskKind, Store, copy_tree, entry_exists, rename, rename_into};
 
 impl Store {
     pub fn require_vacant_path(&self, to: &FolderPath) -> Result<()> {
@@ -49,11 +49,20 @@ impl Store {
         from: &FolderPath,
         to: &FolderPath,
         tx: &TxId,
-    ) -> Result<Option<PathBuf>> {
+    ) -> Result<PathBuf> {
+        self.publish_staged_tree(to, tx)?;
+        self.detach_source(from, tx)
+    }
+
+    pub(super) fn publish_staged_tree(&self, to: &FolderPath, tx: &TxId) -> Result<()> {
         let staged = self.paths.staged_tree(&self.paths.data_disk(to)?, tx);
-        let target = self.paths.folder(to);
-        mkdir(parent(&target)?)?;
-        rename(&staged, &target)?;
-        self.detach_source(from, tx).map(Some)
+        rename_into(&staged, &self.paths.folder(to))
+    }
+
+    pub(super) fn detach_source(&self, source: &FolderPath, tx: &TxId) -> Result<PathBuf> {
+        let disk = self.paths.data_disk(source)?;
+        let detached = self.paths.trash(DiskKind::Data, &disk, tx);
+        rename(&self.paths.folder(source), &detached)?;
+        Ok(detached)
     }
 }

@@ -41,13 +41,13 @@
 执行任何离线维护子命令前须先停止正在运行的 `zxs serve`。所有命令共用 `--data-dir`（或环境变量 `ZXS_DATA_DIR`、`ZXS_RECYCLE_DIR`）与全局排他文件锁 `<DATA_DIR>/.zxs/.lock`。
 
 ```sh
-zxs --data-dir /srv/zxs import /mnt/source --folder /disk1/导入
 zxs --data-dir /srv/zxs sync-disks
 zxs --data-dir /srv/zxs verify
 zxs --data-dir /srv/zxs rebuild-index
 printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-password
 ```
 
+- **导入现有文件**：把待导入目录放入客户端工作区对应的数据盘目录，在客户端选择「提交当前目录」。服务端没有本机导入命令。
 - **监听地址**：`zxs serve --listen <IP:端口>` 覆盖配置中的监听地址。
 - **启动与接盘**：读取已登记盘的 `.zxs/disk.toml`。在线盘集合未变、索引完整且上次发布已结束时，直接使用索引；盘集合变化或索引丢失时重建。新盘用 `sync-disks` 登记。停服期间手工更改过盘内文件，须先运行 `rebuild-index`。
 - **移动与回收**：同盘改名只改路径，容器 ID 和更新时间不变。跨盘先校验并发布完整目标，再移开源；跨盘目标和还原的容器使用新 ID，历史与标签保留。回收项有独立 ID。断电留下两份完整副本时两份都保留。

@@ -1121,15 +1121,17 @@ def main():
             assert {name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")} == {
                 "folders", "containers", "versions", "tags", "recycle_bin", "online_disks",
             }
-        imported = t.root / "import"
-        imported.mkdir()
-        (imported / "Enclosed/Empty").mkdir(parents=True)
-        (imported / "empty.txt").touch()
-        (imported / "PHOTO.JPG").write_bytes(b"image")
-        assert "Imported 2 containers" in t.offline("import", imported, "--folder", "/disk1/导入")
+        imported = t.root / "seed-client"
+        folder = imported / "disk1/导入"
+        folder.mkdir(parents=True)
+        (folder / "empty.txt").touch()
+        (folder / "PHOTO.JPG").write_bytes(b"image")
         try:
             t.start()
             cid = session_and_versions(t)
+            t.cli(imported, "mkdir", "/disk1/导入/Enclosed/Empty")
+            for name in ("empty.txt", "PHOTO.JPG"):
+                t.cli(imported, "commit", f"disk1/导入/{name}")
             assert (t.data / "disk1/导入/Enclosed/Empty").is_dir()
             photo = t.cli(t.a, "ls", "/disk1/导入", "--q", "photo")["containers"][0]
             photo_path = t.path(photo) / "v000001/PHOTO.JPG"

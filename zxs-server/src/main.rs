@@ -24,8 +24,8 @@ use clap::{Parser, Subcommand};
 use tracing_subscriber::util::SubscriberInitExt;
 use zeroize::Zeroizing;
 
-use domain::{Error, FolderPath, METADATA_LIMIT, Result, invalid};
-use service::{Import, State};
+use domain::{Error, METADATA_LIMIT, Result, invalid};
+use service::State;
 use store::{Config, Layout, Store};
 
 #[derive(Parser)]
@@ -48,11 +48,6 @@ enum Command {
     },
     SyncDisks,
     ResetPassword,
-    Import {
-        source: PathBuf,
-        #[arg(long)]
-        folder: FolderPath,
-    },
     Verify,
     RebuildIndex,
 }
@@ -62,7 +57,7 @@ fn main() -> ExitCode {
         .with_writer(io::stderr)
         .finish()
         .init();
-    match run(Args::parse()) {
+    match run(&Args::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("zxs: {error}");
@@ -71,7 +66,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: Args) -> Result<()> {
+fn run(args: &Args) -> Result<()> {
     if matches!(args.command, Command::Init) {
         return init(&args.data_dir, args.recycle_dir.as_deref());
     }
@@ -103,11 +98,6 @@ fn run(args: Args) -> Result<()> {
             } else {
                 println!("No new disks to register");
             }
-        }
-        Command::Import { source, folder } => {
-            store.paths.data_disk(&folder)?;
-            let items = Import::scan(&source, &folder)?;
-            println!("Imported {} containers", open(store, true)?.import(items)?);
         }
         Command::Verify => println!("Verified {} versions", service::verify(&store)?),
         Command::RebuildIndex => {

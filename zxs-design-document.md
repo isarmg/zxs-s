@@ -82,7 +82,7 @@
 │   ├── tools/sync_vendor.py       # 独立 vendor 同步与剪裁脚本
 │   ├── vendor/                    # 服务端离线依赖（零压缩库、零 GUI 库）
 │   └── src/
-│       ├── main.rs                # 入口：serve | init | sync-disks | import | verify | rebuild-index | reset-password
+│       ├── main.rs                # 入口：serve | init | sync-disks | verify | rebuild-index | reset-password
 │       ├── domain/                # 强类型 ID、一级盘边界、NFC 路径与保留名校验、错误码（零 I/O）
 │       ├── store/                 # 路径布局、文件系统操作、事务恢复与 SQLite 索引
 │       ├── service/               # 上传发布、同盘/跨盘移动、多盘回收还原、认证与离线运维
@@ -151,9 +151,8 @@
 │   ├── config.toml                          # 密码哈希、监听地址、recycle_dir、已登记 data_disks 与 recycle_disks
 │   ├── .lock                                # File::try_lock() 全局排他锁（在线服务与离线命令互斥）
 │   ├── inflight/
-│   │   ├── <tx_id>.json                     # 全局原子事务在途意图日志
-│   │   └── <tx_id>.items/plan.json          # 递归回收的整树计划
-│   └── index.sqlite                         # 启动时从在线盘重建的统一 SQLite WAL 索引
+│   │   └── dirty                           # 当前写入涉及的已登记磁盘 ID
+│   └── index.sqlite                         # 可从在线盘重建的统一 SQLite WAL 索引
 ├── nvme1/                                   # 【物理数据盘 1】（逻辑根下显示为 /nvme1）
 │   ├── .zxs/                                # 本盘专属工作区（保障上传与切盘为本盘原子 rename）
 │   │   ├── disk.toml                        # kind = "data", disk_id
@@ -345,7 +344,6 @@
 | `zxs init --data-dir <p> --recycle-dir <p>` | 登记由 `zxs-prepare` 准备就绪的一级盘目录（数据盘与回收盘各至少 1 个），写入 `<DATA_DIR>/.zxs/config.toml`。 |
 | `zxs sync-disks` | 先恢复在途事务再增量登记已准备的新盘（无新盘直接返回；回收根离线时仍可登记新数据盘并保留原回收盘登记）；扫描在线盘核对缺项，索引损坏时复用启动重建。 |
 | `zxs reset-password` | 持全局锁更新 `config.toml` 中 Argon2id 哈希，使所有旧客户端凭据失效。 |
-| `zxs import <src_dir> --folder <target>` | 确认目标盘在线且预扫源目录通过后才回放在途事务并重建在线盘索引。本机 NVMe 多线程单遍哈希导入至指定数据盘目录（保留空目录、跳过符号链接、拒绝同级规范名冲突与路径超限、只登记叶目录并补齐祖先、原件设 `0444`）。 |
 | `zxs verify` | 并行核对在线数据盘与回收盘每版原件长度与 BLAKE3；发现待恢复标记时提示先运行 `rebuild-index`；报告缺元文件的拟回收批次目录；旧索引可读时交叉核对缺项。 |
 | `zxs rebuild-index` | 按启动恢复流程强制扫描在线盘并重建索引；无待恢复标记且旧索引可读时核对缺项。 |
 

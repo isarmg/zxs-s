@@ -69,6 +69,7 @@ def registration(t):
 
 
 def ignored_and_recycled(t):
+    t.login_session()
     project = t.a / "disk1/project"
     (project / "cache").mkdir(parents=True)
     project = t.a / t.cli(t.a, "init-bundle", project)

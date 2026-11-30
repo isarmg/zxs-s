@@ -3,9 +3,9 @@ mod transfer;
 use tokio::sync::mpsc::Receiver;
 
 use super::{
-    Blake3Hash, Change, Commit, Container, ContainerId, Error, File, NewContainer, NewVersion,
-    Result, StageGuard, State, TxId, Version, VersionNum, new_container_id, new_tx_id,
-    normalize_tags, now, publication::Prepared, writes::WritePermit,
+    Blake3Hash, Change, Commit, Container, ContainerId, Error, NewContainer, NewVersion, Result,
+    StageGuard, State, TxId, Version, VersionNum, new_container_id, new_tx_id, normalize_tags, now,
+    publication::Prepared, writes::WritePermit,
 };
 
 pub enum UploadIntent {
@@ -83,25 +83,6 @@ impl State {
             write,
             staging,
         }))
-    }
-
-    pub(super) fn import_payload(&self, input: &File, params: &NewContainer) -> Result<()> {
-        let intent = UploadIntent::Create(params.clone());
-        let before = input.metadata()?;
-        let mut upload = self.begin_upload(
-            &intent,
-            UploadHeaders {
-                size: before.len(),
-                hash: None,
-            },
-        )?;
-        upload.headers.hash = Some(transfer::import(
-            input,
-            &before,
-            &upload.staging.payload(&upload.container.name),
-        )?);
-        self.finish_upload(*upload)?;
-        Ok(())
     }
 
     fn prepare_new(&self, params: NewContainer) -> Result<Container> {

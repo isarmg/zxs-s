@@ -329,6 +329,12 @@ pub fn sync_parent(path: &Path) -> Result<()> {
     sync(parent(path)?)
 }
 
+// Make missing destination ancestors durable before publishing the renamed entry.
+pub(super) fn rename_into(from: &Path, to: &Path) -> Result<()> {
+    mkdir(parent(to)?)?;
+    rename(from, to)
+}
+
 pub fn rename(from: &Path, to: &Path) -> Result<()> {
     fs::rename(from, to)?;
     sync_parent(to)?;

@@ -11,8 +11,8 @@ use crate::{
 };
 
 use super::{
-    Layout, RecycleManifest, Store, copy_tree, copy_tree_contents, mkdir, parent,
-    remove_tree_if_present, rename, require_container, sync,
+    Layout, RecycleManifest, Store, copy_tree, mkdir, remove_tree_if_present, rename_into,
+    require_container, sync,
 };
 use crate::store::{DiskKind, fs_ops::write_staged_json};
 
@@ -23,8 +23,9 @@ impl Store {
         let container = incoming.join(entry.container.name.as_str());
         let copy = || {
             require_container(&source, &entry.container.id)?;
-            mkdir(&incoming)?;
-            copy_tree_contents(&source, &container)?;
+            // The transaction stage already exists. Publication syncs its entries together.
+            fs::create_dir(&incoming)?;
+            copy_tree(&source, &container)?;
             write_staged_json(
                 &Layout::metadata(&incoming),
                 &RecycleManifest {
@@ -65,13 +66,6 @@ impl Store {
         self.detach_source(source, tx)
     }
 
-    pub(super) fn detach_source(&self, source: &FolderPath, tx: &TxId) -> Result<PathBuf> {
-        let disk = self.paths.data_disk(source)?;
-        let detached = self.paths.trash(DiskKind::Data, &disk, tx);
-        rename(&self.paths.folder(source), &detached)?;
-        Ok(detached)
-    }
-
     pub fn finish(paths: Vec<PathBuf>) {
         use rayon::prelude::*;
         paths.into_par_iter().for_each(|path| {
@@ -107,13 +101,9 @@ impl Store {
         container: &Container,
         entry: &Recycled,
         tx: &TxId,
-    ) -> Result<Option<PathBuf>> {
-        let disk = self.paths.data_disk(&container.folder)?;
-        let source = self.paths.staged_tree(&disk, tx);
-        let target = self.paths.container(container);
-        mkdir(parent(&target)?)?;
-        rename(&source, &target)?;
-        self.trash_entry(entry, tx).map(Some)
+    ) -> Result<PathBuf> {
+        self.publish_staged_tree(&container.folder.child(container.name.as_str())?, tx)?;
+        self.trash_entry(entry, tx)
     }
 
     pub(super) fn detach_all(&self, op: &TxId, entries: &[Recycled]) -> Result<Vec<PathBuf>> {
@@ -137,9 +127,10 @@ impl Store {
 
     pub(super) fn trash_entry(&self, entry: &Recycled, op: &TxId) -> Result<PathBuf> {
         self.paths.require_recycle_disk(&entry.recycle_disk)?;
-        let destination = self.paths.trash_entry(op, entry);
-        mkdir(parent(&destination)?)?;
-        rename(&self.paths.recycled_entry(entry), &destination)?;
+        rename_into(
+            &self.paths.recycled_entry(entry),
+            &self.paths.trash_entry(op, entry),
+        )?;
         Ok(self.paths.trash(DiskKind::Recycle, &entry.recycle_disk, op))
     }
 }
