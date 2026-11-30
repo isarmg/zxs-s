@@ -180,13 +180,15 @@ impl Store {
                 cleanup.push(self.apply_archives(&source, tx, std::slice::from_ref(entry))?);
             }
             Change::Restore { container, entry } => {
-                cleanup.push(self.install_restore(container, entry, tx)?);
+                return self.install_restore(container, entry, tx);
             }
             Change::RecycleTree { folder } => {
                 cleanup.push(self.apply_archives(folder, tx, archives)?);
             }
-            Change::Purge { entry } => cleanup.push(self.trash_entry(entry, tx)?),
-            Change::PurgeAll => return self.detach_all(tx, archives),
+            Change::Purge { entry } => {
+                return self.move_recycle_batches(tx, std::slice::from_ref(entry), false);
+            }
+            Change::PurgeAll => return self.move_recycle_batches(tx, archives, false),
             Change::CreateFolder { folder } => {
                 mkdir(&self.paths.folder(folder))?;
             }

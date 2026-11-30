@@ -87,13 +87,6 @@ impl Layout {
             .collect()
     }
 
-    pub fn require_recycle_disk(&self, name: &DiskName) -> Result<()> {
-        if self.recycle_disks.iter().any(|disk| disk.name == *name) {
-            Ok(())
-        } else {
-            Err(invalid(format!("recycle disk unavailable: {name}")))
-        }
-    }
     pub(super) fn staging_root(&self, kind: DiskKind, disk: &DiskName) -> PathBuf {
         self.disk_root(kind, disk).join(match kind {
             DiskKind::Data => ".zxs/staging",
@@ -154,10 +147,6 @@ impl Layout {
     }
     pub fn trash(&self, kind: DiskKind, disk: &DiskName, tx: &TxId) -> PathBuf {
         self.purging(kind, disk).join(tx.as_str())
-    }
-    pub fn trash_entry(&self, tx: &TxId, entry: &Recycled) -> PathBuf {
-        self.trash(DiskKind::Recycle, &entry.recycle_disk, tx)
-            .join(entry.recycle.recycle_id.as_str())
     }
     pub fn recycled_entry(&self, entry: &Recycled) -> PathBuf {
         self.recycle_batch(&entry.recycle_disk, &entry.recycle)

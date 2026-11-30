@@ -441,9 +441,11 @@ fn only_explicitly_detached_recycle_items_disappear_after_interrupted_purge() ->
     let second = state.recycle(&b.id, None)?;
     drop(state);
     store.start(&Change::PurgeAll, &[first.clone(), second.clone()])?;
-    let detached = store.trash_entry(&first, &tx(20)?)?;
+    let detached = store.move_recycle_batches(&tx(20)?, std::slice::from_ref(&first), false)?;
     let state = boot(&store, false)?;
-    assert!(!detached.exists() && !store.paths.recycled_entry(&first).exists());
+    assert!(
+        detached.iter().all(|path| !path.exists()) && !store.paths.recycled_entry(&first).exists()
+    );
     assert!(store.paths.recycled_entry(&second).exists());
     assert!(matches!(
         state.restore(

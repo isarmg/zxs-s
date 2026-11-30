@@ -11,8 +11,8 @@ use crate::{
 };
 
 use super::{
-    Layout, RecycleManifest, Store, copy_tree, mkdir, remove_tree_if_present, rename_into,
-    require_container, sync,
+    Layout, RecycleManifest, Store, copy_tree, mkdir, remove_tree_if_present, require_container,
+    sync,
 };
 use crate::store::{DiskKind, fs_ops::write_staged_json};
 
@@ -53,16 +53,7 @@ impl Store {
         tx: &TxId,
         entries: &[Recycled],
     ) -> Result<PathBuf> {
-        let mut disks = BTreeSet::new();
-        for entry in entries {
-            let target = self.paths.recycled_entry(entry);
-            fs::rename(self.paths.incoming_entry(tx, entry), target)?;
-            disks.insert(&entry.recycle_disk);
-        }
-        for disk in disks {
-            sync(&self.paths.disk_root(DiskKind::Recycle, disk))?;
-            sync(&self.paths.stage(DiskKind::Recycle, disk, tx))?;
-        }
+        self.move_recycle_batches(tx, entries, true)?;
         self.detach_source(source, tx)
     }
 
@@ -101,36 +92,39 @@ impl Store {
         container: &Container,
         entry: &Recycled,
         tx: &TxId,
-    ) -> Result<PathBuf> {
+    ) -> Result<Vec<PathBuf>> {
         self.publish_staged_tree(&container.folder.child(container.name.as_str())?, tx)?;
-        self.trash_entry(entry, tx)
+        self.move_recycle_batches(tx, std::slice::from_ref(entry), false)
     }
 
-    pub(super) fn detach_all(&self, op: &TxId, entries: &[Recycled]) -> Result<Vec<PathBuf>> {
-        let mut disks = BTreeSet::new();
+    pub(super) fn move_recycle_batches(
+        &self,
+        tx: &TxId,
+        entries: &[Recycled],
+        publish: bool,
+    ) -> Result<Vec<PathBuf>> {
+        let mut parents = BTreeSet::new();
         for entry in entries {
-            if disks.insert(&entry.recycle_disk) {
-                mkdir(&self.paths.trash(DiskKind::Recycle, &entry.recycle_disk, op))?;
+            let disk = &entry.recycle_disk;
+            let root = self.paths.disk_root(DiskKind::Recycle, disk);
+            let batch = self.paths.recycled_entry(entry);
+            let (from, to, src, dst) = if publish {
+                let stage = self.paths.stage(DiskKind::Recycle, disk, tx);
+                (self.paths.incoming_entry(tx, entry), batch, stage, root)
+            } else {
+                let trash = self.paths.trash(DiskKind::Recycle, disk, tx);
+                let staged = trash.join(entry.recycle.recycle_id.as_str());
+                (batch, staged, root, trash)
+            };
+            if parents.insert((dst.clone(), src)) && !publish {
+                mkdir(&dst)?;
             }
-            let source = self.paths.recycled_entry(entry);
-            fs::rename(source, self.paths.trash_entry(op, entry))?;
+            fs::rename(from, to)?;
         }
-        let mut cleanup = Vec::with_capacity(disks.len());
-        for disk in disks {
-            let trash = self.paths.trash(DiskKind::Recycle, disk, op);
-            sync(&trash)?;
-            sync(&self.paths.disk_root(DiskKind::Recycle, disk))?;
-            cleanup.push(trash);
+        for (dst, src) in &parents {
+            sync(dst)?;
+            sync(src)?;
         }
-        Ok(cleanup)
-    }
-
-    pub(super) fn trash_entry(&self, entry: &Recycled, op: &TxId) -> Result<PathBuf> {
-        self.paths.require_recycle_disk(&entry.recycle_disk)?;
-        rename_into(
-            &self.paths.recycled_entry(entry),
-            &self.paths.trash_entry(op, entry),
-        )?;
-        Ok(self.paths.trash(DiskKind::Recycle, &entry.recycle_disk, op))
+        Ok(parents.into_iter().map(|(dst, _)| dst).collect())
     }
 }
