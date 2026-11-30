@@ -44,6 +44,48 @@ fn empty_disks_get_distinct_identities_without_replacing_an_existing_marker() ->
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn disk_path_encoding_is_rejected_before_writing() -> Result<()> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let fixture = Fixture::new()?;
+    let legacy = fixture.0.join(OsStr::from_bytes(b"legacy-\xe9"));
+    let data = legacy.join("data");
+    let recycle = legacy.join("recycle");
+    fs::create_dir_all(&data)?;
+    fs::create_dir(&recycle)?;
+    fs::write(data.join("notes.txt"), b"original")?;
+
+    for result in [
+        scan(&data, "").map(|_| ()),
+        prepare(&data, None, &[]).map(|_| ()),
+        init(&recycle, DiskKind::Recycle).map(|_| ()),
+    ] {
+        let error = result
+            .err()
+            .ok_or_else(|| invalid("预期拒绝非 UTF-8 的磁盘挂载路径"))?;
+        assert!(error.to_string().contains("磁盘目录路径含非 UTF-8"));
+    }
+    assert_eq!(fs::read(data.join("notes.txt"))?, b"original");
+    assert!(!data.join(paths::SYSTEM).exists());
+    assert!(!recycle.join(paths::SYSTEM).exists());
+
+    let usable = fixture.0.join("legacy");
+    fs::rename(legacy, &usable)?;
+    let data = usable.join("data");
+    let recycle = usable.join("recycle");
+    assert_eq!(prepare(&data, None, &[])?.containers, 1);
+    assert_eq!(init(&recycle, DiskKind::Recycle)?.containers, 0);
+    assert!(matches!(scan(&data, "")?.status, Status::Prepared));
+    assert!(matches!(scan(&recycle, "")?.status, Status::Prepared));
+    assert_eq!(
+        fs::read(data.join(".zxs/originals/notes.txt"))?,
+        b"original"
+    );
+    Ok(())
+}
+
 #[test]
 fn directories_inside_a_prepared_disk_cannot_be_new_disk_roots() -> Result<()> {
     let fixture = Fixture::new()?;

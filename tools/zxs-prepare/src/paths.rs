@@ -47,6 +47,12 @@ pub fn root(path: &Path) -> Result<PathBuf> {
     if !path.is_dir() {
         return Err(invalid(format!("请选择已有目录 {}", path.display())));
     }
+    if path.to_str().is_none() {
+        return Err(invalid(format!(
+            "磁盘目录路径含非 UTF-8 名称，请改用 UTF-8 挂载路径 {}",
+            path.display()
+        )));
+    }
     Ok(path)
 }
 

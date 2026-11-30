@@ -26,7 +26,7 @@ cargo build --offline --locked --release
 
 在专用设备上可用 `cargo build --offline --locked --release --no-default-features` 构建仅含 `scan`、`init` 和 `resume` 的版本。
 
-Windows 可双击 `target\release\zxs-prepare.exe`。浏览器打开后输入所选磁盘的挂载目录，例如 `/mnt/disk1`、`/Volumes/disk1` 或 `D:\zxs-s`。
+Windows 可双击 `target\release\zxs-prepare.exe`。浏览器打开后输入所选磁盘的挂载目录，例如 `/mnt/disk1`、`/Volumes/disk1` 或 `D:\zxs-s`。挂载目录的完整路径（含父目录）须使用 UTF-8。
 
 ## 准备空盘
 
