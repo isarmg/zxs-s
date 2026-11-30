@@ -115,7 +115,7 @@ fn run_online(state: State, listen: Option<SocketAddr>, threads: usize) -> Resul
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(threads)
-        .max_blocking_threads(32)
+        .max_blocking_threads(service::BLOCKING_THREADS)
         .build()?;
     let result = runtime.block_on(api::serve(Arc::clone(&state), listen, shutdown()));
     // Keep the disk lock while the runtime waits for blocking I/O and staging cleanup.

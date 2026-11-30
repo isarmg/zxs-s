@@ -56,8 +56,10 @@ impl Bundle {
         let Some(rules) = manifest(&mut zip)? else {
             return Ok(None);
         };
-        let (mut members, size) = inventory(&mut zip)?;
+        let mut members = inventory(&mut zip)?;
         members.retain(|path, member| !rules.ignores(path, member.kind == EntryKind::Directory));
+        // The archive-wide limit was checked above; reserve only the retained data.
+        let size = members.values().map(|member| member.size).sum();
         Ok(Some(Self {
             zip,
             members,
@@ -136,9 +138,7 @@ fn manifest(zip: &mut ZipArchive<impl Read + Seek>) -> Result<Option<Rules>> {
     Ok(Some(Rules::from_bytes(&text)?))
 }
 
-fn inventory(
-    zip: &mut ZipArchive<BufReader<File>>,
-) -> Result<(BTreeMap<LocalPath, ArchiveMember>, u64)> {
+fn inventory(zip: &mut ZipArchive<BufReader<File>>) -> Result<BTreeMap<LocalPath, ArchiveMember>> {
     let mut budget = SizeBudget::new(zip.len())?;
     let mut members = BTreeMap::new();
     let mut known = HashMap::new();
@@ -165,7 +165,7 @@ fn inventory(
             }
         }
     }
-    Ok((members, budget.used))
+    Ok(members)
 }
 
 fn archive_member(
@@ -203,4 +203,40 @@ fn archive_member(
         kind,
     };
     Ok((path, member))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    use super::*;
+    use crate::store::layout::TempDir;
+
+    #[test]
+    fn extraction_reserves_space_only_for_included_files() -> Result<()> {
+        let scratch = TempDir::create(&std::env::temp_dir())?;
+        let archive = scratch.child("manual.zip");
+        let rules = b"*.local\n";
+        let kept = b"project notes";
+        let mut writer = ZipWriter::new(File::create(&archive)?);
+        for (name, bytes) in [
+            (".zxsignore", rules.as_slice()),
+            ("note.txt", kept.as_slice()),
+            ("scratch.local", b"local draft"),
+        ] {
+            writer.start_file(name, SimpleFileOptions::default())?;
+            writer.write_all(bytes)?;
+        }
+        writer.finish()?;
+
+        let mut bundle = Bundle::open(&archive)?.ok_or_else(|| invalid("expected a bundle"))?;
+        assert_eq!(bundle.size, (rules.len() + kept.len()) as u64);
+        let expanded = scratch.child("expanded");
+        bundle.extract(&expanded)?;
+        assert_eq!(fs::read(expanded.join("note.txt"))?, kept);
+        assert!(!expanded.join("scratch.local").exists());
+        Ok(())
+    }
 }

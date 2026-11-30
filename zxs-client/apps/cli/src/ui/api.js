@@ -37,6 +37,8 @@ export async function post(route, data, transfer = null, expectedTarget = null) 
 
 const changesFilePath = patch => Boolean(patch.name || patch.folder);
 const folderKey = path => path.normalize("NFC").toLowerCase().normalize("NFC");
+const showsFileFolders = (app, ...folders) => folders.includes(app.state.folder) ||
+  Boolean($("search").value.trim() || $("filters").elements.tag.value);
 const transferLabels = {
   checkout: "检出", commit: "提交", commit_directory: "提交目录", sync: "同步",
   move_folder: "移动目录", restore: "还原", patch: "更新文件",
@@ -55,10 +57,10 @@ export function api(action, args = {}, expectedTarget = target, { recoverAfterCu
   });
 }
 
-async function update(app, action, args, shouldRefresh = () => true) {
+async function update(app, action, args, shouldRefresh = () => true, refreshMissing = () => true) {
   const origin = target;
   const result = await api(action, args).catch(async error => {
-    if (origin === target && error.status === 404 &&
+    if (origin === target && error.status === 404 && refreshMissing() &&
         ((app.state.view === "files" && ["patch", "recycle", "move_folder"].includes(action)) ||
          (app.state.view === "recycle" && args.id && ["restore", "purge"].includes(action)) ||
          (app.state.view === "workspace" && ["checkout", "commit", "sync_delete"].includes(action)))) {
@@ -294,18 +296,16 @@ export function editTags(app, container) {
     tags.push(...form.getAll("keep_tag").map(index => exact[index]));
     const unique = new Set(tags);
     if (unique.size === container.tags.length && container.tags.every(tag => unique.has(tag))) return;
-    await update(app, "patch", { id: container.container_id, patch: { tags } }, result => {
-      const { view, folder } = app.state;
-      return view === "files" && (folder === container.folder || folder === result.container.folder ||
-        Boolean($("search").value.trim() || $("filters").elements.tag.value));
-    });
+    await update(app, "patch", { id: container.container_id, patch: { tags } }, result =>
+      app.state.view === "files" && showsFileFolders(app, container.folder, result.container.folder));
   } });
 }
 
 export function recycleFile(app, container) {
   dialog("移入回收站", [create("p", `「${container.folder}/${container.name}」将移入回收站，可从回收站还原。`)], {
     label: "移入回收站", danger: true, submit: async () => {
-      if (!await update(app, "recycle", { id: container.container_id })) return;
+      const affectsView = () => app.state.view !== "files" || showsFileFolders(app, container.folder);
+      if (!await update(app, "recycle", { id: container.container_id }, affectsView, affectsView)) return;
       if (app.state.selectedFile?.container_id === container.container_id) app.closeDetail();
       show("已移入回收站。");
     },

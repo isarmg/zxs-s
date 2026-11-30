@@ -112,19 +112,16 @@ impl Remote {
     /// # Errors
     /// Returns an error if the server cannot confirm session revocation.
     pub fn logout(&self) -> Result<()> {
-        let result = self
-            .take_session()
-            .and_then(|token| self.revoke_session(token));
+        // A login can hold the session lock while waiting on this agent.
         self.agent.clone().shutdown();
-        result
+        self.revoke_session(self.take_session()?)
     }
 
     fn revoke_session(&self, token: Option<super::SessionToken>) -> Result<()> {
         let Some(token) = token else {
             return Ok(());
         };
-        let reply = self
-            .agent
+        let reply = ureq::Agent::new_with_config(self.agent.config().clone())
             .delete(format!("{}/sessions/current", self.endpoint()))
             .header("authorization", format!("Bearer {token}"))
             .config()

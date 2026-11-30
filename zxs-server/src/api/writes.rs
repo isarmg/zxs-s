@@ -5,7 +5,8 @@ use zeroize::Zeroizing;
 
 use super::{
     Arc, AxState, Blake3Hash, ContainerId, HeaderMap, Json, METADATA_LIMIT, Path, Query, RecycleId,
-    Response, Result, Shared, StatusCode, VersionNum, blocking, header, invalid, token,
+    Response, Result, Shared, StatusCode, VersionNum, blocking, blocking_change, header, invalid,
+    token,
 };
 use crate::{
     domain::{Commit, Container, Patch, Prune, Recycled, Restore},
@@ -58,7 +59,7 @@ pub async fn prune(
     body: ResultJson<Prune>,
 ) -> Result<StatusCode> {
     let request = checked(body)?;
-    blocking(move || state.prune(&id, request)).await?;
+    blocking_change(state, true, move |state| state.prune(&id, request)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

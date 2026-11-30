@@ -4,7 +4,7 @@ use serde::Deserialize;
 use crate::domain::{Change, Folder, FolderMove, FolderPage, FolderPath};
 
 use super::{
-    AxState, Json, Query, Response, Result, Shared, StatusCode, blocking,
+    AxState, Json, Query, Response, Result, Shared, StatusCode, blocking, blocking_change,
     writes::{ResultJson, checked},
 };
 
@@ -38,7 +38,13 @@ pub async fn relocate(
     request: ResultJson<FolderMove>,
 ) -> Result<Json<Folder>> {
     let movement = checked(request)?;
-    blocking(move || state.move_folder(movement))
+    let cross_disk = movement
+        .from
+        .disk()
+        .ok()
+        .zip(movement.to.disk().ok())
+        .is_some_and(|(from, to)| from != to);
+    blocking_change(state, cross_disk, move |state| state.move_folder(movement))
         .await
         .map(Json)
 }
@@ -55,7 +61,9 @@ pub async fn remove(
     AxState(state): AxState<Shared>,
     Query(input): Query<FolderQuery>,
 ) -> Result<Json<Folder>> {
-    blocking(move || state.remove_folder(input.folder, input.recursive))
-        .await
-        .map(Json)
+    blocking_change(state, input.recursive, move |state| {
+        state.remove_folder(input.folder, input.recursive)
+    })
+    .await
+    .map(Json)
 }

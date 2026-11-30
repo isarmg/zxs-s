@@ -2135,6 +2135,131 @@ test("a delayed tag save preserves the current page and selection in an unrelate
   }
 });
 
+async function checkLateRecycleKeepsAnotherFolder(t, alreadyRecycled) {
+  const other = "disk0/其他目录";
+  const fixture = await startFixture(t, { observeServer(request) {
+    const url = new URL(request.url, "http://localhost");
+    if (request.method === "GET" && url.pathname === "/containers" && url.searchParams.get("folder") === "/" + other) {
+      url.searchParams.set("limit", "1");
+      request.url = url.pathname + url.search;
+    }
+  } });
+  const { browser, entrance, folder, source } = fixture;
+  const { containers: [original] } = await fixture.cliAsync(source, "ls", "/" + folder);
+  await mkdir(join(source, other));
+  for (const name of ["a.txt", "b.txt", "c.txt"]) {
+    const path = other + "/" + name;
+    await writeFile(join(source, path), name);
+    await fixture.cliAsync(source, "commit", path);
+  }
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").click();
+  await row("资料").click();
+  await row(original.name).click();
+  await fileDetails(page, original.name).waitFor();
+  await page.getByRole("row").filter({ has: page.getByRole("button", { name: original.name, exact: true }) })
+    .getByRole("button", { name: "移入回收站", exact: true }).click();
+  if (alreadyRecycled) await fixture.cliAsync(source, "recycle", "move", original.container_id);
+  const finished = await watchDialogSubmit(page);
+  const { response, release } = await holdApiResponse(page, request => request.action === "recycle");
+  try {
+    await dialog.getByRole("button", { name: "移入回收站", exact: true }).click();
+    assert.equal(await response, alreadyRecycled ? 404 : 200);
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await page.locator("#crumbs").getByRole("button", { name: "disk0", exact: true }).click();
+    await row("其他目录").click();
+    await row("a.txt").waitFor();
+    const more = page.getByRole("button", { name: "加载下一页", exact: true });
+    await more.click();
+    await row("b.txt").click();
+    const history = fileDetails(page, "b.txt");
+    await history.waitFor();
+    const lists = requests("list").length;
+
+    release();
+    await finished();
+    assert.equal(requests("list").length, lists);
+    assert.equal(await row("b.txt").getAttribute("aria-current"), "true");
+    assert.ok(await history.isVisible());
+    await page.locator(alreadyRecycled ? "#notice[data-error]" : "#notice:not([data-error])")
+      .getByText(alreadyRecycled ? /移入回收站失败/ : "已移入回收站。").waitFor();
+    await more.click();
+    await row("c.txt").waitFor();
+    assert.ok(await history.isVisible());
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+}
+test("a late recycle receipt leaves another folder's second page and history alone", { timeout: 30_000 },
+  t => checkLateRecycleKeepsAnotherFolder(t, false));
+test("a late missing recycle result leaves another folder's second page and history alone", { timeout: 30_000 },
+  t => checkLateRecycleKeepsAnotherFolder(t, true));
+
+async function checkLateRecycleRefreshesGlobalFilter(t, byTag) {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, source } = fixture;
+  const [original] = fixture.list("/" + folder);
+  const term = byTag ? "全局筛选" : original.name;
+  if (byTag) fixture.cli(source, "patch", original.container_id, "--tags", term);
+  await mkdir(join(source, "disk0/其他目录"));
+  await writeFile(join(source, "disk0/其他目录/另一个文件.txt"), "these bytes stay");
+  await fixture.cliAsync(source, "commit", "disk0/其他目录/另一个文件.txt");
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await row("disk0").click();
+  await row("资料").click();
+  await row(original.name).click();
+  await fileDetails(page, original.name).waitFor();
+  await page.getByRole("row").filter({ has: page.getByRole("button", { name: original.name, exact: true }) })
+    .getByRole("button", { name: "移入回收站", exact: true }).click();
+  const entered = Promise.withResolvers();
+  const publish = Promise.withResolvers();
+  await page.route("**/api", async route => {
+    if (route.request().postDataJSON().action === "recycle") {
+      entered.resolve();
+      await publish.promise;
+    }
+    await route.continue();
+  });
+  try {
+    const finished = await watchDialogSubmit(page);
+    await dialog.getByRole("button", { name: "移入回收站", exact: true }).click();
+    await entered.promise;
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await page.locator("#crumbs").getByRole("button", { name: "disk0", exact: true }).click();
+    await row("其他目录").click();
+    await row("另一个文件.txt").waitFor();
+    const filter = page.locator(byTag ? "#filters [name=tag]" : "#search");
+    await filter.fill(term);
+    await filter.press("Enter");
+    await row(original.name).waitFor();
+    assert.equal(await row(original.name).getAttribute("title"), "/" + folder + "/" + original.name);
+
+    publish.resolve();
+    await finished();
+    await row(original.name).waitFor({ state: "hidden" });
+    await page.locator("#notice").getByText("已移入回收站。", { exact: true }).waitFor();
+    assert.equal(await filter.inputValue(), term);
+  } finally {
+    publish.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+}
+test("a late recycle still refreshes a global file search in another folder", { timeout: 30_000 },
+  t => checkLateRecycleRefreshesGlobalFilter(t, false));
+test("a late recycle still refreshes a global tag filter in another folder", { timeout: 30_000 },
+  t => checkLateRecycleRefreshesGlobalFilter(t, true));
+
 test("a delayed tag save updates the folder the edited file actually moved to", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
