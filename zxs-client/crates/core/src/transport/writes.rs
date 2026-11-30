@@ -112,13 +112,15 @@ impl Remote {
     /// # Errors
     /// Returns an error if the server cannot confirm session revocation.
     pub fn logout(&self) -> Result<()> {
-        let result = self.revoke_session();
+        let result = self
+            .take_session()
+            .and_then(|token| self.revoke_session(token));
         self.agent.clone().shutdown();
         result
     }
 
-    fn revoke_session(&self) -> Result<()> {
-        let Some(token) = self.token() else {
+    fn revoke_session(&self, token: Option<super::SessionToken>) -> Result<()> {
+        let Some(token) = token else {
             return Ok(());
         };
         let reply = self

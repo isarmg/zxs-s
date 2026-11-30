@@ -17,7 +17,7 @@ function setConnection(info, recovering = false) {
   const changed = setTarget(info.target, recovering && !info.server && info.workspace === state.workspace);
   if (changed) {
     state.bundleWarnings = [];
-    resetBusy($("refresh"), $("next"));
+    resetBusy($("refresh"), $("next"), $("sync"), $("submit-local"), $("init-bundle"));
   }
   state.server = info.server;
   state.workspace = info.workspace;
@@ -187,6 +187,11 @@ function browseBusy(node, job) {
   const target = getTarget();
   const browse = browseVersion;
   return busy(node, job, false, () => getTarget() === target && browse === browseVersion);
+}
+
+function workspaceBusy(node, job) {
+  const target = getTarget();
+  return busy(node, job, false, () => getTarget() === target);
 }
 
 function retireBrowse() {
@@ -361,7 +366,7 @@ $("filters").addEventListener("input", () => {
   filterTimer = setTimeout(() => { if (state.view !== "recycle") load(); }, 180);
 });
 $("refresh").addEventListener("click", event => browseBusy(event.currentTarget, refresh));
-$("sync").addEventListener("click", event => busy(event.currentTarget, syncLocal));
+$("sync").addEventListener("click", event => workspaceBusy(event.currentTarget, syncLocal));
 $("next").addEventListener("click", event => browseBusy(event.currentTarget, () => load(true)));
 $("close-detail").addEventListener("click", () => closeDetail(true));
 $("dialog-close").addEventListener("click", dismissDialog);
@@ -370,9 +375,9 @@ $("form-dialog").addEventListener("keydown", event => {
   if (event.isComposing && (event.key === "Enter" || event.key === "Escape")) event.preventDefault();
 });
 $("form-dialog").addEventListener("cancel", event => { event.preventDefault(); dismissDialog(); });
-$("submit-local").addEventListener("click", event => busy(event.currentTarget, () => submitCurrentDirectory(app)));
+$("submit-local").addEventListener("click", event => workspaceBusy(event.currentTarget, () => submitCurrentDirectory(app)));
 $("workspace-location").addEventListener("click", () => selectWorkspace(app));
-$("init-bundle").addEventListener("click", event => busy(event.currentTarget, () => initBundle(app)));
+$("init-bundle").addEventListener("click", event => workspaceBusy(event.currentTarget, () => initBundle(app)));
 $("edit-tags").addEventListener("click", () => editTags(app, state.selectedFile));
 $("purge-all").addEventListener("click", () => purge(app));
 $("account").addEventListener("click", () => switchAccount(app));

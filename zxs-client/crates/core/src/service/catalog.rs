@@ -48,7 +48,7 @@ impl<'a> Catalog<'a> {
             (Some(parent), None) => self.remote.folders(parent)?.folders,
             _ => Vec::new(),
         };
-        let page = if filter.folder.as_ref() == Some(&FolderPath::root()) {
+        let page = if !filter.recursive && filter.folder.as_ref() == Some(&FolderPath::root()) {
             ContainerPage::default()
         } else {
             self.remote.list(filter)?

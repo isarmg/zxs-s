@@ -63,16 +63,21 @@ fn selection(root: &Path, input: &str, mut prefix_bytes: usize) -> Result<String
     let mut source = root.to_owned();
     for part in parts.rev() {
         prefix_bytes += paths::name(part)?.len() + 1;
-        source.push(part);
+        let entry = exact_child(&source, part, path)?;
+        let parent = entry.path();
+        let metadata = entry
+            .metadata()
+            .map_err(|error| paths::path_error(&parent, &error))?;
+        if paths::kind(&metadata) != EntryKind::Directory {
+            return Err(invalid(format!("所选项目的上级不是普通目录 {path}")));
+        }
+        source = parent;
     }
     let name = paths::name(leaf)?;
-    source.push(leaf);
-    let metadata = match fs::symlink_metadata(&source) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(invalid(format!("找不到所选项目 {path}")));
-        }
-        result => result.map_err(|error| paths::path_error(&source, &error))?,
-    };
+    let entry = exact_child(&source, leaf, path)?;
+    let metadata = entry
+        .metadata()
+        .map_err(|error| paths::path_error(&entry.path(), &error))?;
     let kind = paths::kind(&metadata);
     if path.len() != input.len() && kind != EntryKind::Directory {
         return Err(invalid(format!("所选项目不是目录 {input}")));
@@ -83,6 +88,19 @@ fn selection(root: &Path, input: &str, mut prefix_bytes: usize) -> Result<String
     let filename = packed_name(kind, name)?;
     checked_path_bytes(prefix_bytes, &filename, path)?;
     Ok(path.to_owned())
+}
+
+fn exact_child(directory: &Path, name: &str, selected: &str) -> Result<fs::DirEntry> {
+    let path_error = |error| paths::path_error(directory, &error);
+    for entry in fs::read_dir(directory).map_err(path_error)? {
+        let entry = entry.map_err(path_error)?;
+        if entry.file_name() == name {
+            return Ok(entry);
+        }
+    }
+    Err(invalid(format!(
+        "找不到所选项目 {selected}，请使用磁盘上的准确路径拼写"
+    )))
 }
 
 fn checked_path_bytes(prefix_bytes: usize, filename: &str, relative: &str) -> Result<usize> {

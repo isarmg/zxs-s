@@ -152,7 +152,11 @@ impl Ui {
 
     fn remote(&self, profile: Option<Profile>) -> Result<Remote> {
         let mut state = self.lock_auth()?;
-        if state.as_ref().map(|(profile, _)| profile) != profile.as_ref() {
+        if state.as_ref().map(|(profile, _)| profile) != profile.as_ref()
+            || state
+                .as_ref()
+                .is_some_and(|(_, remote)| remote.needs_credentials())
+        {
             check_current_profile(profile.as_ref())?;
             if let Some((_, previous)) = state.take() {
                 let _ = previous.logout();

@@ -36,8 +36,17 @@ impl Remote {
         Ok(())
     }
 
-    pub(super) fn token(&self) -> Option<SessionToken> {
-        self.auth.try_lock().ok()?.token.clone()
+    #[must_use]
+    pub fn needs_credentials(&self) -> bool {
+        self.auth
+            .try_lock()
+            .is_ok_and(|auth| auth.password.is_none() && auth.token.is_none())
+    }
+
+    pub(super) fn take_session(&self) -> Result<Option<SessionToken>> {
+        let mut auth = self.credentials()?;
+        auth.password = None;
+        Ok(auth.token.take())
     }
 
     pub(super) fn current_token(&self, rejected: Option<&SessionToken>) -> Result<SessionToken> {

@@ -223,7 +223,9 @@ export function edit(app, container, bundle) {
     if (!Object.keys(patch).length) return;
     const result = await updateContainer(app, container.container_id, patch, saved => {
       const { view, folder } = app.state;
-      if (view !== "files" || $("search").value.trim() || $("filters").elements.tag.value) return true;
+      if (view === "workspace") return true;
+      if (view !== "files") return false;
+      if ($("search").value.trim() || $("filters").elements.tag.value) return true;
       const current = folderKey(folder), destination = folderKey(saved.container.folder);
       return current === folderKey(container.folder) || current === destination ||
         (patch.folder && destination.startsWith(current + "/"));
@@ -279,8 +281,8 @@ export function editTags(app, container) {
     if (unique.size === container.tags.length && container.tags.every(tag => unique.has(tag))) return;
     await updateContainer(app, container.container_id, { tags }, result => {
       const { view, folder } = app.state;
-      return view !== "files" || folder === container.folder || folder === result.container.folder ||
-        Boolean($("search").value.trim() || $("filters").elements.tag.value);
+      return view === "files" && (folder === container.folder || folder === result.container.folder ||
+        Boolean($("search").value.trim() || $("filters").elements.tag.value));
     });
   } });
 }
@@ -363,7 +365,9 @@ async function commit(app, request, isOpen) {
   try {
     const result = await update(app, "commit", request, receipt => {
       const { view, folder } = app.state;
-      if (receipt?.outcome !== "committed" || view !== "files" || $("search").value.trim() || $("filters").elements.tag.value) return true;
+      if (view === "workspace") return true;
+      if (view !== "files" || receipt?.outcome !== "committed") return false;
+      if ($("search").value.trim() || $("filters").elements.tag.value) return true;
       const current = folderKey(folder), destination = folderKey(receipt.data.container.folder);
       return current === destination || destination.startsWith(current + "/");
     });

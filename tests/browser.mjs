@@ -7,6 +7,23 @@ import { startFixture } from "./browser_fixture.mjs";
 
 const fileDetails = (page, name) => page.getByRole("complementary", { name, exact: true });
 
+test("only a recursive catalog request includes files below the virtual root", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const [file] = fixture.list("/" + fixture.folder);
+  const page = await fixture.browser.newPage();
+  await page.goto(fixture.entrance.href);
+  await page.locator("#rows").getByRole("button", { name: "disk0", exact: true }).waitFor();
+  const result = await page.evaluate(async () => {
+    const { api } = await import("/api.js");
+    const filter = { folder: "/", limit: 100 };
+    const direct = await api("list", { filter });
+    const recursive = await api("list", { filter: { ...filter, recursive: true } });
+    return { direct: direct.containers, recursive: recursive.containers.map(item => item.container_id) };
+  });
+  assert.deepEqual(result.direct, []);
+  assert.ok(result.recursive.includes(file.container_id));
+});
+
 test("workspace submission and restoration show progress and verify file contents", { timeout: 30_000 }, async t => {
   const { browser, entrance, folder, mirror, data } = await startFixture(t, { slowDownloads: true });
   const contents = Buffer.alloc(6 * 1024 * 1024, 42);
@@ -1241,6 +1258,43 @@ async function checkDismissedRename(t, scenario) {
     await page.unrouteAll({ behavior: "wait" });
   }
 }
+
+test("a tag update does not reload the recycle list", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  await page.goto(entrance.href);
+  await button("disk0").click();
+  await button("资料").click();
+  await button(file.name).click();
+  await button("添加标签").click();
+  await dialog.getByRole("textbox", { name: "标签，用逗号分隔" }).fill("新的标签");
+  const finish = await watchDialogSubmit(page);
+  const { response, release } = await holdApiResponse(page, request => request.action === "patch");
+  try {
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    assert.equal(await response, 200);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    const recycle = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === "recycle_list");
+    await button("回收站").click();
+    assert.equal((await recycle).status(), 200);
+    const count = requests("recycle_list").length;
+    release();
+    await finish();
+    assert.equal(requests("recycle_list").length, count, "tag changes do not affect recycled items");
+    assert.ok(fixture.list("/" + folder)[0].tags.includes("新的标签"));
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
 
 test("closing a pending rename shows its failed receipt without reopening the dialog", { timeout: 30_000 },
   t => checkDismissedRename(t));
@@ -4321,6 +4375,7 @@ async function checkLateSync(t, failure = null, changeWorkspace = true) {
       await button("第二个工作区").waitFor();
       await disk.waitFor();
       assert.ok(await warning.isHidden());
+      assert.equal(await sync.isDisabled(), false, "work in the previous workspace must not block this toolbar");
     } else await path.fill(draft);
     const listings = requests("browse_workspace").length;
     release();
@@ -5156,6 +5211,48 @@ test("a late bundle refresh error leaves a newer workspace form alone", { timeou
     assert.ok(await dialog.getByRole("alert").isHidden());
   } finally {
     release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
+test("a late bundle initialization error belongs to the previous workspace", { timeout: 30_000 }, async t => {
+  const { browser, entrance, mirror, root } = await startFixture(t);
+  const name = "旧工作区目录";
+  const other = join(root, "另一工作区");
+  await mkdir(join(mirror, "disk0", name));
+  await mkdir(other);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const captured = Promise.withResolvers(), gate = Promise.withResolvers();
+  await page.route("**/api", async route => {
+    if (route.request().postDataJSON().action !== "init_bundle") return route.continue();
+    captured.resolve();
+    await gate.promise;
+    await route.fulfill({ status: 502, json: { message: "old workspace fixture error" } });
+  });
+  try {
+    await page.goto(entrance.href);
+    await button("工作区").click();
+    await button("disk0").click();
+    await button(name).click();
+    await button("创建 .zxsignore").click();
+    await captured.promise;
+    await button("选择工作区").click();
+    await dialog.getByRole("textbox", { name: "工作区目录" }).fill(other);
+    await button("保存").click();
+    await page.locator("#crumbs").getByRole("button", { name: "另一工作区" }).waitFor();
+    await page.waitForFunction(() => !document.getElementById("form-dialog").open);
+    const oldResponse = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === "init_bundle");
+    gate.resolve();
+    assert.equal((await oldResponse).status(), 502);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.locator("#form-dialog").evaluate(node => node.open && node.textContent), false);
+    assert.ok(await page.locator("#notice").isHidden());
+  } finally {
+    gate.resolve();
     await page.unrouteAll({ behavior: "wait" });
   }
 });

@@ -262,6 +262,22 @@ fn bundle_selection_distinguishes_original_paths_with_equivalent_unicode() -> Re
 }
 
 #[test]
+fn selected_path_spelling_is_checked_before_staging() -> Result<()> {
+    let disk = Fixture::new()?;
+    let output = Fixture::new()?;
+    fs::create_dir_all(disk.0.join("Photos/Trip"))?;
+    fs::write(disk.0.join("ordinary.txt"), b"must not be staged")?;
+    for selected in ["photos/Trip", "Photos/trip"] {
+        let error = crate::build::stage(&disk.0, &output.0, "disk1", &[selected.into()])
+            .err()
+            .ok_or_else(|| crate::invalid("case alias was accepted"))?;
+        assert!(error.to_string().contains(selected));
+        assert_eq!(fs::read_dir(&output.0)?.count(), 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn nested_scan_and_selection_accept_native_separators() -> Result<()> {
     let disk = Fixture::new()?;
     let root = &disk.0;
