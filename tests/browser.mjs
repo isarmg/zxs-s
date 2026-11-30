@@ -3695,6 +3695,25 @@ test("saving unchanged tags preserves tags added elsewhere", { timeout: 30_000 }
   assert.deepEqual(new Set(fixture.list("/" + folder)[0].tags), new Set(["原有", "另一端新增"]));
 });
 
+test("Escape during IME composition keeps the tag filter text", { timeout: 30_000 }, async t => {
+  const { browser, entrance } = await startFixture(t);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  const filter = page.getByRole("textbox", { name: "按标签筛选" });
+  await filter.fill("文档");
+  await filter.press("End");
+  const session = await page.context().newCDPSession(page);
+  await session.send("Input.imeSetComposition", { text: "zhong", selectionStart: 5, selectionEnd: 5 });
+  assert.equal(await filter.inputValue(), "文档zhong");
+  await page.keyboard.press("Escape");
+  assert.equal(await filter.inputValue(), "文档zhong");
+  await session.send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+  assert.equal(await filter.inputValue(), "文档");
+  await page.keyboard.press("Escape");
+  assert.equal(await filter.inputValue(), "");
+});
+
 test("desktop tag filtering keeps saved tags with and without spaces distinct", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;

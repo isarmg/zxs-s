@@ -317,7 +317,7 @@ function moveFocus(event) {
 }
 
 function listKeys(event) {
-  if (shell.inert || $("form-dialog").open || event.altKey || event.metaKey || event.ctrlKey) return;
+  if (event.isComposing || shell.inert || $("form-dialog").open || event.altKey || event.metaKey || event.ctrlKey) return;
   const inField = event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]");
   if (event.key === "Escape") {
     if (state.selectedFile) { event.preventDefault(); closeDetail(true); return; }
