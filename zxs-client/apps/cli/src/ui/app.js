@@ -366,6 +366,9 @@ $("next").addEventListener("click", event => browseBusy(event.currentTarget, () 
 $("close-detail").addEventListener("click", () => closeDetail(true));
 $("dialog-close").addEventListener("click", dismissDialog);
 $("dialog-cancel").addEventListener("click", dismissDialog);
+$("form-dialog").addEventListener("keydown", event => {
+  if (event.isComposing && (event.key === "Enter" || event.key === "Escape")) event.preventDefault();
+});
 $("form-dialog").addEventListener("cancel", event => { event.preventDefault(); dismissDialog(); });
 $("submit-local").addEventListener("click", event => busy(event.currentTarget, () => submitCurrentDirectory(app)));
 $("workspace-location").addEventListener("click", () => selectWorkspace(app));

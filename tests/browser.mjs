@@ -3714,6 +3714,48 @@ test("Escape during IME composition keeps the tag filter text", { timeout: 30_00
   assert.equal(await filter.inputValue(), "");
 });
 
+test("IME confirmation and cancellation keys keep the rename dialog draft", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await button("移动或重命名文件").click();
+  const dialog = page.getByRole("dialog");
+  const name = dialog.getByRole("textbox", { name: "名称", exact: true });
+  await name.fill("改名草稿");
+  await name.press("End");
+  const requests = observeApi(page);
+  const session = await page.context().newCDPSession(page);
+  await session.send("Input.imeSetComposition", { text: "zhong", selectionStart: 5, selectionEnd: 5 });
+  assert.equal(await name.inputValue(), "改名草稿zhong");
+  for (const key of ["Enter", "Escape"]) {
+    await page.keyboard.press(key);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.deepEqual(requests("patch"), []);
+    assert.ok(await dialog.isVisible());
+    assert.equal(await name.inputValue(), "改名草稿zhong");
+  }
+  await session.send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+  assert.equal(await name.inputValue(), "改名草稿");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(requests("patch"), []);
+  assert.equal(fixture.list("/" + folder)[0].name, file.name);
+
+  await button("移动或重命名文件").click();
+  await name.fill("正常保存.txt");
+  await name.press("Enter");
+  await dialog.waitFor({ state: "hidden" });
+  await button("正常保存.txt").waitFor();
+  assert.deepEqual(requests("patch"), [{ action: "patch", id: file.container_id, patch: { name: "正常保存.txt" } }]);
+  assert.equal(fixture.list("/" + folder)[0].name, "正常保存.txt");
+});
+
 test("desktop tag filtering keeps saved tags with and without spaces distinct", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
