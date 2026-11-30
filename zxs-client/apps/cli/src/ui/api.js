@@ -147,7 +147,7 @@ export function selectWorkspace(app) {
   dialog("选择工作区", [
     field("path", "工作区目录", { value: app.state.workspace, required: true, spellcheck: false }),
   ], { label: "保存",
-    submit: form => changeSession(app, "select_workspace", { path: form.get("path") }),
+    submit: (form, isOpen) => changeSession(app, "select_workspace", { path: form.get("path") }, isOpen),
   });
 }
 
@@ -198,10 +198,10 @@ export function connect(app, server = app.state.server) {
   });
 }
 
-async function changeSession(app, action, args) {
+async function changeSession(app, action, args, isOpen = () => true) {
   const origin = target;
   const session = await api(action, args);
-  if (origin !== target) return;
+  if (origin !== target || (session.target === origin?.key && !isOpen())) return;
   const { view, workspace, folder } = app.state;
   if (!app.setConnection(session) && action !== "select_workspace") show("");
   if (action === "select_workspace") return app.select("workspace");

@@ -974,6 +974,60 @@ test("a late workspace selection cannot replace a newer confirmed workspace", { 
   }
 });
 
+test("closing a pending save of the current workspace keeps the newer navigation", { timeout: 30_000 }, async t => {
+  const { browser, entrance, folder, mirror } = await startFixture(t);
+  const draft = "正在编辑.md";
+  const text = "this draft remains local";
+  await rm(join(mirror, folder, ".zxsignore"));
+  await writeFile(join(mirror, folder, draft), text);
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = name => page.locator("#rows").getByRole("button", { name, exact: true });
+  const search = page.getByRole("searchbox", { name: "搜索文件名" });
+  const dialog = page.getByRole("dialog");
+  const current = page.locator("#crumbs [aria-current=location]");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await row("disk0").waitFor();
+
+  const { response, release } = await holdApiResponse(page, ({ action }) => action === "select_workspace",
+    async result => ({ status: result.status(), body: await result.json() }));
+  try {
+    await button("选择工作区").click();
+    assert.equal(await dialog.getByRole("textbox", { name: "工作区目录" }).inputValue(), mirror);
+    const finish = await watchDialogSubmit(page);
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    const saved = await response;
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.workspace, mirror);
+    await page.locator("#dialog-cancel").click();
+    await dialog.waitFor({ state: "hidden" });
+
+    await row("disk0").click();
+    await row("资料").click();
+    await row(draft).waitFor();
+    await search.fill(draft);
+    await page.waitForFunction(() => document.getElementById("table").dataset.view === "bundle");
+    await row(draft).waitFor();
+    const browses = requests("browse_workspace").length;
+
+    release();
+    await finish();
+    assert.equal(await current.textContent(), "资料");
+    assert.equal(await search.inputValue(), draft);
+    assert.equal(requests("browse_workspace").length, browses);
+    assert.ok(await row(draft).isVisible());
+    assert.ok(await dialog.isHidden());
+    assert.equal(await readFile(join(mirror, folder, draft), "utf8"), text);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("refresh updates the selected version and closes details for moved or recycled files", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, source } = fixture;
