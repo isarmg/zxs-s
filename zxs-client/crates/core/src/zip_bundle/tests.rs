@@ -495,6 +495,104 @@ fn backup_preserves_one_source_for_an_untracked_case_alias() -> Result<()> {
 }
 
 #[test]
+fn backup_retires_a_locally_renamed_tracked_member_only_once() -> Result<()> {
+    let stage = TempDir::create(&std::env::temp_dir())?;
+    let root = stage.child("local");
+    fs::create_dir(&root)?;
+    fs::write(root.join(".zxsignore"), b"")?;
+    fs::write(root.join("notes.txt"), b"previous local revision")?;
+    let previous = required_snapshot(&root)?;
+    // A temporary spelling makes the intermediate rename independent of host case rules.
+    fs::rename(root.join("notes.txt"), root.join("temp.txt"))?;
+    fs::rename(root.join("temp.txt"), root.join("Notes.txt"))?;
+    fs::write(root.join("Notes.txt"), b"local draft")?;
+
+    let mut bundle = replacement_bundle(
+        &stage.child("incoming.zip"),
+        &[("notes.txt", b"published revision")],
+    )?;
+    let plan = plan_bundle(
+        &root,
+        &stage.child("expanded"),
+        &mut bundle,
+        Some(&previous),
+        true,
+        None,
+    )?;
+    assert_eq!(
+        plan.files
+            .iter()
+            .filter(|(path, change)| path.key() == "notes.txt" && change.old.is_some())
+            .count(),
+        1
+    );
+    let backup = stage.child("backup");
+    finish_bundle(&root, &plan, Some((&stage, Some(&backup))))?;
+    let mut saved = fs::read_dir(&backup)?;
+    let draft = saved
+        .next()
+        .transpose()?
+        .ok_or_else(|| invalid("no local draft was backed up"))?;
+    assert_eq!(fs::read(draft.path())?, b"local draft");
+    assert!(saved.next().is_none());
+    assert_eq!(fs::read(root.join("notes.txt"))?, b"published revision");
+    Ok(())
+}
+
+#[test]
+fn backup_keeps_untracked_case_aliases_that_change_entry_type() -> Result<()> {
+    let stage = TempDir::create(&std::env::temp_dir())?;
+    let root = stage.child("local");
+    fs::create_dir(&root)?;
+    fs::write(root.join(".zxsignore"), b"")?;
+    let previous = required_snapshot(&root)?;
+    fs::write(root.join("README"), b"local file")?;
+    fs::create_dir(root.join("Data"))?;
+    fs::write(root.join("Data/private.txt"), b"local directory member")?;
+
+    let mut bundle = replacement_bundle(
+        &stage.child("incoming.zip"),
+        &[
+            ("readme/note.txt", b"published directory member"),
+            ("data", b"published file"),
+        ],
+    )?;
+    let plan = plan_bundle(
+        &root,
+        &stage.child("expanded"),
+        &mut bundle,
+        Some(&previous),
+        true,
+        None,
+    )?;
+    let backup = stage.child("backup");
+    finish_bundle(&root, &plan, Some((&stage, Some(&backup))))?;
+    assert_eq!(fs::read(backup.join("README"))?, b"local file");
+    assert_eq!(
+        fs::read(backup.join("Data/private.txt"))?,
+        b"local directory member"
+    );
+    assert_eq!(
+        fs::read(root.join("readme/note.txt"))?,
+        b"published directory member"
+    );
+    assert_eq!(fs::read(root.join("data"))?, b"published file");
+    Ok(())
+}
+
+fn replacement_bundle(archive: &Path, members: &[(&str, &[u8])]) -> Result<Bundle> {
+    let mut zip = ZipWriter::new(File::create(archive)?);
+    let options = SimpleFileOptions::default();
+    zip.start_file(".zxsignore", options)?;
+    for &(name, content) in members {
+        zip.start_file(name, options)?;
+        zip.write_all(content)?;
+    }
+    zip.finish()?;
+    Bundle::open(archive)?.ok_or_else(|| invalid("expected a test bundle"))
+}
+
+#[test]
 fn backup_checks_a_new_directory_alias_before_moving_local_members() -> Result<()> {
     let stage = TempDir::create(&std::env::temp_dir())?;
     let root = stage.child("local");

@@ -104,43 +104,13 @@ pub fn plan_bundle(
             backup_additions,
         )?;
         if backup_additions {
-            let first_added = removal.directories.len();
-            let tracked: HashSet<_> = prior.iter().map(|member| &member.path).collect();
-            let mut replacements = HashMap::<_, Vec<_>>::new();
-            for (index, member) in removal.files.iter().enumerate() {
-                if !tracked.contains(member) {
-                    replacements.entry(member.key()).or_default().push(index);
-                }
-            }
-            'local: for (member, source) in super::rules::inventory(path, &rules)? {
-                let name = member.path;
-                if tracked.contains(&name)
-                    || incoming.ignores(&name, member.kind == EntryKind::Directory)
-                    || (expanded.members.contains_key(&name)
-                        && removal.new_type_replacements.get(&name) != Some(&member.kind))
-                {
-                    continue;
-                }
-                removal.new_type_replacements.remove(&name);
-                match member.kind {
-                    EntryKind::File => {
-                        // Keep the on-disk spelling, not a second name for the same file.
-                        for &index in replacements.get(&name.key()).into_iter().flatten() {
-                            let found = &mut removal.files[index];
-                            if same_existing_path(&checked_join(path, found)?, &source) {
-                                *found = name;
-                                continue 'local;
-                            }
-                        }
-                        removal.files.push(name);
-                    }
-                    EntryKind::Directory => removal.directories.push(name),
-                }
-            }
-            if let Some((missing, _)) = removal.new_type_replacements.first_key_value() {
-                return Err(collision(&checked_join(path, missing)?));
-            }
-            check_new_directory_aliases(path, &removal, first_added, &expanded.members)?;
+            add_local_backups(
+                path,
+                &mut removal,
+                prior,
+                &expanded.members,
+                (&rules, incoming),
+            )?;
         }
         for directory in &removal.replacement_directories {
             require_removable_tree(
@@ -186,6 +156,69 @@ struct Removal {
     directories: Vec<LocalPath>,
     replacement_directories: Vec<LocalPath>,
     new_type_replacements: BTreeMap<LocalPath, EntryKind>,
+}
+
+fn add_local_backups(
+    path: &Path,
+    removal: &mut Removal,
+    prior: &[Member],
+    next: &BTreeMap<LocalPath, EntryKind>,
+    (local, incoming): (&Rules, &Rules),
+) -> Result<()> {
+    let first_added = removal.directories.len();
+    let tracked: HashSet<_> = prior.iter().map(|member| &member.path).collect();
+    let mut replacements = HashMap::<_, Vec<_>>::new();
+    for (index, member) in removal.files.iter().enumerate() {
+        replacements.entry(member.key()).or_default().push(index);
+    }
+    let mut changed_types = HashMap::<_, Vec<_>>::new();
+    for member in removal.new_type_replacements.keys() {
+        changed_types
+            .entry(member.key())
+            .or_default()
+            .push(member.clone());
+    }
+    'local: for (member, source) in super::rules::inventory(path, local)? {
+        let name = member.path;
+        if tracked.contains(&name)
+            || incoming.ignores(&name, member.kind == EntryKind::Directory)
+            || (next.contains_key(&name)
+                && removal.new_type_replacements.get(&name) != Some(&member.kind))
+        {
+            continue;
+        }
+        let key = name.key();
+        if removal.new_type_replacements.remove(&name).is_none() {
+            for alias in changed_types.get(&key).into_iter().flatten() {
+                if removal.new_type_replacements.contains_key(alias)
+                    && same_existing_path(&checked_join(path, alias)?, &source)
+                {
+                    removal.new_type_replacements.remove(alias);
+                    break;
+                }
+            }
+        }
+        match member.kind {
+            EntryKind::File => {
+                // Keep one retirement per physical file, even if a tracked spelling changed.
+                for &index in replacements.get(&key).into_iter().flatten() {
+                    let found = &mut removal.files[index];
+                    if same_existing_path(&checked_join(path, found)?, &source) {
+                        if !tracked.contains(found) {
+                            *found = name;
+                        }
+                        continue 'local;
+                    }
+                }
+                removal.files.push(name);
+            }
+            EntryKind::Directory => removal.directories.push(name),
+        }
+    }
+    if let Some((missing, _)) = removal.new_type_replacements.first_key_value() {
+        return Err(collision(&checked_join(path, missing)?));
+    }
+    check_new_directory_aliases(path, removal, first_added, next)
 }
 
 fn check_new_directory_aliases(

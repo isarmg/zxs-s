@@ -10,8 +10,8 @@ use crate::{
     store::{
         digest,
         layout::{
-            IGNORE_FILE, TempDir, check_unique_name, kind, mount_boundary, move_checked_file,
-            move_new, parent, publish_staged_file, stamp,
+            IGNORE_FILE, TempDir, WORKSPACE_DIR, check_unique_name, kind, mount_boundary,
+            move_checked_file, move_new, parent, publish_staged_file, stamp,
         },
     },
     transport::DownloadVersion,
@@ -106,7 +106,8 @@ impl Workspace {
         let path = &job.install.path;
         let expanded = stage.child("expanded");
         let prior = job.install.prior_here();
-        let saved_backup = self.saved_bundle_backup(&job.install, path)?;
+        let backup_directory = self.bundle_backup_directory(&job.install)?;
+        let saved_backup = self.saved_bundle_backup(&job.install, backup_directory)?;
         let plan = zip_bundle::plan_bundle(
             path,
             &expanded,
@@ -148,7 +149,9 @@ impl Workspace {
             return Err(occupied_path(path));
         }
         let bundle_backup = replacing_members
-            .then(|| saved_backup.map_or_else(|| self.backup_slot(&job.install, path), Ok))
+            .then(|| {
+                saved_backup.map_or_else(|| self.backup_slot(&job.install, backup_directory), Ok)
+            })
             .transpose()?;
         let backup = self.start_publication(
             &job,
@@ -258,12 +261,36 @@ impl Workspace {
         if let Some(retirement) = retirement
             && !report_publication(retirement.apply(), backup)?
         {
+            if job.install.reserves_target() {
+                zip_bundle::remove_empty(&job.install.path)?;
+            }
             if let Some(previous) = &job.install.previous {
                 self.db.save_track(previous, None)?;
             }
             return Err(Error::CheckoutConflict);
         }
         Ok(())
+    }
+
+    fn bundle_backup_directory<'a>(&self, install: &'a Install) -> Result<&'a Path> {
+        let path = &install.path;
+        let recorded_inside = install
+            .interrupted
+            .as_ref()
+            .and_then(|entry| entry.backup.as_deref())
+            .is_some_and(|slot| {
+                !slot.is_absolute()
+                    && self
+                        .layout
+                        .root
+                        .join(slot)
+                        .starts_with(path.join(WORKSPACE_DIR))
+            });
+        if kind(path)? == Some(EntryKind::Directory) && (recorded_inside || mount_boundary(path)?) {
+            Ok(path)
+        } else {
+            parent(path)
+        }
     }
 
     fn saved_bundle_backup(&self, install: &Install, directory: &Path) -> Result<Option<PathBuf>> {
@@ -299,7 +326,7 @@ impl Workspace {
             .as_ref()
             .and_then(|path| path.strip_prefix(&self.layout.root).ok())
             .map(Path::to_path_buf);
-        let reserved = job.install.kind == EntryKind::Directory && !job.install.owns_target();
+        let reserved = job.install.reserves_target();
         let path = &job.install.path;
         if reserved {
             fs::create_dir_all(parent(path)?)?;
@@ -368,6 +395,10 @@ impl Workspace {
 }
 
 impl Install {
+    fn reserves_target(&self) -> bool {
+        self.kind == EntryKind::Directory && !self.owns_target()
+    }
+
     fn verify_file(&self, current: Option<&Blake3Hash>) -> Result<()> {
         let Some(current) = current else {
             return Ok(());

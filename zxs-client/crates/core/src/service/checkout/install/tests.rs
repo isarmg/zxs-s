@@ -117,12 +117,26 @@ fn a_tracked_zip_file_does_not_own_a_directory_that_appears_during_checkout() ->
 
 #[test]
 fn retirement_preserves_an_editor_replacement_without_installing_the_download() -> Result<()> {
+    for (name, occupied) in [
+        ("notes.txt", false),
+        ("moved.zip", false),
+        ("kept.zip", true),
+    ] {
+        check_retirement_rollback(name, occupied)?;
+    }
+    Ok(())
+}
+
+fn check_retirement_rollback(name: &str, occupied: bool) -> Result<()> {
     let temporary = TempDir::create(&std::env::temp_dir())?;
     let root = temporary.child("workspace");
     fs::create_dir(&root)?;
     let workspace = Workspace::open(&root)?;
     let local = "disk1/notes.txt".to_owned().try_into()?;
     let path = workspace.layout.path(&local)?;
+    let target = format!("disk1/{name}").try_into()?;
+    let destination = workspace.layout.path(&target)?;
+    let moving = path != destination;
     fs::create_dir_all(parent(&path)?)?;
     fs::write(&path, b"original")?;
     let remote = Remote::connect("http://127.0.0.1")?;
@@ -133,7 +147,7 @@ fn retirement_preserves_an_editor_replacement_without_installing_the_download() 
         size: None,
     };
     let track = Track {
-        path: local,
+        path: local.clone(),
         endpoint: remote.endpoint().into(),
         container_id: id.clone(),
         version: VersionNum::new(1)?,
@@ -149,11 +163,15 @@ fn retirement_preserves_an_editor_replacement_without_installing_the_download() 
         remote: &remote,
         id,
         install: Install {
-            path: path.clone(),
-            local: track.path.clone(),
+            path: destination.clone(),
+            local: target,
             previous: Some(track),
             source: Some(path.clone()),
-            kind: EntryKind::File,
+            kind: if moving {
+                EntryKind::Directory
+            } else {
+                EntryKind::File
+            },
             choice: Checkout::Sync,
             accept_untracked: false,
             interrupted: None,
@@ -166,6 +184,12 @@ fn retirement_preserves_an_editor_replacement_without_installing_the_download() 
     assert!(retirement.is_some());
     let backup =
         workspace.start_publication(&job, retirement.as_ref().map(|r| r.backup.as_path()))?;
+    if moving {
+        assert!(destination.is_dir());
+        if occupied {
+            fs::write(destination.join("draft.txt"), b"new local file")?;
+        }
+    }
     let edited = path.with_extension("save");
     fs::write(&edited, b"late editor save")?;
     fs::rename(edited, &path)?;
@@ -175,14 +199,205 @@ fn retirement_preserves_an_editor_replacement_without_installing_the_download() 
         Err(Error::CheckoutConflict)
     ));
     assert_eq!(fs::read(&path)?, b"late editor save");
+    if occupied {
+        assert_eq!(fs::read(destination.join("draft.txt"))?, b"new local file");
+    } else if moving {
+        assert!(!destination.try_exists()?);
+    }
     assert!(workspace.db.interrupted_checkout(&job.id)?.is_none());
     assert_eq!(
-        workspace
-            .db
-            .track(&job.install.local)?
-            .map(|track| track.version),
+        workspace.db.track(&local)?.map(|track| track.version),
         Some(VersionNum::new(1)?)
     );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn write_published_bundle(payload: &std::path::Path) -> Result<()> {
+    use std::io::Write as _;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    let mut zip = ZipWriter::new(fs::File::create(payload)?);
+    zip.start_file(".zxsignore", SimpleFileOptions::default())?;
+    zip.start_file("notes.txt", SimpleFileOptions::default())?;
+    zip.write_all(b"published notes")?;
+    zip.finish()?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bundle_on_another_mount_keeps_update_and_retry_backups_beside_it() -> Result<()> {
+    let temporary = TempDir::create(&std::env::temp_dir())?;
+    let root = temporary.child("workspace");
+    fs::create_dir(&root)?;
+    let mut workspace = Workspace::open(&root)?;
+    // Use a distinct known mount without requiring mount permissions.
+    workspace.layout.system = "/proc".into();
+    let remote = Remote::connect("http://127.0.0.1")?;
+    let version_number = VersionNum::new(2)?;
+    for (name, id, retry) in [("update.zip", "a", false), ("resume.zip", "b", true)] {
+        let local = format!("disk1/{name}").try_into()?;
+        let path = workspace.layout.path(&local)?;
+        fs::create_dir_all(&path)?;
+        let stage = workspace.checkout_stage(&path, true)?;
+        let payload = stage.child("payload");
+        write_published_bundle(&payload)?;
+        let version = DownloadVersion {
+            number: version_number,
+            blake3: digest::file(&payload)?,
+            size: None,
+        };
+        let id = ContainerId::parse(id.repeat(32))?;
+        let (previous, interrupted, old_backup) = if retry {
+            let backup = workspace.layout.checkout_backup(parent(&path)?, None)?;
+            fs::write(&backup, b"previous plain ZIP")?;
+            let prior = Track {
+                path: local.clone(),
+                endpoint: remote.endpoint().into(),
+                container_id: id.clone(),
+                version: VersionNum::new(1)?,
+                snapshot: Snapshot::File(stamp(&backup)?),
+                hashes: ContentHashes::File(digest::file(&backup)?),
+                remote_missing: false,
+                mirrored: true,
+                remote_blake3: None,
+                restored_from: None,
+            };
+            workspace.db.save_track(&prior, None)?;
+            let pending = super::InterruptedCheckout {
+                path: local.clone(),
+                container_id: id.clone(),
+                version: version.number,
+                endpoint: remote.endpoint().into(),
+                kind: EntryKind::Directory,
+                mirrored: Some(true),
+                payload_hash: Some(version.blake3.clone()),
+                restored_against: None,
+                backup: backup
+                    .strip_prefix(&workspace.layout.root)
+                    .ok()
+                    .map(Into::into),
+            };
+            workspace.db.start_checkout(&pending)?;
+            (Some(prior), Some(pending), Some(backup))
+        } else {
+            fs::write(path.join(".zxsignore"), b"")?;
+            fs::write(path.join("notes.txt"), b"local draft")?;
+            (None, None, None)
+        };
+        let bundle = super::Bundle::open(&payload)?
+            .ok_or_else(|| super::invalid("expected a directory bundle"))?;
+        let result = workspace.publish_bundle(
+            Publication {
+                remote: &remote,
+                id: id.clone(),
+                install: Install {
+                    path: path.clone(),
+                    local,
+                    source: previous.as_ref().map(|_| path.clone()),
+                    previous,
+                    kind: EntryKind::Directory,
+                    choice: Checkout::Backup,
+                    accept_untracked: !retry,
+                    interrupted,
+                    mirrored: true,
+                },
+                version: &version,
+                restored_against: None,
+            },
+            &stage,
+            bundle,
+        )?;
+        let backup = result
+            .backup
+            .ok_or_else(|| super::invalid("the bundle has no backup"))?;
+        assert_eq!(
+            backup.parent(),
+            Some(root.join("disk1/.zxs/backups").as_path())
+        );
+        assert!(!path.join(".zxs").try_exists()?);
+        assert_eq!(fs::read(path.join("notes.txt"))?, b"published notes");
+        if let Some(saved) = old_backup {
+            assert_eq!(backup, saved);
+            assert_eq!(fs::read(backup)?, b"previous plain ZIP");
+        } else {
+            assert_eq!(fs::read(backup.join("notes.txt"))?, b"local draft");
+        }
+        assert!(workspace.db.interrupted_checkout(&id)?.is_none());
+        super::zip_bundle::plan_retirement(&path, None, true, None)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn interrupted_bundle_reuses_a_previously_embedded_backup_slot() -> Result<()> {
+    let temporary = TempDir::create(&std::env::temp_dir())?;
+    let root = temporary.child("workspace");
+    fs::create_dir(&root)?;
+    let mut workspace = Workspace::open(&root)?;
+    workspace.layout.system = "/proc".into();
+    let local = "disk1/project.zip".to_owned().try_into()?;
+    let path = workspace.layout.path(&local)?;
+    fs::create_dir_all(&path)?;
+    let backup = workspace.layout.checkout_backup(&path, None)?;
+    fs::create_dir(&backup)?;
+    fs::write(backup.join(".zxsignore"), b"# previous rules\n")?;
+    fs::write(backup.join("notes.txt"), b"saved draft")?;
+    let stage = workspace.checkout_stage(&path, true)?;
+    let payload = stage.child("payload");
+    write_published_bundle(&payload)?;
+    let remote = Remote::connect("http://127.0.0.1")?;
+    let version = DownloadVersion {
+        number: VersionNum::new(2)?,
+        blake3: digest::file(&payload)?,
+        size: None,
+    };
+    let id = ContainerId::parse("a".repeat(32))?;
+    let pending = super::InterruptedCheckout {
+        path: local.clone(),
+        container_id: id.clone(),
+        version: version.number,
+        endpoint: remote.endpoint().into(),
+        kind: EntryKind::Directory,
+        mirrored: Some(true),
+        payload_hash: Some(version.blake3.clone()),
+        restored_against: None,
+        backup: backup
+            .strip_prefix(&workspace.layout.root)
+            .ok()
+            .map(Into::into),
+    };
+    workspace.db.start_checkout(&pending)?;
+    let bundle = super::Bundle::open(&payload)?
+        .ok_or_else(|| super::invalid("expected a directory bundle"))?;
+    let result = workspace.publish_bundle(
+        Publication {
+            remote: &remote,
+            id: id.clone(),
+            install: Install {
+                path: path.clone(),
+                local,
+                source: None,
+                previous: None,
+                kind: EntryKind::Directory,
+                choice: Checkout::Backup,
+                accept_untracked: false,
+                interrupted: Some(pending),
+                mirrored: true,
+            },
+            version: &version,
+            restored_against: None,
+        },
+        &stage,
+        bundle,
+    )?;
+    assert_eq!(result.backup.as_deref(), Some(backup.as_path()));
+    assert_eq!(fs::read(backup.join(".zxsignore"))?, b"# previous rules\n");
+    assert_eq!(fs::read(backup.join("notes.txt"))?, b"saved draft");
+    assert_eq!(fs::read(path.join("notes.txt"))?, b"published notes");
+    assert!(workspace.db.interrupted_checkout(&id)?.is_none());
     Ok(())
 }
 
