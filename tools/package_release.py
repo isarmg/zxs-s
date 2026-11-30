@@ -75,8 +75,9 @@ def package(target, product):
     suffix = ".zip" if target == WINDOWS else ".tar.gz"
     archive = ROOT / "dist" / f"{stem}{suffix}"
     archive.parent.mkdir(exist_ok=True)
-    with TemporaryDirectory(prefix="zxs-release-") as work:
-        metadata = Path(work) / "BUILD.txt"
+    with TemporaryDirectory(prefix=".zxs-release-", dir=archive.parent) as work:
+        staged = Path(work) / archive.name
+        metadata = staged.with_name("BUILD.txt")
         metadata.write_text(
             f"version={version}\ncommit={output('git', 'rev-parse', 'HEAD')}\n"
             f"target={target}\ncompiler={output('rustc', '--version')}\n",
@@ -86,7 +87,12 @@ def package(target, product):
         files.append((metadata, metadata.name))
         members = [(file, f"{stem}/{name}", 0o755 if file == program else 0o644)
                    for file, name in files]
-        write_archive(archive, members, target == WINDOWS)
+        write_archive(staged, members, target == WINDOWS)
+        try:
+            shutil.copymode(archive, staged)
+        except FileNotFoundError:
+            pass  # A first write already has the normal creation mode.
+        staged.replace(archive)
     print(archive.name)
 
 

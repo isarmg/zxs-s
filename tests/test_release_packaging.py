@@ -7,6 +7,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from tools import package_release as release
 
@@ -45,11 +46,49 @@ class ReleasePackaging(unittest.TestCase):
                     release.package(target, "prepare")
                     archive, = (root / "dist").iterdir()
                     first = archive.read_bytes()
+                    if os.name == "posix":
+                        archive.chmod(0o600)
                     os.utime(program, (1_234_567_890, 1_234_567_890))
                     os.utime(readme, (1_234_567_891, 1_234_567_891))
                     release.package(target, "prepare")
                     self.assertEqual(first, archive.read_bytes())
+                    if os.name == "posix":
+                        self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
                     if target == release.LINUX:
                         with tarfile.open(archive) as contents:
                             self.assertEqual(contents.getmembers()[0].mode, 0o755)
                             self.assertEqual(contents.getmembers()[1].mode, 0o644)
+                    else:
+                        with ZipFile(archive) as contents:
+                            modes = [entry.external_attr >> 16 & 0o777 for entry in contents.infolist()[:2]]
+                            self.assertEqual(modes, [0o755, 0o644])
+
+    def test_failed_write_keeps_previous_archive_and_leaves_no_new_one(self):
+        for target in (release.LINUX, release.WINDOWS):
+            with self.subTest(target=target), TemporaryDirectory() as directory:
+                root = Path(directory)
+                project = root / release.PREPARE
+                project.mkdir(parents=True)
+                (project / "README.md").write_bytes(b"preparation manual")
+                license_file = root / "LICENSE"
+                license_file.write_bytes(b"license")
+                program = root / ("zxs-prepare.exe" if target == release.WINDOWS else "zxs-prepare")
+                program.write_bytes(b"fixture binary")
+                with (patch.object(release, "ROOT", root),
+                      patch.object(release, "version_of", return_value="0.1.5"),
+                      patch.object(release, "binary", return_value=program),
+                      patch.object(release, "output", return_value="fixture build"),
+                      patch.dict(os.environ, {"GITHUB_REF_TYPE": "branch"})):
+                    release.package(target, "prepare")
+                    dist = root / "dist"
+                    archive, = dist.iterdir()
+                    previous = archive.read_bytes()
+                    license_file.unlink()
+                    with self.assertRaises(FileNotFoundError):
+                        release.package(target, "prepare")
+                    self.assertEqual(archive.read_bytes(), previous)
+                    self.assertEqual(list(dist.iterdir()), [archive])
+                    archive.unlink()
+                    with self.assertRaises(FileNotFoundError):
+                        release.package(target, "prepare")
+                    self.assertEqual(list(dist.iterdir()), [])
