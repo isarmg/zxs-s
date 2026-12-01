@@ -1916,7 +1916,8 @@ class WorkspaceBehavior(ServerCase):
                             sleep(.01)
                     finally:
                         process.kill()
-                        process.wait()
+                        # The CLI also holds this pipe. Wait for its exit and workspace lock release.
+                        process.communicate(timeout=10)
                 self.assertFalse(manifest.exists())
                 def state():
                     return next(row for row in t.cli(t.b, "status")["entries"] if row["container_id"] == cid)
