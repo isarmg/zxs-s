@@ -91,7 +91,7 @@ fn disconnect_revokes_an_established_session() -> Result<()> {
             drop(login);
 
             let (mut logout, head) = request(&listener)?;
-            assert!(head.starts_with("DELETE /sessions HTTP/1.1\r\n"));
+            assert!(head.starts_with("DELETE /sessions/current HTTP/1.1\r\n"));
             assert!(head.lines().any(|line| {
                 line.split_once(": ").is_some_and(|(name, value)| {
                     name.eq_ignore_ascii_case("authorization")

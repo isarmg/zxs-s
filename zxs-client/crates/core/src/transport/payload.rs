@@ -1,8 +1,8 @@
 use std::{fs::File, io, path::Path};
 
 use super::{
-    Blake3Hash, Body, Container, ContainerId, Read, Remote, Response, Result, Version, VersionNum,
-    invalid, progress::TransferDirection, remote_error,
+    Blake3Hash, Body, ContainerId, Read, Remote, Response, Result, Version, VersionNum, invalid,
+    progress::TransferDirection, remote_error,
 };
 use crate::store::digest;
 
@@ -10,16 +10,6 @@ pub(crate) struct DownloadVersion {
     pub number: VersionNum,
     pub blake3: Blake3Hash,
     pub size: Option<u64>,
-}
-
-impl From<&Container> for DownloadVersion {
-    fn from(container: &Container) -> Self {
-        Self {
-            number: container.latest_version,
-            blake3: container.latest_blake3.clone(),
-            size: None,
-        }
-    }
 }
 
 impl From<&Version> for DownloadVersion {

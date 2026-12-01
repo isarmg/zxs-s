@@ -13,7 +13,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde_json::json;
 
@@ -61,12 +61,15 @@ pub fn router(state: Shared) -> Router {
             "/containers/{id}",
             get(detail).patch(writes::patch).delete(writes::recycle),
         )
+        .route("/containers/{id}/prune", post(writes::prune))
+        .route("/containers/{id}/versions", post(writes::upload))
         .route(
             "/containers/{id}/versions/{version}/payload",
             get(payload::send),
         )
         .route("/recycle", get(recycle).delete(writes::purge))
-        .route("/recycle/{id}", post(writes::restore).delete(writes::purge))
+        .route("/recycle/{id}", delete(writes::purge))
+        .route("/recycle/{id}/restore", post(writes::restore))
         .route(
             "/folders",
             get(folders::list)
@@ -79,7 +82,8 @@ pub fn router(state: Shared) -> Router {
             authenticate,
         ));
     Router::new()
-        .route("/sessions", post(writes::login).delete(writes::logout))
+        .route("/sessions", post(writes::login))
+        .route("/sessions/current", delete(writes::logout))
         .merge(protected)
         .layer(DefaultBodyLimit::max(METADATA_LIMIT))
         .with_state(state)

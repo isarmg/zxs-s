@@ -1,6 +1,5 @@
 """Check native desktop checkout and historical restore with a portable HTTP fixture."""
 
-from base64 import urlsafe_b64decode
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
@@ -56,9 +55,6 @@ class Fixture(BaseHTTPRequestHandler):
         if self.path == "/sessions":
             self.reply(201, {"token": TOKEN})
         elif self.path == "/containers" and self.server.capture_upload:
-            params = json.loads(urlsafe_b64decode(self.headers["Zxs-Params"] + "==="))
-            if params.get("op") != "create":
-                return self.reply(400)
             self.server.upload = payload
             digest = "ee7677531d68017ef5a1073e6568048cc4887863471d600fad097ad5257ebbba"
             name = "portability.zip"
@@ -70,7 +66,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply(405)
 
     def do_DELETE(self):
-        if self.path != "/sessions":
+        if self.path != "/sessions/current":
             self.server.writes.append(self.path)
         self.reply(204)
 

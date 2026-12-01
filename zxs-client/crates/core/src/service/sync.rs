@@ -343,7 +343,11 @@ impl Workspace {
             destination: None,
             choice: Checkout::ReplaceExisting,
         };
-        let version = DownloadVersion::from(container);
+        let version = DownloadVersion {
+            number: container.latest_version,
+            blake3: container.latest_blake3.clone(),
+            size: None,
+        };
         let installed = self.checkout_selected(
             remote,
             request,

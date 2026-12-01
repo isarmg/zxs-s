@@ -160,8 +160,7 @@ class Test:
         return conn
 
     def prune(self, cid, first, latest, previous, status=204):
-        return self.http("PATCH", f"/containers/{cid}", status, {
-            "op": "prune",
+        return self.http("POST", f"/containers/{cid}/prune", status, {
             "first_retained_version": first,
             "expected_latest_version": latest,
             "expected_first_retained_version": previous,
@@ -184,17 +183,6 @@ def upload_headers(params, digest=None):
     return headers
 
 
-def is_upload(request, container_id=None):
-    if request.command != "POST" or request.path != "/containers":
-        return False
-    encoded = request.headers.get("Zxs-Params")
-    if encoded is None:
-        return False
-    params = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
-    op = "create" if container_id is None else "append"
-    return params.get("op") == op and params.get("container_id") == container_id
-
-
 def session_and_versions(t):
     t.http("GET", "/containers", 401, authenticated=False)
     t.http("POST", "/sessions", 401, {"password": "wrong"})
@@ -206,7 +194,7 @@ def session_and_versions(t):
     assert set(json.loads((t.config / "profile.json").read_bytes())) == {"endpoint", "password"}
     source = t.a / "demo.txt"
     source.write_bytes(b"abc")
-    params = {"op": "create", "folder": "/disk1/文档", "name": "demo.txt", "tags": ["work"]}
+    params = {"folder": "/disk1/文档", "name": "demo.txt", "tags": ["work"]}
     first = t.cli(t.a, "commit", source, "--folder", "/disk1/文档", "--tag", "work")["data"]
     cid = first["container"]["container_id"]
     version = first["version"]
@@ -246,15 +234,15 @@ def session_and_versions(t):
         t.cli(t.c, "login", endpoint)
         result = t.cli(t.c, "commit", "pull.txt", "--on-conflict", "pull")
     t.cli(t.c, "login", t.endpoint)
-    assert history_reads == []
+    assert history_reads == [f"/containers/{cid}"]
     assert result["outcome"] == "pulled"
     assert Path(result["data"]["backup"]).read_text() == "save this edit"
     assert (t.c / "pull.txt").read_text() == "version three"
     restored = t.cli(t.b, "checkout", cid, "--version", 1)
     assert restored["restored_from"] == 1
     assert t.cli(t.b, "commit", "stale.txt")["data"]["version"]["version"] == 4
-    t.http("POST", "/containers", 400, b"",
-           upload_headers({"op": "append", "container_id": cid, "expected_version": 4, "revert_to_version": 1}))
+    t.http("POST", f"/containers/{cid}/versions", 400, b"",
+           upload_headers({"expected_version": 4, "revert_to_version": 1}))
     renamed = t.cli(t.b, "patch", cid, "--name", "发布.txt", "--folder", "/disk1/文档/已归档")
     assert renamed["name"] == "发布.txt" and renamed["container_id"] == cid
     updated = t.cli(t.b, "patch", cid, "--tags", "work,archive")
@@ -312,7 +300,7 @@ def payload_and_recycle(t, cid):
 
 def physical_namespace(t):
     def create(folder, name, status):
-        params = {"op": "create", "folder": folder, "name": name}
+        params = {"folder": folder, "name": name}
         return t.http("POST", "/containers", status, b"",
                       upload_headers(params, EMPTY_HASH))[0]
 
@@ -383,7 +371,7 @@ def multiblock_payload(t):
 def upload_integrity_and_retry(t):
     folder = "/disk1/传输核验"
     name = "payload.bin"
-    params = {"op": "create", "folder": folder, "name": name}
+    params = {"folder": folder, "name": name}
     originals = t.data / "disk1/传输核验" / name
     staging = t.data / "disk1/.zxs/staging"
     before = set(staging.iterdir())
@@ -396,14 +384,14 @@ def upload_integrity_and_retry(t):
     first, _ = t.http("POST", "/containers", 201, b"first payload", upload_headers(params))
     cid = first["container"]["container_id"]
     endpoint = f"/containers/{cid}"
-    append = {"op": "append", "container_id": cid, "expected_version": 1}
-    t.http("POST", "/containers", 400, b"second payload", upload_headers(append, EMPTY_HASH))
+    append = {"expected_version": 1}
+    t.http("POST", f"{endpoint}/versions", 400, b"second payload", upload_headers(append, EMPTY_HASH))
     assert t.http("GET", endpoint, 200)[0]["versions"] == [first["version"]]
     assert (originals / "v000001" / name).read_bytes() == b"first payload"
     assert not (originals / "v000002").exists()
     assert set(staging.iterdir()) == before
 
-    second, _ = t.http("POST", "/containers", 201, b"second payload", upload_headers(append))
+    second, _ = t.http("POST", f"{endpoint}/versions", 201, b"second payload", upload_headers(append))
     assert second["version"]["version"] == 2
     assert t.http("GET", f"{endpoint}/versions/2/payload", 200)[0] == b"second payload"
 
@@ -511,11 +499,11 @@ def requested_page_sizes_and_tags(t):
     folder = "/disk1/page-size"
     tags = [f"tag-{index:03}" for index in range(130)] + ["长" * 130, "", "with spaces"]
     for index in range(205):
-        params = {"op": "create", "folder": folder, "name": f"{index:03}.txt", "tags": tags if index == 0 else []}
+        params = {"folder": folder, "name": f"{index:03}.txt", "tags": tags if index == 0 else []}
         container = t.http("POST", "/containers", 201, b"", upload_headers(params))[0]["container"]
         if index == 0:
             assert container["tags"] == sorted(set(tags))
-            changed = t.http("PATCH", f"/containers/{container['container_id']}", 200, {"op": "edit", "tags": tags})[0]
+            changed = t.http("PATCH", f"/containers/{container['container_id']}", 200, {"tags": tags})[0]
             assert changed["tags"] == sorted(set(tags))
     page = t.cli(t.a, "ls", folder, "--limit", 202)
     assert len(page["containers"]) == 202 and page["next_cursor"]
@@ -529,7 +517,7 @@ def requested_page_sizes_and_tags(t):
 
 
 def recovery(t, cid):
-    broken = t.partial({"op": "create", "folder": "/disk1", "name": "crash.bin"}, 100_000_000)
+    broken = t.partial({"folder": "/disk1", "name": "crash.bin"}, 100_000_000)
     broken.send(b"x" * 128_000)
     for i in range(100):
         if any((t.data / "disk1/.zxs/staging").rglob("crash.bin")):
@@ -632,12 +620,12 @@ def proxy_requests(port, forward, read_body=None):
 
 
 @contextmanager
-def lose_reply(port):
+def lose_reply(port, path="/containers"):
     lost = False
 
     def forward(request, response, _):
         nonlocal lost
-        if is_upload(request) and response.status == 201 and not lost:
+        if request.path == path and request.command == "POST" and response.status == 201 and not lost:
             lost = True
             return False
         return True
@@ -693,10 +681,10 @@ def sessions(t):
         assert stat.S_IMODE((t.config / "profile.json").stat().st_mode) == 0o600
     assert t.login_session() != old
     t.http("GET", "/containers", 200)
-    t.http("DELETE", "/sessions", 204)
-    t.http("DELETE", "/sessions", 401)
+    t.http("DELETE", "/sessions/current", 204)
+    t.http("DELETE", "/sessions/current", 401)
     t.http("GET", "/containers", 401)
-    t.http("DELETE", "/sessions", 401,
+    t.http("DELETE", "/sessions/current", 401,
            headers={"Authorization": "Bearer " + "0" * 64}, authenticated=False)
     fresh, _ = t.http("POST", "/sessions", 201, {"password": PASSWORD})
     assert fresh["token"] != t.token and set(fresh) == {"token"}
@@ -913,9 +901,9 @@ def concurrent_uploads(t):
     cid = first["container_id"]
 
     def append_during(expected, change, status):
-        headers = upload_headers({"op": "append", "container_id": cid, "expected_version": expected})
+        headers = upload_headers({"expected_version": expected})
         with context_connection(t.port) as connection:
-            connection.putrequest("POST", "/containers")
+            connection.putrequest("POST", f"/containers/{cid}/versions")
             for name, value in headers.items():
                 connection.putheader(name, value)
             connection.putheader("Authorization", f"Bearer {t.token}")

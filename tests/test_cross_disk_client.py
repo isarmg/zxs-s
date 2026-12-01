@@ -89,19 +89,13 @@ class CrossDiskClient(ServerCase):
         old = self.create("/disk1", "report.txt", b"contents")["container"]["container_id"]
         replies = []
 
-        def read_body(request, length):
-            body = request.rfile.read(length)
-            if request.command == "PATCH":
-                request.editing = json.loads(body).get("op") == "edit"
-            return body
-
         def disconnect(request, response, message):
-            if request.command == "PATCH" and request.path == f"/containers/{old}" and request.editing:
+            if request.command == "PATCH" and request.path == f"/containers/{old}":
                 replies.append((response.status, json.loads(message)))
                 return False
             return True
 
-        with proxy_requests(t.port, disconnect, read_body) as endpoint:
+        with proxy_requests(t.port, disconnect) as endpoint:
             t.cli(t.b, "login", endpoint)
             local = t.b / t.cli(t.b, "checkout", old)["local"]
             receipt, _ = self.patch(old, "--folder", "/disk2", expected=1)

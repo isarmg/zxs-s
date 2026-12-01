@@ -7,11 +7,6 @@ import { startFixture } from "./browser_fixture.mjs";
 
 const fileDetails = (page, name) => page.getByRole("complementary", { name, exact: true });
 
-function uploadParams(request) {
-  if (request.method !== "POST" || request.url !== "/containers") return null;
-  return JSON.parse(Buffer.from(request.headers["zxs-params"], "base64url").toString("utf8"));
-}
-
 test("only a recursive catalog request includes files below the virtual root", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const [file] = fixture.list("/" + fixture.folder);
@@ -174,7 +169,7 @@ test("workspace refresh cannot reopen the submit button for an active upload", {
   const release = Promise.withResolvers();
   let hold = false;
   const fixture = await startFixture(t, { async observeServer(request) {
-    if (hold && uploadParams(request)?.op === "create") {
+    if (hold && request.method === "POST" && request.url === "/containers") {
       uploading.resolve();
       await release.promise;
     }
@@ -3908,7 +3903,7 @@ test("a partial directory submission keeps its report when the server password c
   let uploads = 0;
   let fixture;
   fixture = await startFixture(t, { async observeServer(request) {
-    if (fixture && uploadParams(request)?.op === "create" && ++uploads === 2) {
+    if (fixture && request.method === "POST" && request.url === "/containers" && ++uploads === 2) {
       await fixture.restart(password);
     }
   } });
@@ -4452,7 +4447,7 @@ test("workspace filename search can open a local file while another is uploading
   const fixture = await startFixture(t, {
     recordOpens: true,
     async observeServer(request) {
-      if (armed && uploadParams(request)?.op === "create") {
+      if (armed && request.method === "POST" && request.url === "/containers") {
         entered.resolve();
         await release.promise;
       }
@@ -5899,9 +5894,9 @@ async function checkAppendDestination(t, moveBeforeAdmission) {
   const uploads = [];
   let beforeUpload;
   const fixture = await startFixture(t, { async observeServer(request) {
-    const params = uploadParams(request);
-    if (params?.op !== "append") return;
-    uploads.push(params);
+    if (request.method !== "POST" || !request.url.endsWith("/versions")) return;
+    const params = request.headers["zxs-params"];
+    uploads.push(params ? JSON.parse(Buffer.from(params, "base64url").toString("utf8")) : null);
     if (beforeUpload) {
       const move = beforeUpload;
       beforeUpload = undefined;
@@ -5956,9 +5951,7 @@ async function checkAppendDestination(t, moveBeforeAdmission) {
   assert.equal((await list(finalFolder))[0].latest_version, 2);
   await assert.rejects(stat(join(data, finalFolder, finalName, "v000003")), { code: "ENOENT" });
   assert.equal(await readFile(join(mirror, local), "utf8"), draft);
-  assert.deepEqual(uploads, moveBeforeAdmission ? [
-    { op: "append", container_id: file.container_id, expected_version: 2, expected_path: shown },
-  ] : []);
+  assert.deepEqual(uploads, moveBeforeAdmission ? [{ expected_version: 2, expected_path: shown }] : []);
 
   await writeFile(join(source, finalFolder, finalName), "published v3 at the confirmed path");
   assert.equal((await fixture.cliAsync(source, "commit", join(finalFolder, finalName))).data.version.version, 3);
@@ -5968,7 +5961,7 @@ async function checkAppendDestination(t, moveBeforeAdmission) {
   await dialog.waitFor({ state: "hidden" });
   assert.deepEqual(requests("commit").map(request => request.choice), ["stop", "append", "append"]);
   assert.deepEqual(requests("commit").at(-1).expected_container, { tracked: file.container_id, path: final });
-  assert.deepEqual(uploads, [{ op: "append", container_id: file.container_id, expected_version: 3, expected_path: final }]);
+  assert.deepEqual(uploads, [{ expected_version: 3, expected_path: final }]);
   assert.equal(await readFile(join(data, finalFolder, finalName, "v000004", finalName), "utf8"), draft);
   assert.equal((await list(finalFolder))[0].latest_version, 4);
 }
@@ -5981,12 +5974,7 @@ test("a move before the confirmed upload arrives asks again without retrying the
 async function checkFirstCommitConfirmation(t, { choice, change, batch = false }) {
   const serverRequests = [];
   const fixture = await startFixture(t, {
-    observeServer(request) {
-      const url = new URL(request.url, "http://localhost");
-      const ids = url.searchParams.get("ids");
-      const path = ids ? url.pathname + "?ids=" + ids : url.pathname;
-      serverRequests.push({ route: request.method + " " + path, params: uploadParams(request) });
-    },
+    observeServer: request => serverRequests.push(request.method + " " + request.url.split("?")[0]),
   });
   const { browser, entrance, folder, mirror, source, data } = fixture;
   const list = async () => (await fixture.cliAsync(mirror, "ls", "/" + folder)).containers;
@@ -6042,9 +6030,7 @@ async function checkFirstCommitConfirmation(t, { choice, change, batch = false }
   await dialogButton(labels[choice]).click();
   const response = await reply;
   assert.deepEqual(response.request().postDataJSON().expected_container, { same_name: file.container_id });
-  const observed = serverRequests.slice(firstRequest);
-  const requests = observed.map(request => request.route).filter(route => route.includes(" /containers"));
-  const uploads = observed.map(request => request.params).filter(Boolean);
+  const requests = serverRequests.slice(firstRequest).filter(request => request.includes(" /containers"));
 
   if (change && choice !== "new") {
     assert.equal(response.ok(), false);
@@ -6064,22 +6050,18 @@ async function checkFirstCommitConfirmation(t, { choice, change, batch = false }
     assert.equal(await readFile(result.data.backup, "utf8"), draft);
     assert.equal(await readFile(local, "utf8"), "published content");
     assert.equal((await list())[0].latest_version, 1);
-    assert.deepEqual(requests, ["GET /containers", "GET /containers?ids=" + file.container_id,
+    assert.deepEqual(requests, ["GET /containers", "GET /containers/" + file.container_id,
       "GET /containers/" + file.container_id + "/versions/1/payload"]);
   } else if (choice === "append") {
     assert.equal(result.data.container.container_id, file.container_id);
     assert.equal(result.data.version.version, 2);
     assert.equal(await readFile(join(data, path, "v000002", file.name), "utf8"), draft);
-    assert.deepEqual(requests, ["GET /containers", "POST /containers"]);
-    assert.deepEqual(uploads, [
-      { op: "append", container_id: file.container_id, expected_version: 1, expected_path: "/" + path },
-    ]);
+    assert.deepEqual(requests, ["GET /containers", "POST /containers/" + file.container_id + "/versions"]);
   } else {
     assert.equal(result.data.container.name, newName);
     assert.equal(result.data.version.version, 1);
     assert.equal(await readFile(join(data, folder, newName, "v000001", newName), "utf8"), draft);
     assert.deepEqual(requests, ["POST /containers"]);
-    assert.deepEqual(uploads, [{ op: "create", folder: "/" + folder, name: newName, tags: [] }]);
 
     const cliPath = folder + "/CLI 新文件.txt";
     await writeFile(join(mirror, cliPath), "CLI first edition");

@@ -42,7 +42,7 @@ class ServerCase(TestCase):
         self.zxs.login_session()
 
     def create(self, folder, name, data=b"", tags=()):
-        headers = upload_headers({"op": "create", "folder": folder, "name": name, "tags": list(tags)})
+        headers = upload_headers({"folder": folder, "name": name, "tags": list(tags)})
         return self.zxs.http("POST", "/containers", 201, data, headers)[0]
 
     def listing(self, status=200, **filters):
@@ -52,5 +52,5 @@ class ServerCase(TestCase):
         return self.zxs.http("GET", f"/containers/{container_id}", 200)[0]
 
     def append(self, container_id, expected, data):
-        return self.zxs.http("POST", "/containers", 201, data,
-                             upload_headers({"op": "append", "container_id": container_id, "expected_version": expected}))[0]
+        return self.zxs.http("POST", f"/containers/{container_id}/versions", 201, data,
+                             upload_headers({"expected_version": expected}))[0]

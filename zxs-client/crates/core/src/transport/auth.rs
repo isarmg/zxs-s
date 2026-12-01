@@ -83,7 +83,7 @@ impl Remote {
 
     fn revoke_session(&self, token: &SessionToken) -> Result<()> {
         let response = ureq::Agent::new_with_config(self.agent.config().clone())
-            .delete(format!("{}/sessions", self.endpoint))
+            .delete(format!("{}/sessions/current", self.endpoint))
             .header("authorization", format!("Bearer {token}"))
             .config()
             .timeout_global(Some(Duration::from_secs(2)))
@@ -247,7 +247,7 @@ mod tests {
                 body.len()
             )?;
             let (mut revoke, head) = request(&listener)?;
-            assert!(head.starts_with("DELETE /sessions HTTP/1.1\r\n"));
+            assert!(head.starts_with("DELETE /sessions/current HTTP/1.1\r\n"));
             assert!(
                 head.lines()
                     .filter_map(|line| line.split_once(": "))

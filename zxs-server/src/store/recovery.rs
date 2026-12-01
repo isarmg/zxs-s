@@ -75,14 +75,7 @@ impl Store {
             Change::Publish { commit } if commit.version.number == VersionNum::FIRST => {
                 (&commit.container, VersionNum::FIRST)
             }
-            Change::Publish { commit } => {
-                let c = &commit.container;
-                let previous = require_container(&self.paths.container(c), &c.id)?;
-                if commit.version.number != previous.latest_version.next()? {
-                    return Err(Error::Recovery);
-                }
-                (c, previous.first_retained_version)
-            }
+            Change::Publish { commit } => (&commit.container, self.retained(&commit.container)?),
             Change::Patch {
                 previous,
                 container,
@@ -281,6 +274,10 @@ impl Store {
             self.install_pointer(&tree, c)?;
             rename_into(&tree, &path)
         } else {
+            let old = require_container(&path, &c.id)?;
+            if commit.version.number != old.latest_version.next()? {
+                return Err(Error::Recovery);
+            }
             rename_into(&version, &Layout::version(&path, commit.version.number))?;
             self.install_pointer(&path, c)
         }

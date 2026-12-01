@@ -183,7 +183,11 @@ impl Db {
     }
 
     pub fn has_folder(&self, folder: &FolderPath) -> Result<bool> {
-        paths::folder_exists(&*self.read()?, folder)
+        match self.require_folder(folder) {
+            Ok(()) => Ok(true),
+            Err(Error::Missing(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn subtree_containers(&self, folder: &FolderPath) -> Result<Vec<Container>> {

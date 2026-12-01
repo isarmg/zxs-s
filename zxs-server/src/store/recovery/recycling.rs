@@ -96,8 +96,15 @@ impl Store {
             return Err(Error::IncompleteHistory(source));
         }
         let versions = verified_versions(copied, &metadata, None)?;
-        if let Some(expected) = &entry.container.latest_blake3
-            && versions.last().map(|latest| &latest.blake3) != Some(expected)
+        if entry
+            .container
+            .latest_blake3
+            .as_ref()
+            .is_some_and(|expected| {
+                versions
+                    .last()
+                    .is_none_or(|latest| &latest.blake3 != expected)
+            })
         {
             return Err(Error::IncompleteHistory(source));
         }

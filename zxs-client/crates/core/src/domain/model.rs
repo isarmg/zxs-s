@@ -82,7 +82,6 @@ pub struct NewContainer {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewVersion {
-    pub container_id: ContainerId,
     pub expected_version: VersionNum,
     pub expected_path: FolderPath,
 }

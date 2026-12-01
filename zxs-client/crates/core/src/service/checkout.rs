@@ -13,7 +13,7 @@ use super::{
     Workspace, local_state, occupied_path,
 };
 use crate::{
-    domain::{ContentHashes, Detail, FileState, InterruptedCheckout, Revision},
+    domain::{ContentHashes, FileState, InterruptedCheckout, Revision},
     store::layout::{TempDir, kind, mount_boundary, parent, preflight_creation},
     transport::DownloadVersion,
     zip_bundle::{self, Bundle, Checkout},
@@ -66,20 +66,7 @@ impl Workspace {
         mut request: CheckoutRequest,
     ) -> Result<CheckoutResult> {
         let mut interrupted = self.db.interrupted_checkout(&request.id)?;
-        let selected = interrupted
-            .as_ref()
-            .map(|entry| entry.version)
-            .or(request.version);
-        let metadata = if selected.is_some() {
-            remote
-                .detail(&request.id)
-                .map(|detail| (detail.container, Some(detail.versions)))
-        } else {
-            remote
-                .summary(&request.id)
-                .map(|container| (container, None))
-        };
-        let (container, history) = match metadata {
+        let detail = match remote.detail(&request.id) {
             Err(error @ Error::Remote { status: 404, .. }) => {
                 let track = self.db.track_for_container(&request.id)?;
                 if let Some(track) = track.filter(|track| track.endpoint == remote.endpoint()) {
@@ -93,28 +80,16 @@ impl Workspace {
         };
         let mut prior = self.db.track_for_container(&request.id)?;
         let tracking = (prior.as_mut(), interrupted.as_mut());
-        self.bind_container(remote, &container, tracking)?;
-        let (container, version, inspect_zip) = if let Some(versions) = history {
-            let (container, version) = Detail {
-                container,
-                versions,
-            }
-            .select_version(selected)?;
-            let inspect_zip =
-                zip_bundle::zip_stem(version.preview_name(&container).as_str()).is_some();
-            (container, DownloadVersion::from(&version), inspect_zip)
-        } else {
-            let version = DownloadVersion::from(&container);
-            let inspect_zip = zip_bundle::zip_stem(container.name.as_str()).is_some();
-            (container, version, inspect_zip)
-        };
+        self.bind_container(remote, &detail.container, tracking)?;
+        let saved_version = interrupted.as_ref().map(|entry| entry.version);
+        let (container, version) = detail.select_version(saved_version.or(request.version))?;
         if interrupted.is_none()
             && request.choice != Checkout::Backup
             && let Some(track) = &prior
         {
             let state = local_state(&self.layout, track)?;
             let same_restoration = matches!(&track.hashes, ContentHashes::File(hash)
-                if track.restored_from == Some(version.number) && hash == &version.blake3);
+                if track.restored_from == Some(version.version) && hash == &version.blake3);
             if matches!(state, FileState::Modified) && !same_restoration {
                 return Err(Error::CheckoutConflict);
             }
@@ -128,8 +103,9 @@ impl Workspace {
             request,
             Selection {
                 container: &container,
-                version: &version,
-                inspect_zip,
+                version: &DownloadVersion::from(&version),
+                inspect_zip: zip_bundle::zip_stem(version.preview_name(&container).as_str())
+                    .is_some(),
                 prior,
                 interrupted,
             },
