@@ -15,7 +15,7 @@ import re
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from behavior_support import ServerCase
-from smoke import CLIENT, context_connection, proxy_requests, upload_headers
+from smoke import CLIENT, context_connection, is_upload, proxy_requests, upload_headers
 from workspace_selection import ui
 
 
@@ -100,7 +100,7 @@ class TransferBehavior(ServerCase):
         replies = []
 
         def delay_receipt(request, reply, _body):
-            if request.command == "POST" and request.path == path:
+            if is_upload(request, cid):
                 replies.append(reply.status)
                 sleep(11)
             return True
@@ -124,7 +124,7 @@ class TransferBehavior(ServerCase):
 
         def shorten_source(request):
             nonlocal changed
-            if request.path == path and not changed:
+            if not changed and is_upload(request, cid):
                 local.write_bytes(shortened)
                 changed = True
 
@@ -157,7 +157,7 @@ class TransferBehavior(ServerCase):
                     nonlocal moved
                     if not moved and request.command == "GET" and request.path == f"/containers?ids={cid}":
                         self.assertEqual(reply.status, 200)
-                        t.http("PATCH", remote, 200, {"folder": "/disk1/Moved", "name": name.upper()})
+                        t.http("PATCH", remote, 200, {"op": "edit", "folder": "/disk1/Moved", "name": name.upper()})
                         moved = True
                     return True
 
@@ -179,7 +179,7 @@ class TransferBehavior(ServerCase):
         t = self.zxs
         source, target = "/disk1/Selected", "/disk1/Moved"
         cid = self.create(source + "/notes", "existing.txt", b"existing file")["container"]["container_id"]
-        params = {"folder": source + "/notes", "name": "note.txt", "require_folder": True}
+        params = {"op": "create", "folder": source + "/notes", "name": "note.txt", "require_folder": True}
         auth = {"Authorization": f"Bearer {t.token}"}
         headers = upload_headers(params) | auth | {"Content-Length": "4"}
         stage = t.data / "disk1/.zxs/staging"
@@ -210,11 +210,11 @@ class TransferBehavior(ServerCase):
         t.cli(t.a, "login", t.endpoint)
         source, target = "/disk1/Uploads", "/disk2/Moved"
         cid = self.create(source, "note.txt", b"original")["container"]["container_id"]
-        payload = f"/containers/{cid}/versions"
         auth = {"Authorization": f"Bearer {t.token}"}
-        headers = upload_headers({"expected_version": 1}) | auth | {"Content-Length": "4"}
+        params = {"op": "append", "container_id": cid, "expected_version": 1}
+        headers = upload_headers(params) | auth | {"Content-Length": "4"}
         with context_connection(t.port) as upload, context_connection(t.port) as probe:
-            upload.putrequest("POST", payload)
+            upload.putrequest("POST", "/containers")
             for name, value in headers.items():
                 upload.putheader(name, value)
             upload.endheaders(b"ne")
@@ -266,13 +266,14 @@ class TransferBehavior(ServerCase):
         auth = {"Authorization": f"Bearer {t.token}"}
         confirmed = self.detail(cid)["container"]["latest_version"]
         self.assertEqual(confirmed, 2)
-        proposal = {"first_retained_version": 2, "expected_latest_version": confirmed,
+        proposal = {"op": "prune", "first_retained_version": 2, "expected_latest_version": confirmed,
                     "expected_first_retained_version": 1}
         stage = t.data / "disk1/.zxs/staging"
         with ThreadPoolExecutor(max_workers=1) as workers, context_connection(t.port) as upload, \
              context_connection(t.port) as prune:
-            upload.putrequest("POST", base + "/versions")
-            headers = upload_headers({"expected_version": confirmed}) | auth | {"Content-Length": "4"}
+            upload.putrequest("POST", "/containers")
+            params = {"op": "append", "container_id": cid, "expected_version": confirmed}
+            headers = upload_headers(params) | auth | {"Content-Length": "4"}
             for name, value in headers.items():
                 upload.putheader(name, value)
             upload.endheaders(b"ne")
@@ -281,7 +282,7 @@ class TransferBehavior(ServerCase):
                 self.assertLess(monotonic(), deadline, "upload did not reach staging")
                 sleep(.025)
 
-            prune.request("POST", base + "/prune", json.dumps(proposal),
+            prune.request("PATCH", base, json.dumps(proposal),
                           auth | {"Content-Type": "application/json"})
             reply = workers.submit(prune.getresponse)
             with self.assertRaises(TimeoutError):
@@ -313,11 +314,12 @@ class TransferBehavior(ServerCase):
         cid = self.create(source, "note.txt", b"original")["container"]["container_id"]
         t.cli(t.a, "checkout", cid)
         auth = {"Authorization": f"Bearer {t.token}"}
-        headers = upload_headers({"expected_version": 1}) | auth | {"Content-Length": "4"}
+        params = {"op": "append", "container_id": cid, "expected_version": 1}
+        headers = upload_headers(params) | auth | {"Content-Length": "4"}
         stage = t.data / "disk1/.zxs/staging"
 
         with ui(t.a, t.config) as action, ThreadPoolExecutor() as tasks, context_connection(t.port) as upload:
-            upload.putrequest("POST", f"/containers/{cid}/versions")
+            upload.putrequest("POST", "/containers")
             for name, value in headers.items():
                 upload.putheader(name, value)
             upload.endheaders(b"ne")
@@ -451,7 +453,8 @@ class TransferBehavior(ServerCase):
         received, proceed = Event(), Event()
 
         def hold_first_receipt(request, response, _):
-            if (request.command, request.path, response.status) == receipt and not received.is_set():
+            if ((request.command, request.path, response.status) == receipt and not received.is_set()
+                    and (request.command != "POST" or is_upload(request))):
                 received.set()
                 return proceed.wait(8)
             return True

@@ -11,7 +11,7 @@ from unittest import skipUnless
 from zipfile import ZipFile
 
 from behavior_support import ServerCase, tracing_available
-from smoke import CLIENT, open_database, proxy_requests
+from smoke import CLIENT, is_upload, open_database, proxy_requests
 from workspace_selection import ui
 
 
@@ -287,7 +287,7 @@ class WorkspaceBehavior(ServerCase):
 
         def initialize_after_first_upload(request, response, _body):
             nonlocal initialized
-            if not initialized and request.path == "/containers" and request.command == "POST":
+            if not initialized and is_upload(request):
                 self.assertEqual(response.status, 201)
                 (project / ".zxsignore").write_text("*.local\nNested.zip/\n")
                 (empty / ".zxsignore").write_text("")
@@ -390,7 +390,7 @@ class WorkspaceBehavior(ServerCase):
         t = self.zxs
         bundled = bundle_bytes("", {"note.txt": "historical bundle member"})
         cid = self.create("/disk1", "project.zip", bundled)["container"]["container_id"]
-        t.http("PATCH", f"/containers/{cid}", 200, {"name": "project.txt"})
+        t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "name": "project.txt"})
         self.append(cid, 1, b"ordinary current version")
         requests = []
 
@@ -464,7 +464,7 @@ class WorkspaceBehavior(ServerCase):
         self.assertFalse((t.b / "disk2/restored").exists())
         self.assertEqual(self.detail(new_id)["container"]["latest_version"], 2)
 
-        t.http("PATCH", f"/containers/{new_id}", 200, {"name": "restored.zip"})
+        t.http("PATCH", f"/containers/{new_id}", 200, {"op": "edit", "name": "restored.zip"})
         historical = self.checkout(new_id, t.b, "--version", 1)
         self.assertEqual(historical["local"], "disk2/restored.zip")
         self.assertEqual((t.b / historical["local"] / "note.txt").read_text(), "v1")
@@ -480,7 +480,7 @@ class WorkspaceBehavior(ServerCase):
         local = t.b / self.checkout(cid, t.b, "--to", "disk1/custom.ZIP")["local"]
         private = local / "private.local"
         private.write_bytes(b"only for this workspace")
-        t.http("PATCH", f"/containers/{cid}", 200, {"name": "project"})
+        t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "name": "project"})
 
         for scope in ((), ("--folder", "/disk1")):
             with self.subTest(scope=scope):
@@ -498,7 +498,7 @@ class WorkspaceBehavior(ServerCase):
         self.assertNotEqual(new_id, cid)
         self.assertFalse((t.b / "disk2/restored").exists())
 
-        t.http("PATCH", f"/containers/{new_id}", 200, {"name": "restored.ZIP"})
+        t.http("PATCH", f"/containers/{new_id}", 200, {"op": "edit", "name": "restored.ZIP"})
         report = t.cli(t.b, "sync", "--folder", "/disk2")
         self.assertEqual((report["updated"], report["issues"]), (1, []))
         entered = t.b / "disk2/restored.ZIP"
@@ -932,7 +932,7 @@ class WorkspaceBehavior(ServerCase):
         (source / "Draft/Memo.txt").rename(source / "Draft/memo.txt")
         (source / "Draft").rename(source / "draft")
 
-        t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk1/next"})
+        t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "folder": "/disk1/next"})
         restored = self.checkout(cid, t.b, "--version", 1, "--backup")
         self.assertEqual((restored["local"], restored["restored_from"]), ("disk1/next/project.zip", 1))
         self.assertFalse(source.exists())
@@ -950,7 +950,7 @@ class WorkspaceBehavior(ServerCase):
         private = original / "private.local"
         private.write_bytes(b"local data to exclude")
         destination = t.b / "disk1/next/project.zip"
-        t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk1/next"})
+        t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "folder": "/disk1/next"})
         self.append(cid, 1, bundle_bytes("*.local\n", {"note.txt": "v2"}))
 
         self.assertTrue(t.cli(t.b, "sync", expected=1)["issues"])
@@ -1053,7 +1053,7 @@ class WorkspaceBehavior(ServerCase):
                 with open_database(t.b / ".zxs/workspace.sqlite") as db:
                     db.execute("INSERT INTO interrupted_checkout VALUES (?, ?, ?)",
                                (cid, path, json.dumps(pending)))
-                t.http("PATCH", f"/containers/{cid}", 200, {"name": new_name})
+                t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "name": new_name})
 
                 recovered = self.checkout(cid, t.b, "--backup")
                 self.assertEqual((recovered["local"], recovered["bundle"]), (path, kind == "directory"))
@@ -1096,11 +1096,11 @@ class WorkspaceBehavior(ServerCase):
                     with open_database(t.b / ".zxs/workspace.sqlite") as db:
                         saved, = db.execute("SELECT data FROM interrupted_checkout WHERE id=?", (cid,)).fetchone()
 
-                    t.http("PATCH", f"/containers/{cid}", 200, {"name": "chosen.txt"})
+                    t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "name": "chosen.txt"})
                     recovered = self.checkout(cid, t.b, "--backup")
                     self.assertEqual((recovered["local"], local.read_bytes()), (relative, contents))
                     if not mirrors:
-                        t.http("PATCH", f"/containers/{cid}", 200, {"name": "remote-only.txt"})
+                        t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "name": "remote-only.txt"})
                     report = t.cli(t.b, "sync")
                     self.assertEqual((report["updated"], report["issues"]), (int(mirrors), []))
 
@@ -1157,7 +1157,7 @@ class WorkspaceBehavior(ServerCase):
         occupied.mkdir(parents=True)
         private = occupied / "private.txt"
         private.write_bytes(b"unrelated local content")
-        t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk1/next"})
+        t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "folder": "/disk1/next"})
         self.append(cid, 1, bundle_bytes("", {"shared.txt": "v2"}))
 
         report = t.cli(t.b, "sync", expected=1)
@@ -1188,7 +1188,7 @@ class WorkspaceBehavior(ServerCase):
         with proxy_requests(t.port, during_download) as endpoint:
             t.cli(t.b, "login", endpoint)
             self.checkout(cid)
-            t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk1/next"})
+            t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "folder": "/disk1/next"})
             self.append(cid, 1, b"v2")
 
             report = t.cli(t.b, "sync", expected=1)
@@ -1214,8 +1214,8 @@ class WorkspaceBehavior(ServerCase):
         (directory / ".zxsignore").write_bytes(b"")
         (directory / "note.txt").write_bytes(b"v1")
         cid = t.cli(t.b, "commit", directory)["data"]["container"]["container_id"]
-        t.http("PATCH", f"/containers/{cid}", 200, {"name": "temporary.zip"})
-        t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk1/project.zip/year"})
+        t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "name": "temporary.zip"})
+        t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "folder": "/disk1/project.zip/year"})
 
         self.assertTrue(t.cli(t.b, "sync", expected=1)["issues"])
         self.assertFalse((directory / "year").exists())
@@ -1284,6 +1284,8 @@ class WorkspaceBehavior(ServerCase):
 
         def trace(request, response, _data):
             if request.path.startswith("/containers"):
+                if request.command == "POST":
+                    self.assertTrue(is_upload(request, cid))
                 requests.append((request.command, request.path, response.status))
                 if concurrent_commit and request.path == summary and len(requests) == 1:
                     self.append(cid, 2, b"saved by another client")
@@ -1312,8 +1314,8 @@ class WorkspaceBehavior(ServerCase):
             appended = t.cli(t.b, "commit", local, "--on-conflict", "append")["data"]
             self.assertEqual(appended["version"]["version"], 4)
             self.assertEqual(requests, [
-                ("GET", summary, 200), ("POST", versions, 409),
-                ("GET", summary, 200), ("POST", versions, 201),
+                ("GET", summary, 200), ("POST", "/containers", 409),
+                ("GET", summary, 200), ("POST", "/containers", 201),
             ])
 
         self.assertEqual(t.http("GET", f"{versions}/3/payload", 200)[0], b"saved by another client")
@@ -1330,10 +1332,10 @@ class WorkspaceBehavior(ServerCase):
 
         def forward(request, response, body):
             nonlocal recycled
-            if armed and request.path in (summary, detail + "/versions"):
+            if armed and (request.path == summary or is_upload(request, cid)):
                 requests.append((request.command, response.status))
                 if requests == [("GET", 200)]:
-                    t.http("PATCH", detail, 200, {"folder": moved})
+                    t.http("PATCH", detail, 200, {"op": "edit", "folder": moved})
                 elif requests == [("GET", 200), ("POST", 409)]:
                     recycled, _ = t.http("DELETE", detail, 200)
                 elif len(requests) == 3:
@@ -1359,7 +1361,7 @@ class WorkspaceBehavior(ServerCase):
             self.assertEqual(local.read_bytes(), draft)
 
             rid = recycled["recycle"]["recycle_id"]
-            fresh, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": restored})
+            fresh, _ = t.http("POST", f"/recycle/{rid}", 200, {"folder": restored})
             new_id = fresh["container_id"]
             self.assertNotEqual(new_id, cid)
             report = t.cli(t.b, "sync", "--folder", restored)
@@ -1468,7 +1470,7 @@ class WorkspaceBehavior(ServerCase):
                         requests.append((request.command, request.path, response.status))
                     if move_after_summary and request.path == summary:
                         move_after_summary = False
-                        t.http("PATCH", detail, 200, {"folder": destination, "name": renamed})
+                        t.http("PATCH", detail, 200, {"op": "edit", "folder": destination, "name": renamed})
                     return True
 
                 with proxy_requests(t.port, trace) as endpoint:
@@ -1527,14 +1529,14 @@ class WorkspaceBehavior(ServerCase):
             cid = original["container"]["container_id"]
             summary = f"/containers?ids={cid}"
             detail = f"/containers/{cid}"
-            t.http("PATCH", detail, 200, {"name": "project"})
+            t.http("PATCH", detail, 200, {"op": "edit", "name": "project"})
             requests.clear()
             reason = self.failure(t.b, "commit", local, "--on-conflict", "append")
             self.assertIn("目录包名称须以 .zip 结尾", reason)
             self.assertEqual(requests, [("GET", summary)])
             self.assertEqual(self.detail(cid)["versions"], [original["version"]])
 
-            t.http("PATCH", detail, 200, {"name": "renamed.ZIP"})
+            t.http("PATCH", detail, 200, {"op": "edit", "name": "renamed.ZIP"})
             requests.clear()
             recognized = t.cli(t.b, "commit", local, "--on-conflict", "append")["data"]
             self.assertEqual(recognized["container"]["name"], "renamed.ZIP")
@@ -1555,7 +1557,7 @@ class WorkspaceBehavior(ServerCase):
         self.checkout(cid)
         old = t.b / "disk1/项目/任务.txt"
         old.write_bytes(b"unsaved edit")
-        t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk1/移动后"})
+        t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "folder": "/disk1/移动后"})
         message = self.failure(t.b, "commit", old)
         self.assertIn("disk1/项目/任务.txt", message)
         self.assertIn("/disk1/移动后/任务.txt", message)
@@ -1643,8 +1645,8 @@ class WorkspaceBehavior(ServerCase):
         self.checkout(second)
 
         t.http("PATCH", "/folders", 200, {"from": original, "to": interim})
-        t.http("PATCH", f"/containers/{second}", 200, {"name": "c.txt"})
-        t.http("PATCH", f"/containers/{first}", 200, {"name": "b.txt"})
+        t.http("PATCH", f"/containers/{second}", 200, {"op": "edit", "name": "c.txt"})
+        t.http("PATCH", f"/containers/{first}", 200, {"op": "edit", "name": "b.txt"})
         self.append(first, 1, b"new version from another client")
 
         with ui(t.b, t.config) as action:
@@ -1665,7 +1667,7 @@ class WorkspaceBehavior(ServerCase):
         self.append(cid, 1, b"current")
         self.checkout(cid)
         self.checkout(cid, t.c, "--to", "my-copy.txt")
-        t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk1/next"})
+        t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "folder": "/disk1/next"})
         target = t.b / "disk1/next/note.txt"
         target.parent.mkdir()
         target.write_bytes(b"unrelated local document")
@@ -1686,7 +1688,7 @@ class WorkspaceBehavior(ServerCase):
                 relative = f"{folder[1:]}/my-copy.txt"
                 local = t.b / relative
                 self.checkout(cid, t.b, "--to", relative)
-                t.http("PATCH", f"/containers/{cid}", 200, {"name": local.name})
+                t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "name": local.name})
 
                 if operation == "commit":
                     local.write_bytes(b"local edit")
@@ -1696,7 +1698,7 @@ class WorkspaceBehavior(ServerCase):
                     result = self.checkout(cid, t.b, "--version", 1)
                     self.assertEqual(result["local"], relative)
                 saved = local.read_bytes()
-                t.http("PATCH", f"/containers/{cid}", 200, {"name": "new-remote-name.txt"})
+                t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "name": "new-remote-name.txt"})
 
                 report = t.cli(t.b, "sync")
                 self.assertEqual((report["updated"], report["issues"]), (0, []))
@@ -1715,7 +1717,7 @@ class WorkspaceBehavior(ServerCase):
         destination = original.with_name("report.txt")
         if destination.exists():
             self.skipTest("requires a case-sensitive workspace filesystem")
-        t.http("PATCH", f"/containers/{cid}", 200, {"name": destination.name})
+        t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "name": destination.name})
 
         report = t.cli(t.b, "sync")
         self.assertEqual((report["updated"], report["issues"]), (1, []))
@@ -1732,7 +1734,7 @@ class WorkspaceBehavior(ServerCase):
         cid = original["container_id"]
         self.checkout(cid)
         local = t.b / "disk1/note.txt"
-        t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk1/next"})
+        t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "folder": "/disk1/next"})
         self.failure(t.b, "commit", local)
         copy = t.cli(t.b, "commit", local, "--on-conflict", "new", "--name", "copy.txt")["data"]
         self.assertNotEqual(copy["container"]["container_id"], cid)
@@ -1755,7 +1757,7 @@ class WorkspaceBehavior(ServerCase):
                 (old / "note.txt").write_bytes(b"unsaved edits")
                 self.append(cid, 1, bundle_bytes("", {"note.txt": b"published"}))
                 if moved:
-                    t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk1/new"})
+                    t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "folder": "/disk1/new"})
                 conflict = self.failure(t.b, "commit", local)
                 self.assertIn("已移至" if moved else "expected version 1, latest is 2", conflict)
                 (old / ".zxsignore").unlink()
@@ -2033,7 +2035,7 @@ class WorkspaceBehavior(ServerCase):
         cid = self.create("/disk1", "move.txt", b"first")["container"]["container_id"]
         self.checkout(cid)
         self.append(cid, 1, b"second")
-        moved, _ = t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk1/next"})
+        moved, _ = t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "folder": "/disk1/next"})
         payload = t.path(moved) / "v000002/move.txt"
         payload.chmod(0o644)
         payload.write_bytes(b"broken")
@@ -2057,7 +2059,7 @@ class WorkspaceBehavior(ServerCase):
         cid = self.create("/disk1", "notes.txt", b"initial")["container"]["container_id"]
         self.checkout(cid)
         self.append(cid, 1, b"new bytes")
-        t.http("PATCH", f"/containers/{cid}", 200, {"name": "Notes.txt"})
+        t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "name": "Notes.txt"})
         report = t.cli(t.b, "sync")
         self.assertEqual(report["updated"], 1)
         self.assertEqual([p.name for p in (t.b / "disk1").iterdir()], ["Notes.txt"])
@@ -2129,7 +2131,7 @@ class WorkspaceBehavior(ServerCase):
                     self.append(cid, 1, b"latest")
                 initial = self.checkout(cid)["local"]
                 local = t.b / initial
-                t.http("PATCH", f"/containers/{cid}", 200, {"name": renamed})
+                t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "name": renamed})
                 expected = b"initial"
                 if mode == "update":
                     expected = b"latest"
@@ -2168,7 +2170,7 @@ class WorkspaceBehavior(ServerCase):
                 self.assertNotEqual(initial["bundle"], is_bundle)
                 self.append(cid, 1, after)
                 renamed = name.capitalize() + ".zip"
-                t.http("PATCH", f"/containers/{cid}", 200, {"name": renamed})
+                t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "name": renamed})
 
                 restored = self.checkout(cid, t.b, "--version", 2)
                 self.assertEqual((restored["local"], restored["bundle"]),
@@ -2467,7 +2469,7 @@ class WorkspaceBehavior(ServerCase):
             self.assertIn("本地目录包", self.failure(t.b, "checkout", other, "--version", 1))
             self.assertEqual(requests, [f"/containers/{other}"])
             local = t.b / self.checkout(moving)["local"]
-            t.http("PATCH", f"/containers/{moving}", 200, {"folder": nested})
+            t.http("PATCH", f"/containers/{moving}", 200, {"op": "edit", "folder": nested})
             for version in (1, 2):
                 with self.subTest(version=version):
                     if version == 2:
@@ -2490,8 +2492,8 @@ class WorkspaceBehavior(ServerCase):
         self.checkout(cid)
         repl = self.create("/disk1", "a.txt", b"renamed file")["container"]["container_id"]
         self.checkout(repl)
-        t.http("PATCH", f"/containers/{cid}", 200, {"name": "renamed"})
-        t.http("PATCH", f"/containers/{repl}", 200, {"name": "b.txt"})
+        t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "name": "renamed"})
+        t.http("PATCH", f"/containers/{repl}", 200, {"op": "edit", "name": "b.txt"})
         t.http("POST", "/folders", 201, {"folder": "/disk1/original/empty"})
         self.create("/disk1/original", "nested.txt", b"new member")
         self.create("/disk1", "a.txt", b"replacement")
@@ -2524,9 +2526,9 @@ class WorkspaceBehavior(ServerCase):
                     self.checkout(cid, workspace)
             (t.b / "disk1/c.txt").write_bytes(b"unsaved local edits")
             (t.c / "disk1/c.txt").unlink()
-            t.http("PATCH", f"/containers/{ancestor}", 200, {"name": "moved.txt"})
-            t.http("PATCH", f"/containers/{middle}", 200, {"folder": "/disk1/c.txt/nested"})
-            t.http("PATCH", f"/containers/{leaf}", 200, {"folder": "/disk1/b.zip/nested"})
+            t.http("PATCH", f"/containers/{ancestor}", 200, {"op": "edit", "name": "moved.txt"})
+            t.http("PATCH", f"/containers/{middle}", 200, {"op": "edit", "folder": "/disk1/c.txt/nested"})
+            t.http("PATCH", f"/containers/{leaf}", 200, {"op": "edit", "folder": "/disk1/b.zip/nested"})
             self.append(middle, 1, second_zip)
             extra = self.create("/disk1/c.txt/nested", "extra.zip", first_zip)["container"]["container_id"]
             t.http("POST", "/folders", 201, {"folder": "/disk1/b.zip/empty"})
@@ -2567,8 +2569,8 @@ class WorkspaceBehavior(ServerCase):
         for workspace in (t.a, t.b):
             t.cli(workspace, "sync", "--folder", folder)
 
-        t.http("PATCH", f"/containers/{second}", 200, {"name": "c.txt"})
-        t.http("PATCH", f"/containers/{first}", 200, {"name": "b.txt"})
+        t.http("PATCH", f"/containers/{second}", 200, {"op": "edit", "name": "c.txt"})
+        t.http("PATCH", f"/containers/{first}", 200, {"op": "edit", "name": "b.txt"})
         self.create(folder, "a.txt", b"replacement")
         scoped = t.cli(t.a, "sync", "--folder", folder)
         tracked = t.cli(t.b, "refresh")
@@ -2581,9 +2583,9 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual((t.a / "disk1/chain/a.txt").read_bytes(), b"replacement")
         self.assertFalse((t.b / "disk1/chain/a.txt").exists())
 
-        t.http("PATCH", f"/containers/{first}", 200, {"name": "temporary.txt"})
-        t.http("PATCH", f"/containers/{second}", 200, {"name": "b.txt"})
-        t.http("PATCH", f"/containers/{first}", 200, {"name": "c.txt"})
+        t.http("PATCH", f"/containers/{first}", 200, {"op": "edit", "name": "temporary.txt"})
+        t.http("PATCH", f"/containers/{second}", 200, {"op": "edit", "name": "b.txt"})
+        t.http("PATCH", f"/containers/{first}", 200, {"op": "edit", "name": "c.txt"})
         blocked = t.cli(t.b, "sync", expected=1)
         self.assertEqual((blocked["updated"], len(blocked["issues"])), (0, 2))
         self.assertEqual((t.b / "disk1/chain/b.txt").read_bytes(), b"first")
@@ -2599,8 +2601,8 @@ class WorkspaceBehavior(ServerCase):
             self.checkout(parent, workspace)
         (t.b / "disk1/zeta.txt").write_bytes(b"local unsaved edits")
         (t.c / "disk1/zeta.txt").unlink()
-        t.http("PATCH", f"/containers/{parent}", 200, {"name": "moved.txt"})
-        t.http("PATCH", f"/containers/{nested}", 200, {"folder": "/disk1/zeta.txt"})
+        t.http("PATCH", f"/containers/{parent}", 200, {"op": "edit", "name": "moved.txt"})
+        t.http("PATCH", f"/containers/{nested}", 200, {"op": "edit", "folder": "/disk1/zeta.txt"})
 
         report = t.cli(t.a, "sync")
         self.assertEqual((report["updated"], report["issues"]), (2, []))
@@ -2629,7 +2631,7 @@ class WorkspaceBehavior(ServerCase):
         cid = self.create("/disk1", "a.txt", b"original")["container"]["container_id"]
         path = t.b / self.checkout(cid)["local"]
         path.unlink()
-        t.http("PATCH", f"/containers/{cid}", 200, {"name": "b.txt"})
+        t.http("PATCH", f"/containers/{cid}", 200, {"op": "edit", "name": "b.txt"})
         self.create("/disk1", "a.txt", b"replacement")
 
         report = t.cli(t.b, "sync", "--folder", "/disk1", expected=1)
@@ -2814,7 +2816,7 @@ class WorkspaceBehavior(ServerCase):
                              ["separate.txt"])
 
             rid = moved["recycle"]["recycle_id"]
-            restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": folder})
+            restored, _ = t.http("POST", f"/recycle/{rid}", 200, {"folder": folder})
             new_id = restored["container_id"]
             self.assertNotEqual(new_id, cid)
             report = action("commit_directory", directory="disk1/work")
@@ -2987,7 +2989,7 @@ class WorkspaceBehavior(ServerCase):
         archived, _ = t.http("DELETE", f"/containers/{cid}", 200)
         self.assertEqual(t.cli(t.b, "sync")["remote_missing"], ["disk1/note.txt"])
         rid = archived["recycle"]["recycle_id"]
-        restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk1/restored"})
+        restored, _ = t.http("POST", f"/recycle/{rid}", 200, {"folder": "/disk1/restored"})
         new_id = restored["container_id"]
         self.assertNotEqual(new_id, cid)
 

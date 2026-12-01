@@ -3,14 +3,16 @@ mod transfer;
 use tokio::sync::mpsc::Receiver;
 
 use super::{
-    Blake3Hash, Change, Commit, Container, ContainerId, Error, NewContainer, NewVersion, Result,
-    StageGuard, State, TxId, Version, VersionNum, new_container_id, new_tx_id, now, sort_tags,
+    Blake3Hash, Change, Commit, Container, Error, NewContainer, NewVersion, Result, StageGuard,
+    State, TxId, Version, VersionNum, new_container_id, new_tx_id, now, sort_tags,
     writes::WritePermit,
 };
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
 pub enum UploadIntent {
     Create(NewContainer),
-    Append(ContainerId, NewVersion),
+    Append(NewVersion),
 }
 
 pub struct UploadHeaders {
@@ -47,8 +49,8 @@ impl State {
                     let container = self.prepare_new(params.clone())?;
                     (container, Base::Create(params.require_folder), None)
                 }
-                UploadIntent::Append(id, params) => {
-                    let container = self.container(id)?;
+                UploadIntent::Append(params) => {
+                    let container = self.container(&params.container_id)?;
                     check_expected(container.latest_version, params.expected_version)?;
                     (
                         container,

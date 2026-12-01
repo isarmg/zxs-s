@@ -9,7 +9,7 @@
 | [一](#一目标基线设计原则与红线) | 软硬件基线、发布形态、核心原则与反过度设计红线 | 所有读者 |
 | [二](#二仓库拓扑与依赖治理) | 仓库目录结构、直接依赖选型与 `vendor/` 离线剪裁规范 | 开发 / 构建 |
 | [三](#三服务端多盘存储架构-zxs-server) | 多物理盘布局、元数据格式、SQLite 索引、原子写与启动恢复 | 服务端开发 / 运维 |
-| [四](#四http11-通信契约9-组接口) | 鉴权方式、流式上传头约定与 9 组 HTTP 接口契约 | 全栈开发 |
+| [四](#四http11-通信契约7-个资源路径) | 鉴权方式、流式上传头约定与 7 个 HTTP 资源路径 | 全栈开发 |
 | [五](#五跨平台客户端与交互规范-zxs-client) | 桌面 CLI / Web UI、本地工作区、`.zip` 目录包、UI 约束 | 客户端开发 |
 | [六](#六离线运维与独立磁盘准备工具) | 服务端离线子命令与 `tools/zxs-prepare` 磁盘准备流程 | 运维 / 部署 |
 | [七](#七工程规范与静态门禁) | 四层架构、代码行数预算、静态门禁、锁序与测试要求 | 所有开发 |
@@ -232,26 +232,29 @@
 
 ---
 
-## 四、HTTP/1.1 通信契约（9 组接口）
+## 四、HTTP/1.1 通信契约（7 个资源路径）
 
 ### 公共约定
 
 * **统一请求头鉴权**：除 `POST /sessions` 外，全接口（含 `/payload` 原件读取）统一且仅校验 `Authorization: Bearer <session_token>`，**彻底禁止 URL `?token=` 传参**。
 * **流式上传请求头**：控制参数经 `Zxs-Params: <Base64URL-no-pad(UTF-8 JSON)>` 传递，正文为 `application/octet-stream`，必带 `Content-Length: <u64>`，可选 `Zxs-Blake3: <64-hex>`（可编辑散文件先算摘要随头发送由服务端发布前强校验；私有暂存目录包可单遍流传并核对回执；均支持 `0` 字节空文件）。客户端读不到已声明长度的正文时中止上传并报告错误。
 
-### 9 组接口总表
+### 资源与操作
 
-| # | 接口 | 核心语义与状态码 |
-| :-: | :--- | :--- |
-| **1** | `POST /sessions`<br>`DELETE /sessions/current` | Argon2id 校验口令签发永不过期的 256-bit 内存 Bearer Token；主动登出销毁当前内存会话并清除本地保存的密码（重试遇 `401` 视为已登出）。 |
-| **2** | `POST /containers` | `Zxs-Params: { folder, name, tags, require_folder? }`（禁止 `folder == "/"`），流式落目标盘暂存并发布 `v1`。默认允许补齐父目录。`require_folder: true` 时，接收正文前和发布前均要求目标目录存在且拼写一致，缺失返 `404`，冲突返 `409` 并提示实际拼写。 |
-| **3** | `POST /containers/{id}/versions` | `Zxs-Params: { expected_version, expected_path? }`，流式发布 `latest_version + 1`。版本或指定的完整容器路径不匹配，以及上传期间容器移动或改名，均返 `409`。 |
-| **4** | `PATCH /containers/{id}` | JSON `{ folder?, name?, tags? }`，路径字段与标签混用返 `400`。无实际变化返回原摘要；同盘改名保留 ID 和更新时间，跨盘返回新容器 ID（盘满返 `507`）。 |
-| **5** | `GET /containers`<br>`GET /containers/{id}` | • 列表分页：`?folder=&recursive=&tag=&q=&cursor=&limit=` 按 `(folder_key, name_key, id)` 升序返 `{ containers, next_cursor }`（`folder` 默认精确筛选，`/` 返空；配 `recursive=true` 含子树；省略则跨全盘检索；名称查询按原始拼写区分大小写；摘要含 `latest_blake3` 不含 `size`；翻页改名重复 ID 时前端以新项替换旧行）。<br>• 批量核对：`?ids=<id1>,<id2>`（单独使用，最多 100 个，缺项省略）。<br>• 详情：返回容器与升序 `versions`（含各版 `size` 与 `blake3`）。 |
-| **6** | `GET` / `HEAD` `/containers/{id}/versions/{v}/payload` | 读锁内一次查询路径与版本并打开句柄后释锁；同步 4 MiB 缓冲提供全量下载与单区间 `Range`（小响应走独立通道）。`HEAD` 忽略区间，`GET` 的 `If-Range` 须匹配强 `ETag: "<blake3>"` 才返回请求区间；成功响应使用 `application/octet-stream` 与 `nosniff`。 |
-| **7** | `DELETE /containers/{id}[?expected_version=<u32>]`<br>`GET /recycle`<br>`POST /recycle/{recycle_id}/restore`<br>`DELETE /recycle/{recycle_id}` & `DELETE /recycle` | • 回收：按最大剩余空间选在线回收盘；支持 `expected_version`（变更返 `409`）；无在线盘或满返 `507` 并注明原因。<br>• 列表：跨在线回收盘按 `(recycled_at DESC, recycle_id DESC)` 分页（省略源目录）。<br>• 还原：必填 `folder`，可选 `name`（默认回收项名），成功返回新容器 ID，冲突返 `409`。<br>• 清理：彻底删单条或清空当前在线回收盘。 |
-| **8** | `GET /folders?folder=<path>[&recursive=true]`<br>`POST /folders`<br>`PATCH /folders`<br>`DELETE /folders?folder=<path>[&recursive=true]` | • 查询：`folder=/` 列出在线一级数据盘；盘内列直接子目录（含空目录，无 `count`）；加 `recursive=true` 返整棵后代目录树。<br>• 新建：补齐盘内缺失祖先，同拼写已存在返 `200`。<br>• 移动：`{ from, to }`，限于盘内子目录、禁移入自身、子孙限 1024B；同盘 `rename`；跨盘先冻结源树（相交写返 `423 Locked`），预拷各容器并分配新 ID 后切换。<br>• 删除：默认仅删空目录；`recursive=true` 将子树容器拆项回收并清除目录树。 |
-| **9** | `POST /containers/{id}/prune` | 客户端发送 `first_retained_version`、`expected_latest_version` 和 `expected_first_retained_version`。服务端取得容器写锁后核对预期，始终保留最新版；成功或最新版未变且已到同一边界返 `204`；无效边界返 `400`，容器不存在返 `404`，预期与当前历史不符返 `409`。 |
+目录提交、批量同步、本地备份、冲突解决和 ZIP 打包由客户端编排。服务端以容器、目录和回收项为单位完成读写。每次请求只执行一个明确的操作。[服务端操作流程图](docs/server-flow.png)
+
+| 资源路径 | 读取 | 写入与结果 |
+| --- | --- | --- |
+| `/sessions` | | `POST` 校验口令并签发内存令牌。`DELETE` 撤销本次请求使用的令牌。 |
+| `/containers` | `GET` 按目录、标签、名称、游标分页，或用 `ids` 一次读取最多 100 项摘要。 | `POST` 统一接收原件流。`Zxs-Params` 中的 `op=create` 使用目标目录、名称和可选标签发布首版，可用 `require_folder` 要求父目录已存在。`op=append` 指定容器 ID、预期版本和可选预期路径。两种操作均返回 `201` 和提交回执。 |
+| `/containers/{id}` | `GET` 返回容器及按版本升序排列的历史。 | `PATCH` 的 JSON 使用 `op=edit` 更改路径或标签，返回摘要。使用 `op=prune` 核对最新版和当前保留边界，裁剪指定前缀并返回 `204`。`DELETE` 将容器及历史移入回收盘，可附 `expected_version`。 |
+| `/containers/{id}/versions/{version}/payload` | `GET` 下载只读原件，支持单区间 `Range` 及强 BLAKE3 `ETag`。`HEAD` 返回完整原件的头部。 | |
+| `/folders` | `GET` 查询直接子目录或递归列目录，根目录列在线数据盘。 | `POST` 创建目录。`PATCH` 移动目录，同盘保留 ID，跨盘复制校验后分配新 ID。`DELETE` 默认只删空目录，指定 `recursive=true` 时将子树容器逐项列入回收站。 |
+| `/recycle` | `GET` 按回收时间和 ID 倒序分页查询在线回收盘。 | `DELETE` 清空在线回收盘中的全部回收记录。 |
+| `/recycle/{id}` | | `POST` 按目标目录及可选名称还原，分配新容器 ID 并保留历史与标签。`DELETE` 彻底清理指定回收项。 |
+
+变更必须符合资源的字段约束。路径修改与标签修改分别提交。版本或预期路径已变化时返回 `409`，被移动操作冻结的写入返回 `423`，空间不足返回 `507`。完整字段和响应见[协议手册](docs/manual.md)。
+
 
 ---
 
@@ -405,6 +408,6 @@
 
 | 阶段 | 子项目 | 交付范围与准出标准 |
 | :---: | :---: | :--- |
-| **S1** | `zxs-server` | 完成 `vendor/` 剪裁、容器/版本/回收 `.zxs` 元文件、`init`/`sync-disks` 登记与盘身份识别、一级盘与受限 UTF-8 路径校验、`0444` 原件、本盘流式发布、同盘/跨盘移动与 `423` 冻结、多盘选盘回收与指定目录还原、在线盘 SQLite 索引、启动恢复、9 组 HTTP 接口及全部离线运维子命令。 |
+| **S1** | `zxs-server` | 完成 `vendor/` 剪裁、容器/版本/回收 `.zxs` 元文件、`init`/`sync-disks` 登记与盘身份识别、一级盘与受限 UTF-8 路径校验、`0444` 原件、本盘流式发布、同盘/跨盘移动与 `423` 冻结、多盘选盘回收与指定目录还原、在线盘 SQLite 索引、启动恢复、7 个 HTTP 资源路径及全部离线运维子命令。 |
 | **C1** | `zxs-client`（Core & CLI） | 完成独立 `vendor/`、纯同步 `crates/core` 与完整 `apps/cli`；联调多盘服务端跑通永久密码与重启静默重登、默认镜像与自定义路径、覆写前 BLAKE3 核验、`interrupted_checkout` 恢复、带 `expected_version` 同步删除、散文件预算 BLAKE3 与丢包认领、全工作区扫描（熔断与告警）、完整 `.zip` 目录包确定性打包、整包校验识别与防 Zip Bomb 保护。 |
 | **C2** | `zxs-client`（Web UI） | 在 `apps/cli` 完成 `ui` 子命令（`127.0.0.1` 回环 + 内嵌零 npm 原生 ES2024 页面，满足 §5.4 全部审美、暗黑模式、根盘视图、目录包展示、目录管理与回收站清理规范），三大桌面浏览器实测文件管理、目录提交、恢复历史版本与唤起本地编辑。 |

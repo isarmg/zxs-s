@@ -799,7 +799,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zxs-cli"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "clap",
  "find-msvc-tools",
@@ -812,7 +812,7 @@ dependencies = [
 
 [[package]]
 name = "zxs-core"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "base64 0.22.1",
  "blake3",

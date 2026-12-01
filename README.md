@@ -2,7 +2,7 @@
 
 面向高速局域网与多物理盘的文件与线性版本管理系统。服务端在磁盘上直接保存真实目录与只读原件，桌面端映射本机目录供任意软件编辑。
 
-[下载](#下载) · [快速开始](#快速开始) · [文件结构](#文件结构) · [ZIP 工作区](#zip-工作区) · [使用与协议手册][manual] · [设计规格书][design] · [MIT](LICENSE)
+[下载](#下载) · [快速开始](#快速开始) · [文件结构](#文件结构) · [ZIP 工作区](#zip-工作区) · [服务端操作流程图](docs/server-flow.png) · [使用与协议手册][manual] · [设计规格书][design] · [MIT](LICENSE)
 
 ## 特点
 
@@ -15,12 +15,12 @@
 
 | 平台 | 说明 | 直达链接 |
 | --- | --- | --- |
-| Windows 11 x64 | 桌面客户端安装包（含 `zxs-cli` 与网页界面） | [下载 MSI](https://github.com/isarmg/zxs-s/releases/download/v0.1.15/zxs-s-Windows-x64.msi) |
-| macOS 15+ (ARM64) | 桌面客户端（`zxs-cli` 与网页界面） | [zxs-cli-0.1.15-aarch64-apple-darwin.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.1.15/zxs-cli-0.1.15-aarch64-apple-darwin.tar.gz) |
-| Linux x86_64（桌面） | 桌面客户端（Linux 6.6+） | [zxs-cli-0.1.15-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.1.15/zxs-cli-0.1.15-x86_64-unknown-linux-gnu.tar.gz) |
-| Linux x86_64（服务端） | 存储服务 `zxs` | [zxs-server-0.1.15-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.1.15/zxs-server-0.1.15-x86_64-unknown-linux-gnu.tar.gz) |
+| Windows 11 x64 | 桌面客户端安装包（含 `zxs-cli` 与网页界面） | [下载 MSI](https://github.com/isarmg/zxs-s/releases/download/v0.1.16/zxs-s-Windows-x64.msi) |
+| macOS 15+ (ARM64) | 桌面客户端（`zxs-cli` 与网页界面） | [zxs-cli-0.1.16-aarch64-apple-darwin.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.1.16/zxs-cli-0.1.16-aarch64-apple-darwin.tar.gz) |
+| Linux x86_64（桌面） | 桌面客户端（Linux 6.6+） | [zxs-cli-0.1.16-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.1.16/zxs-cli-0.1.16-x86_64-unknown-linux-gnu.tar.gz) |
+| Linux x86_64（服务端） | 存储服务 `zxs` | [zxs-server-0.1.16-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.1.16/zxs-server-0.1.16-x86_64-unknown-linux-gnu.tar.gz) |
 
-上表提供 `v0.1.15` 的固定下载链接。磁盘准备工具有 Linux x86_64、Windows x64 和 macOS ARM64 免安装包。 [所有版本](https://github.com/isarmg/zxs-s/releases) · [v0.1.15 校验清单](https://github.com/isarmg/zxs-s/releases/download/v0.1.15/SHA256SUMS) · [下载磁盘准备工具](https://github.com/isarmg/zxs-s/releases/tag/prepare-v0.1.6)
+上表提供 `v0.1.16` 的固定下载链接。磁盘准备工具有 Linux x86_64、Windows x64 和 macOS ARM64 免安装包。 [所有版本](https://github.com/isarmg/zxs-s/releases) · [v0.1.16 校验清单](https://github.com/isarmg/zxs-s/releases/download/v0.1.16/SHA256SUMS) · [下载磁盘准备工具](https://github.com/isarmg/zxs-s/releases/tag/prepare-v0.1.6)
 
 ## 快速开始
 

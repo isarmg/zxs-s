@@ -1,6 +1,6 @@
 use axum::{body::Body, extract::rejection::JsonRejection, response::IntoResponse};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use super::{
@@ -38,29 +38,33 @@ pub async fn logout(AxState(state): AxState<Shared>, headers: HeaderMap) -> Resu
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ContainerUpdate {
+    Edit(Patch),
+    Prune(Prune),
+}
+
 pub async fn patch(
     AxState(state): AxState<Shared>,
     Path(id): Path<ContainerId>,
-    body: ResultJson<Patch>,
-) -> Result<Json<Container>> {
-    let patch = checked(body)?;
-    blocking(move || state.patch(&id, patch)).await.map(Json)
+    body: ResultJson<ContainerUpdate>,
+) -> Result<Response> {
+    match checked(body)? {
+        ContainerUpdate::Edit(patch) => {
+            Ok(Json(blocking(move || state.patch(&id, patch)).await?).into_response())
+        }
+        ContainerUpdate::Prune(request) => {
+            blocking_change(state, true, move |state| state.prune(&id, request)).await?;
+            Ok(StatusCode::NO_CONTENT.into_response())
+        }
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecycleGuard {
     expected_version: Option<VersionNum>,
-}
-
-pub async fn prune(
-    AxState(state): AxState<Shared>,
-    Path(id): Path<ContainerId>,
-    body: ResultJson<Prune>,
-) -> Result<StatusCode> {
-    let request = checked(body)?;
-    blocking_change(state, true, move |state| state.prune(&id, request)).await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn recycle(
@@ -94,14 +98,10 @@ pub async fn purge(
 
 pub async fn upload(
     AxState(state): AxState<Shared>,
-    id: Option<Path<ContainerId>>,
     headers: HeaderMap,
     body: Body,
 ) -> Result<(StatusCode, Json<Commit>)> {
-    let intent = match id {
-        Some(Path(id)) => UploadIntent::Append(id, params(&headers)?),
-        None => UploadIntent::Create(params(&headers)?),
-    };
+    let intent = upload_params(&headers)?;
     let hash = headers
         .contains_key("zxs-blake3")
         .then(|| Blake3Hash::parse(required(&headers, "zxs-blake3")?))
@@ -144,7 +144,7 @@ fn required<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str> {
     }
 }
 
-fn params<T: DeserializeOwned>(headers: &HeaderMap) -> Result<T> {
+fn upload_params(headers: &HeaderMap) -> Result<UploadIntent> {
     let encoded = required(headers, "zxs-params")?;
     if encoded.len() > METADATA_LIMIT.div_ceil(3) * 4 {
         return Err(invalid("Zxs-Params metadata exceeds 1 MiB"));

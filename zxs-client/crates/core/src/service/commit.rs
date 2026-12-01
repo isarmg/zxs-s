@@ -292,8 +292,8 @@ impl Workspace {
             Target::Existing(container) => {
                 let id = &container.container_id;
                 let result = job.remote.append(
-                    id,
                     &NewVersion {
+                        container_id: id.clone(),
                         expected_version: container.latest_version,
                         expected_path: container.folder.child(&container.name)?,
                     },

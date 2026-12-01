@@ -18,6 +18,20 @@ use crate::{
     store::digest,
 };
 
+#[derive(Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Upload<'a> {
+    Create(&'a NewContainer),
+    Append(&'a NewVersion),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Update<'a> {
+    Edit(&'a Patch),
+    Prune(&'a Prune),
+}
+
 pub struct UploadFile {
     pub size: u64,
     pub hash: Option<Blake3Hash>,
@@ -109,7 +123,7 @@ impl Remote {
     /// Returns an error if the server rejects the upload or the outcome cannot be confirmed.
     pub fn create(&self, params: &NewContainer, body: &mut UploadFile) -> Result<Commit> {
         validate_tags(&params.tags)?;
-        let commit = self.upload("/containers", params, body)?;
+        let commit = self.upload(&Upload::Create(params), body)?;
         exact_destination(&commit.container, Some(&params.folder), Some(&params.name))?;
         Ok(commit)
     }
@@ -117,15 +131,10 @@ impl Remote {
     /// # Errors
     ///
     /// Returns an error if upload fails, the expected version or path changes, or confirmation is unavailable.
-    pub fn append(
-        &self,
-        id: &ContainerId,
-        params: &NewVersion,
-        body: &mut UploadFile,
-    ) -> Result<Commit> {
-        let commit = self.upload(&format!("/containers/{id}/versions"), params, body)?;
+    pub fn append(&self, params: &NewVersion, body: &mut UploadFile) -> Result<Commit> {
+        let commit = self.upload(&Upload::Append(params), body)?;
         let container = &commit.container;
-        if container.container_id != *id
+        if container.container_id != params.container_id
             || container.folder.child(&container.name)? != params.expected_path
         {
             return Err(Error::LocalConflict(
@@ -141,7 +150,11 @@ impl Remote {
     pub fn patch(&self, id: &ContainerId, patch: &Patch) -> Result<Container> {
         validate_tags(patch.tags.iter().flatten())?;
         let container = self
-            .send_change(Method::PATCH, &format!("/containers/{id}"), Some(patch))
+            .send_change(
+                Method::PATCH,
+                &format!("/containers/{id}"),
+                Some(&Update::Edit(patch)),
+            )
             .and_then(decode)?;
         exact_destination(&container, patch.folder.as_ref(), patch.name.as_ref())?;
         Ok(container)
@@ -164,11 +177,7 @@ impl Remote {
     /// Returns an error if the recycle entry cannot be restored or the outcome is unknown.
     pub fn restore(&self, id: &RecycleId, restore: &Restore) -> Result<Container> {
         let container = self
-            .send_change(
-                Method::POST,
-                &format!("/recycle/{id}/restore"),
-                Some(restore),
-            )
+            .send_change(Method::POST, &format!("/recycle/{id}"), Some(restore))
             .and_then(decode)?;
         exact_destination(&container, Some(&restore.folder), restore.name.as_ref())?;
         Ok(container)
@@ -179,9 +188,9 @@ impl Remote {
     /// Returns an error if the history changed or the server rejects the change.
     pub fn prune(&self, id: &ContainerId, prune: &Prune) -> Result<()> {
         self.send_change(
-            Method::POST,
-            &format!("/containers/{id}/prune"),
-            Some(prune),
+            Method::PATCH,
+            &format!("/containers/{id}"),
+            Some(&Update::Prune(prune)),
         )
         .map(drop)
     }
@@ -265,10 +274,10 @@ impl Remote {
             .and_then(decode)
     }
 
-    fn upload(&self, path: &str, params: &impl Serialize, file: &mut UploadFile) -> Result<Commit> {
+    fn upload(&self, params: &Upload<'_>, file: &mut UploadFile) -> Result<Commit> {
         let size = file.size;
         let params = URL_SAFE_NO_PAD.encode(serde_json::to_vec(params)?);
-        let result = self.authorized(Method::POST, path, |request| {
+        let result = self.authorized(Method::POST, "/containers", |request| {
             let request = request
                 .header("zxs-params", &params)
                 .header("content-length", size.to_string())
