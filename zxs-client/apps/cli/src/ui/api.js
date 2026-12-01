@@ -296,8 +296,12 @@ export function editTags(app, container) {
     tags.push(...form.getAll("keep_tag").map(index => exact[index]));
     const unique = new Set(tags);
     if (unique.size === container.tags.length && container.tags.every(tag => unique.has(tag))) return;
-    await update(app, "patch", { id: container.container_id, patch: { tags } }, result =>
-      app.state.view === "files" && showsFileFolders(app, container.folder, result.container.folder));
+    await update(app, "patch", { id: container.container_id, patch: { tags } }, ({ container: saved }) => {
+      if (app.state.view !== "files") return false;
+      const tag = $("filters").elements.tag.value;
+      if (tag && !saved.tags.includes(tag)) app.dropFileRow(saved.container_id);
+      return showsFileFolders(app, container.folder, saved.folder);
+    });
   } });
 }
 

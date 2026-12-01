@@ -1,5 +1,5 @@
 import { api, connect, editTags, getTarget, initBundle, onSessionRejected, selectWorkspace, post, purge, recoverAfterReport, setTarget, submitCurrentDirectory, switchAccount } from "./api.js";
-import { empty, renderDetail, renderList, renderView } from "./view.js";
+import { empty, renderDetail, renderList, renderListFooter, renderView } from "./view.js";
 import { $, action, busy, create, dismissDialog, getDialogVersion, icon, report, resetBusy, show } from "./widgets.js";
 
 const state = {
@@ -7,7 +7,7 @@ const state = {
   workspaceName: null, workspaceBundle: undefined, bundleWarnings: [], search: false,
   listRequest: 0, detailRequest: 0, checkoutRequest: 0, sessionRequest: 0,
 };
-const app = { state, select, setConnection, load, loadAfterFolderChange, detail, closeDetail };
+const app = { state, select, setConnection, load, loadAfterFolderChange, detail, closeDetail, dropFileRow };
 const shell = document.querySelector(".shell");
 let filterTimer;
 let folderChangeRefresh;
@@ -64,9 +64,7 @@ function select(view, folder, version, { preserveSearch = false } = {}) {
   state.folder = folder ?? (view === "workspace" ? "." : "/");
   // Wait for the selected directory to be identified before offering either submission mode.
   state.workspaceBundle = undefined;
-  if (!preserveSearch) {
-    $("filters").reset();
-  }
+  if (!preserveSearch) $("filters").reset();
   state.search = false;
   $("purge-all").hidden = true;
   $("rows").replaceChildren();
@@ -289,9 +287,13 @@ function closeDetail(restoreFocus = false, selection = null) {
   if (restoreFocus && id) fileRow(id)?.querySelector(".file-link").focus({ preventScroll: true });
 }
 
-function fileRow(id) {
-  return Array.from($("rows").rows).find(row => row.dataset.rowKey === id);
+function dropFileRow(id) {
+  fileRow(id)?.remove();
+  if (state.selectedFile?.container_id === id) closeDetail();
+  renderListFooter(state);
 }
+
+const fileRow = id => Array.from($("rows").rows).find(row => row.dataset.rowKey === id);
 
 function renderSelection(container = state.selectedFile) {
   state.selectedFile = container;

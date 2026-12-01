@@ -2,10 +2,10 @@ import { api, checkout, deleteFolder, edit, getTarget, moveFolder, pruneHistory,
 import { $, action, bytes, create, icon, isZipName, show, time } from "./widgets.js";
 
 const views = {
-  files: { columns: [["名称", "name"], ["标签", "tags"], ["版本", "version"], ["更新时间", "time"], ["操作", "action"]] },
-  workspace: { columns: [["名称", "name"], ["版本", "version"], ["状态", "status"], ["操作", "action"]] },
-  bundle: { columns: [["名称", "name"]] },
-  recycle: { columns: [["名称", "name"], ["标签", "tags"], ["版本", "version"], ["回收时间", "time"], ["操作", "action"]] },
+  files: { empty: ["此处没有文件。", "folder"], columns: [["名称", "name"], ["标签", "tags"], ["版本", "version"], ["更新时间", "time"], ["操作", "action"]] },
+  workspace: { empty: ["没有本地变更。", "workspace"], columns: [["名称", "name"], ["版本", "version"], ["状态", "status"], ["操作", "action"]] },
+  bundle: { empty: ["此目录为空。", "folder"], columns: [["名称", "name"]] },
+  recycle: { empty: ["回收站为空。", "trash"], columns: [["名称", "name"], ["标签", "tags"], ["版本", "version"], ["回收时间", "time"], ["操作", "action"]] },
 };
 
 export function renderView(viewName) {
@@ -213,7 +213,7 @@ function recycleRows(app, page) {
 }
 
 export function renderList(app, page, append) {
-  const { view, cursor } = app.state;
+  const { view } = app.state;
   const localSearch = view === "workspace" && app.state.search;
   const layout = localSearch || (view === "workspace" && page.mode === "bundle") ? "bundle" : view;
   if ($("table").dataset.view !== layout) renderColumns(layout);
@@ -251,18 +251,15 @@ export function renderList(app, page, append) {
     const key = focused.closest("tr").dataset.rowKey;
     rows.find(row => row.dataset.rowKey === key)?.querySelector(".file-link").focus({ preventScroll: true });
   }
+  renderListFooter(app.state);
+}
+
+export function renderListFooter({ cursor, view, search }) {
+  const count = $("rows").rows.length;
   $("next").hidden = !cursor;
-  $("count").textContent = (cursor ? "已加载 " : "") + body.rows.length + " 项";
-  $("empty").hidden = body.rows.length > 0;
-  if (!body.rows.length) {
-    const messages = {
-      files: ["此处没有文件。", "folder"],
-      workspace: ["没有本地变更。", "workspace"],
-      bundle: ["此目录为空。", "folder"],
-      recycle: ["回收站为空。", "trash"],
-    };
-    empty(...(localSearch ? ["没有匹配的文件。", "search"] : messages[layout]));
-  }
+  $("count").textContent = (cursor ? "已加载 " : "") + count + " 项";
+  if (count) $("empty").hidden = true;
+  else empty(...(view === "workspace" && search ? ["没有匹配的文件。", "search"] : views[$("table").dataset.view].empty));
 }
 
 export function renderDetail(app, { container: { container_id: id, latest_version }, versions }) {

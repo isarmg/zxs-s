@@ -4513,6 +4513,71 @@ test("search closes history for a file outside the results, including delayed de
   }
 });
 
+test("saving a removed filter tag drops its row and history when the list cannot refresh", { timeout: 30_000 }, async t => {
+  const tag = "待处理";
+  const query = "件";
+  let rejectListing = false;
+  const fixture = await startFixture(t, { observeServer(request, response) {
+    const url = new URL(request.url, "http://localhost");
+    if (rejectListing && request.method === "GET" && url.pathname === "/containers" &&
+        url.searchParams.get("tag") === tag && url.searchParams.get("q") === query) {
+      rejectListing = false;
+      response.writeHead(503, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ message: "fixture: listing temporarily unavailable" }));
+    }
+  } });
+  const { browser, entrance, folder, mirror, source } = fixture;
+  const { containers: [file] } = await fixture.cliAsync(source, "ls", "/" + folder);
+  await fixture.cliAsync(source, "patch", file.container_id, "--tags", tag);
+  await fixture.cliAsync(mirror, "checkout", file.container_id);
+  const name = "附件.txt";
+  await writeFile(join(source, folder, name), "independent matching file");
+  const { data: { container: other } } = await fixture.cliAsync(source, "commit", folder + "/" + name, "--tag", tag);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const row = id => page.locator(`#rows tr[data-row-key="${id}"]`);
+  const search = page.getByRole("searchbox", { name: "搜索文件名" });
+  const filter = page.getByRole("textbox", { name: "按标签筛选" });
+  const history = fileDetails(page, file.name);
+  const edit = page.locator("#edit-tags");
+  const dialog = page.getByRole("dialog");
+  const reply = action => page.waitForResponse(response => response.url().endsWith("/api") &&
+    response.request().postDataJSON().action === action);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await search.fill(query);
+  const filtered = page.waitForResponse(response => response.url().endsWith("/api") &&
+    response.request().postDataJSON().filter?.tag === tag);
+  await filter.fill(tag);
+  assert.equal((await filtered).status(), 200);
+  await row(file.container_id).getByRole("button", { name: file.name, exact: true }).click();
+  await history.getByText("v1", { exact: true }).waitFor();
+  await edit.click();
+  await dialog.getByRole("textbox", { name: "标签，用逗号分隔" }).fill("已归档");
+  rejectListing = true;
+  const written = reply("patch");
+  const read = reply("list");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  assert.deepEqual((await (await written).json()).container.tags, ["已归档"]);
+  assert.equal((await read).status(), 503);
+  await dialog.waitFor({ state: "hidden" });
+  assert.ok(await history.isHidden());
+  assert.ok(await edit.isDisabled());
+  assert.equal(await row(file.container_id).count(), 0);
+  assert.equal(await row(other.container_id).count(), 1);
+  assert.equal(await page.locator("#count").textContent(), "1 项");
+  assert.equal(await search.inputValue(), query);
+  assert.equal(await filter.inputValue(), tag);
+  const reloaded = reply("list");
+  await button("刷新").click();
+  assert.equal((await reloaded).status(), 200);
+  await row(other.container_id).waitFor();
+  assert.equal(await row(file.container_id).count(), 0);
+  assert.equal(await readFile(join(mirror, folder, file.name), "utf8"), "published content");
+});
+
 test("saving tags preserves existing punctuation and allows removal", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
