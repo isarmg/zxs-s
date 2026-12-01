@@ -36,6 +36,25 @@ def main():
         assert (data / ".zxs" / "originals" / "工程" / "子目录" / "笔记.txt").read_bytes() == b"nested contents"
         with ZipFile(data / "工程.zip" / "v000001" / "工程.zip") as archive:
             assert archive.read("子目录/笔记.txt") == b"nested contents"
+
+        variants = root / "variants"
+        album = variants / "Album"
+        album.mkdir(parents=True)
+        (album / "photo.jpg").write_bytes(b"photo")
+        existing = variants / "ALBUM.ZIP"
+        existing.write_bytes(b"keep original")
+        if (variants / "Album.zip").exists():
+            attempt = subprocess.run([binary, "prepare", variants, "--bundle", "Album"],
+                                     capture_output=True, timeout=30)
+            assert attempt.returncode == 1
+            assert existing.read_bytes() == b"keep original"
+            assert (album / "photo.jpg").read_bytes() == b"photo"
+            assert not (variants / ".zxs/disk.toml").exists()
+        else:
+            assert cli("prepare", variants, "--bundle", "Album")["containers"] == 2
+            assert (existing / "v000001" / existing.name).read_bytes() == b"keep original"
+            with ZipFile(variants / "Album.zip/v000001/Album.zip") as archive:
+                assert archive.read("photo.jpg") == b"photo"
     print("Native data and recycle disk preparation passed")
 
 

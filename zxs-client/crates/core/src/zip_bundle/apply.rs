@@ -1,6 +1,7 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
+    io::ErrorKind,
     path::Path,
 };
 
@@ -12,7 +13,7 @@ use crate::{
     domain::{BundlePlan, CheckoutFile, EntryKind, Error, LocalPath, Member, Result, Snapshot},
     store::{
         digest,
-        layout::{IGNORE_FILE, checked_join, kind, same_existing_path},
+        layout::{ExactPaths, IGNORE_FILE, TempDir, checked_join, exact_entry, kind, parent},
     },
 };
 
@@ -76,6 +77,9 @@ pub fn plan_bundle(
         _ => &[],
     };
     let expanded = bundle.extract(stage)?;
+    if kind(path)? == Some(EntryKind::Directory) {
+        check_target_names(path, expanded.members.keys())?;
+    }
     let rules_root = local_rules_root(path, saved_backup)?;
     let rules = Rules::from_file(rules_root)?;
     let incoming = bundle.rules();
@@ -128,8 +132,9 @@ pub fn plan_bundle(
         .directories
         .sort_unstable_by_key(|path| std::cmp::Reverse(path.depth()));
     let mut files = BTreeMap::<LocalPath, CheckoutFile>::new();
+    let mut paths = ExactPaths::default();
     for member in removal.files {
-        let old = digest::file(&checked_join(path, &member)?)?;
+        let old = digest::file(&paths.join(path, &member)?)?;
         files.entry(member).or_default().old = Some(old);
     }
     for (member, hash) in expanded.hashes {
@@ -143,9 +148,58 @@ pub fn plan_bundle(
     })
 }
 
+pub(super) fn check_target_names<'a>(
+    root: &Path,
+    members: impl Iterator<Item = &'a LocalPath>,
+) -> Result<()> {
+    let mut paths = ExactPaths::default();
+    let mut siblings = BTreeMap::<_, Vec<_>>::new();
+    let all: BTreeSet<_> = members
+        .flat_map(|member| std::iter::successors(Some(member.clone()), LocalPath::parent))
+        .filter(|member| !member.is_root())
+        .collect();
+    for member in &all {
+        if let Some(folder) = member.parent() {
+            siblings.entry(folder).or_default().push(member.name());
+        }
+    }
+    for (folder, names) in siblings {
+        let directory = paths.join(root, &folder)?;
+        let mut all_present = true;
+        for name in &names {
+            let candidate = paths.join(root, &folder.child(name)?)?;
+            all_present &= paths.contains(&candidate)?;
+        }
+        if all_present {
+            continue;
+        }
+        let mut base = directory.as_path();
+        while kind(base)? != Some(EntryKind::Directory) {
+            base = parent(base)?;
+        }
+        let probe = TempDir::create(base)?;
+        for &name in &names {
+            match fs::File::create_new(probe.child(name)) {
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                    return Err(collision(&directory.join(name)));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let mut probe_entries = ExactPaths::default();
+        for name in names {
+            if !probe_entries.contains(&probe.child(name))? {
+                return Err(collision(&directory.join(name)));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn local_rules_root<'a>(path: &'a Path, saved_backup: Option<&'a Path>) -> Result<&'a Path> {
     Ok(match saved_backup {
-        Some(backup) if kind(&path.join(IGNORE_FILE))?.is_none() => backup,
+        Some(backup) if !exact_entry(&path.join(IGNORE_FILE))? => backup,
         _ => path,
     })
 }
@@ -167,18 +221,7 @@ fn add_local_backups(
 ) -> Result<()> {
     let first_added = removal.directories.len();
     let tracked: HashSet<_> = prior.iter().map(|member| &member.path).collect();
-    let mut replacements = HashMap::<_, Vec<_>>::new();
-    for (index, member) in removal.files.iter().enumerate() {
-        replacements.entry(member.key()).or_default().push(index);
-    }
-    let mut changed_types = HashMap::<_, Vec<_>>::new();
-    for member in removal.new_type_replacements.keys() {
-        changed_types
-            .entry(member.key())
-            .or_default()
-            .push(member.clone());
-    }
-    'local: for (member, source) in super::rules::inventory(path, local)? {
+    for (member, _) in super::rules::inventory(path, local)? {
         let name = member.path;
         if tracked.contains(&name)
             || incoming.ignores(&name, member.kind == EntryKind::Directory)
@@ -187,41 +230,19 @@ fn add_local_backups(
         {
             continue;
         }
-        let key = name.key();
-        if removal.new_type_replacements.remove(&name).is_none() {
-            for alias in changed_types.get(&key).into_iter().flatten() {
-                if removal.new_type_replacements.contains_key(alias)
-                    && same_existing_path(&checked_join(path, alias)?, &source)
-                {
-                    removal.new_type_replacements.remove(alias);
-                    break;
-                }
-            }
-        }
+        removal.new_type_replacements.remove(&name);
         match member.kind {
-            EntryKind::File => {
-                // Keep one retirement per physical file, even if a tracked spelling changed.
-                for &index in replacements.get(&key).into_iter().flatten() {
-                    let found = &mut removal.files[index];
-                    if same_existing_path(&checked_join(path, found)?, &source) {
-                        if !tracked.contains(found) {
-                            *found = name;
-                        }
-                        continue 'local;
-                    }
-                }
-                removal.files.push(name);
-            }
+            EntryKind::File => removal.files.push(name),
             EntryKind::Directory => removal.directories.push(name),
         }
     }
     if let Some((missing, _)) = removal.new_type_replacements.first_key_value() {
         return Err(collision(&checked_join(path, missing)?));
     }
-    check_new_directory_aliases(path, removal, first_added, next)
+    check_added_directory_replacements(path, removal, first_added, next)
 }
 
-fn check_new_directory_aliases(
+fn check_added_directory_replacements(
     root: &Path,
     removal: &Removal,
     first_added: usize,
@@ -231,10 +252,9 @@ fn check_new_directory_aliases(
     if added.is_empty() {
         return Ok(());
     }
-    let targets: HashSet<_> = incoming.keys().map(super::member_key).collect();
     let mut checked = HashSet::new();
     for directory in added {
-        if !targets.contains(&super::member_key(directory))
+        if !incoming.contains_key(directory)
             || std::iter::successors(directory.parent(), LocalPath::parent)
                 .any(|parent| checked.contains(&parent))
         {
@@ -260,26 +280,10 @@ fn plan(
     backup_additions: bool,
 ) -> Result<Removal> {
     let mut removal = Removal::default();
-    let mut removable = HashMap::new();
-    let non_ascii_key = |path: &LocalPath| {
-        (!path.as_str().is_ascii())
-            .then(|| crate::domain::file_name_key(path.as_str()))
-            .filter(|key| !key.is_ascii())
-    };
-    let mut counts = HashMap::new();
-    for key in old.iter().filter_map(|member| non_ascii_key(&member.path)) {
-        counts.entry(key).or_insert((0, 0)).0 += 1;
-    }
-    for key in next.keys().filter_map(non_ascii_key) {
-        counts.entry(key).or_insert((0, 0)).1 += 1;
-    }
-    // Keep distinct spellings from an existing archive individually addressable.
-    let key = |path: &LocalPath| match non_ascii_key(path) {
-        Some(folded) if matches!(counts.get(&folded), Some((..=1, ..=1))) => folded,
-        _ => super::member_key(path),
-    };
+    let mut removable = BTreeMap::new();
+    let mut paths = ExactPaths::default();
     for Member { path, .. } in old {
-        let actual = match kind(&checked_join(root, path)?)? {
+        let actual = match kind(&paths.join(root, path)?)? {
             Some(actual) => actual,
             None if retry => continue,
             None => return Err(Error::CheckoutConflict),
@@ -291,7 +295,7 @@ fn plan(
         {
             continue;
         }
-        removable.insert(key(path), (path, actual));
+        removable.insert(path.clone(), actual);
         if is_dir {
             removal.directories.push(path.clone());
         } else {
@@ -299,24 +303,16 @@ fn plan(
         }
     }
     for (path, desired) in next {
-        let target = checked_join(root, path)?;
-        let previous = removable.get(&key(path)).copied();
-        if let Some((removed, EntryKind::Directory)) = previous
-            && !matches!(
-                path.parent()
-                    .and_then(|parent| removable.get(&key(&parent))),
-                Some((_, EntryKind::Directory))
-            )
+        let target = paths.join(root, path)?;
+        let previous = removable.get(path);
+        if previous == Some(&EntryKind::Directory)
+            && path.parent().and_then(|parent| removable.get(&parent)) != Some(&EntryKind::Directory)
         {
-            removal.replacement_directories.push(removed.clone());
+            removal.replacement_directories.push(path.clone());
         }
         match (kind(&target)?, previous) {
             (None, _) => {}
-            (Some(_), Some((removed, _))) => {
-                if removed != path && !same_existing_path(&checked_join(root, removed)?, &target) {
-                    return Err(collision(&target));
-                }
-            }
+            (Some(_), Some(_)) => {}
             (Some(EntryKind::Directory), None) if *desired == EntryKind::Directory => {}
             (Some(EntryKind::File), None) if retry && *desired == EntryKind::File => {
                 removal.files.push(path.clone());

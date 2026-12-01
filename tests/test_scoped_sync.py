@@ -4,11 +4,10 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
-import sqlite3
 from zipfile import ZipFile
 
 from behavior_support import ServerCase
-from smoke import proxy_requests
+from smoke import open_database, proxy_requests
 from workspace_selection import ui
 
 
@@ -393,28 +392,28 @@ class ScopedSync(ServerCase):
         t.http("PATCH", "/folders", 200, {"from": before, "to": after})
 
         scoped = t.cli(t.b, "sync", "--folder", "/disk1", expected=1)
-        self.assertEqual([issue["path"] for issue in scoped["issues"]], [after[1:]])
+        draft = paths["draft"].relative_to(t.b).as_posix()
+        self.assertEqual([issue["path"] for issue in scoped["issues"]], [draft])
         self.assertEqual(paths["ready"].read_bytes(), b"ready v2")
         self.assertEqual(paths["draft"].read_bytes(), b"new unpublished draft")
-        self.assertEqual(paths["mirror"].read_bytes(), b"mirror v1")
+        self.assertFalse(paths["mirror"].exists())
+        self.assertEqual((t.b / after[1:] / "mirror.txt").read_bytes(), b"mirror v2")
         self.assertEqual(paths["custom"].read_bytes(), b"custom v2")
-        self.assertEqual(scoped["updated"], 2)
-        self.assertFalse((t.b / after[1:]).exists())
+        self.assertEqual(scoped["updated"], 3)
         self.assertEqual(backup.read_bytes(), b"earlier explicit draft")
 
         global_report = t.cli(t.b, "sync", expected=1)
-        self.assertEqual((global_report["updated"], global_report["current"]), (0, 2))
-        self.assertCountEqual([issue["path"] for issue in global_report["issues"]],
-                              [paths[name].relative_to(t.b).as_posix() for name in ("draft", "mirror")])
+        self.assertEqual((global_report["updated"], global_report["current"]), (0, 3))
+        self.assertEqual([issue["path"] for issue in global_report["issues"]], [draft])
 
         paths["custom"].write_bytes(b"custom unpublished edit")
         self.append(ids["custom"], 2, b"remote custom v3")
         scoped = t.cli(t.b, "sync", "--folder", after, expected=1)
         self.assertEqual((scoped["updated"], scoped["local_changes"]), (0, 1))
-        self.assertEqual([issue["path"] for issue in scoped["issues"]], [after[1:]])
+        self.assertEqual([issue["path"] for issue in scoped["issues"]], [draft])
         self.assertEqual(paths["custom"].read_bytes(), b"custom unpublished edit")
         self.assertEqual(paths["draft"].read_bytes(), b"new unpublished draft")
-        self.assertFalse((t.b / after[1:]).exists())
+        self.assertEqual((t.b / after[1:] / "mirror.txt").read_bytes(), b"mirror v2")
 
     def test_sync_moved_folder_reports_missing_sources_and_preserves_drafts(self):
         t = self.zxs
@@ -551,9 +550,10 @@ class ScopedSync(ServerCase):
         separate.parent.mkdir()
         separate.write_bytes(b"separate local file")
 
-        t.cli(t.b, "untrack", alternate, expected=3)
+        t.cli(t.b, "untrack", alternate, expected=1)
         rows = t.cli(t.b, "status")["entries"]
-        self.assertEqual([(row["path"], row["container_id"]) for row in rows], [(recorded, cid)])
+        self.assertCountEqual([(row["path"], row["container_id"]) for row in rows],
+                              [(recorded, cid), (alternate, None)])
 
         t.cli(t.b, "untrack", recorded)
         rows = t.cli(t.b, "status")["entries"]
@@ -696,7 +696,7 @@ class ScopedSync(ServerCase):
         (root / "a.txt").rename(t.b / backup / "a.txt")
         interrupted = dict(path=local, container_id=cid, version=2, endpoint=t.endpoint, kind="directory",
                            mirrored=True, payload_hash=next_version["blake3"], backup=backup.as_posix())
-        with sqlite3.connect(t.b / ".zxs/workspace.sqlite") as db:
+        with open_database(t.b / ".zxs/workspace.sqlite") as db:
             db.execute("INSERT INTO interrupted_checkout VALUES (?,?,?)", (cid, local, json.dumps(interrupted)))
 
         # The user may have edited a previously retained member before trying again.
@@ -705,7 +705,7 @@ class ScopedSync(ServerCase):
         t.cli(t.b, "checkout", cid, "--backup", expected=3)
         self.assertEqual((root / "a.txt").read_text(), "new local edit")
         self.assertEqual((t.b / backup / "a.txt").read_text(), "old a")
-        with sqlite3.connect(t.b / ".zxs/workspace.sqlite") as db:
+        with open_database(t.b / ".zxs/workspace.sqlite") as db:
             stored, = db.execute("SELECT data FROM interrupted_checkout WHERE id=?", (cid,)).fetchone()
         self.assertEqual(json.loads(stored)["backup"], backup.as_posix())
         (root / "a.txt").rename(t.b / "saved-local-edit.txt")

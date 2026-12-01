@@ -16,15 +16,14 @@ impl Remote {
         Err(invalid(format!("服务器没有登记数据盘 {disk}")))
     }
 
-    /// Matches a file name by key in the directory with the requested spelling.
+    /// Finds a file by its exact name in the requested directory.
     ///
     /// # Errors
     /// Returns an error if the server listing cannot be read.
     pub fn find_name(&self, folder: &FolderPath, name: &FileName) -> Result<Option<Container>> {
-        let key = name.key();
         let mut filter = Filter {
             folder: Some(folder.clone()),
-            q: Some(key.clone()),
+            q: Some(name.as_str().to_owned()),
             ..Filter::default()
         };
         loop {
@@ -32,9 +31,9 @@ impl Remote {
             if let Some(container) = page
                 .containers
                 .into_iter()
-                .find(|entry| entry.name.key() == key)
+                .find(|entry| entry.name == *name && entry.folder == *folder)
             {
-                return Ok((container.folder == *folder).then_some(container));
+                return Ok(Some(container));
             }
             let Some(cursor) = page.next_cursor else {
                 return Ok(None);

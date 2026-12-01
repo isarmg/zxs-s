@@ -1,7 +1,7 @@
 mod local;
 mod model;
 mod types;
-pub(crate) use types::file_name_key;
+pub(crate) use types::validate_tags;
 
 pub use local::*;
 pub use model::*;

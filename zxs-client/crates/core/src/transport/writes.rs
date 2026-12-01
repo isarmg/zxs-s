@@ -13,7 +13,10 @@ use super::{
     Patch, RecycleId, Recycled, Remote, Response, Restore, Result, TransferDirection, VersionNum,
     checked, decode, invalid,
 };
-use crate::{domain::Prune, store::digest};
+use crate::{
+    domain::{FileName, FolderPath, Prune, validate_tags},
+    store::digest,
+};
 
 pub struct UploadFile {
     pub size: u64,
@@ -85,12 +88,28 @@ impl Read for UploadReader<'_> {
     }
 }
 
+fn exact_destination(
+    container: &Container,
+    folder: Option<&FolderPath>,
+    name: Option<&FileName>,
+) -> Result<()> {
+    if folder.is_some_and(|folder| container.folder != *folder)
+        || name.is_some_and(|name| container.name != *name)
+    {
+        return Err(Error::LocalConflict("服务器返回的文件路径与请求目标不一致".into()));
+    }
+    Ok(())
+}
+
 impl Remote {
     /// # Errors
     ///
     /// Returns an error if the server rejects the upload or the outcome cannot be confirmed.
     pub fn create(&self, params: &NewContainer, body: &mut UploadFile) -> Result<Commit> {
-        self.upload("/containers", params, body)
+        validate_tags(&params.tags)?;
+        let commit = self.upload("/containers", params, body)?;
+        exact_destination(&commit.container, Some(&params.folder), Some(&params.name))?;
+        Ok(commit)
     }
 
     /// # Errors
@@ -102,15 +121,25 @@ impl Remote {
         params: &NewVersion,
         body: &mut UploadFile,
     ) -> Result<Commit> {
-        self.upload(&format!("/containers/{id}/versions"), params, body)
+        let commit = self.upload(&format!("/containers/{id}/versions"), params, body)?;
+        let container = &commit.container;
+        if container.container_id != *id
+            || container.folder.child(&container.name)? != params.expected_path
+        {
+            return Err(Error::LocalConflict("服务器返回的文件路径与提交目标不一致".into()));
+        }
+        Ok(commit)
     }
 
     /// # Errors
     ///
     /// Returns an error if the update is rejected or its outcome cannot be confirmed.
     pub fn patch(&self, id: &ContainerId, patch: &Patch) -> Result<Container> {
-        self.send_change(Method::PATCH, &format!("/containers/{id}"), Some(patch))
-            .and_then(decode)
+        validate_tags(patch.tags.iter().flatten())?;
+        let container = self.send_change(Method::PATCH, &format!("/containers/{id}"), Some(patch))
+            .and_then(decode)?;
+        exact_destination(&container, patch.folder.as_ref(), patch.name.as_ref())?;
+        Ok(container)
     }
 
     /// # Errors
@@ -129,12 +158,14 @@ impl Remote {
     ///
     /// Returns an error if the recycle entry cannot be restored or the outcome is unknown.
     pub fn restore(&self, id: &RecycleId, restore: &Restore) -> Result<Container> {
-        self.send_change(
+        let container = self.send_change(
             Method::POST,
             &format!("/recycle/{id}/restore"),
             Some(restore),
         )
-        .and_then(decode)
+        .and_then(decode)?;
+        exact_destination(&container, Some(&restore.folder), restore.name.as_ref())?;
+        Ok(container)
     }
 
     /// Discards versions before the confirmed retained boundary.
@@ -187,12 +218,20 @@ impl Remote {
     pub fn create_folder(&self, folder: &super::Folder) -> Result<(super::Folder, bool)> {
         let response = self.send_change(Method::POST, "/folders", Some(folder))?;
         let created = response.status().as_u16() == 201;
-        Ok((decode(response)?, created))
+        let received: super::Folder = decode(response)?;
+        if received.folder != folder.folder {
+            return Err(Error::LocalConflict("服务器返回的目录与请求目标不一致".into()));
+        }
+        Ok((received, created))
     }
 
     pub(crate) fn move_folder(&self, change: &super::FolderMove) -> Result<super::Folder> {
-        self.send_change(Method::PATCH, "/folders", Some(change))
-            .and_then(decode)
+        let received: super::Folder = self.send_change(Method::PATCH, "/folders", Some(change))
+            .and_then(decode)?;
+        if received.folder != change.to {
+            return Err(Error::LocalConflict("服务器返回的目录与移动目标不一致".into()));
+        }
+        Ok(received)
     }
 
     /// # Errors

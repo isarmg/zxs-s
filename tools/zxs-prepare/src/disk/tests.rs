@@ -129,7 +129,7 @@ fn mixed_input_creates_v1_containers_and_client_readable_bundles() -> Result<()>
     fs::write(root.join(".zxsignore"), b"ordinary file")?;
     fs::write(root.join("Docs/空文件.txt"), [])?;
     let manifest = "\u{feff}忽略.txt\r\nCafe\u{301}.txt\r\n";
-    fs::write(root.join("Docs/相册.ZIP/.ZXSIGNORE"), manifest)?;
+    fs::write(root.join("Docs/相册.ZIP/.zxsignore"), manifest)?;
     fs::write(root.join("Docs/相册.ZIP/忽略.txt"), "保留在备份")?;
     fs::write(root.join("Docs/相册.ZIP/Cafe\u{301}.txt"), "also ignored")?;
     fs::write(root.join("Docs/相册.ZIP/照片.jpg"), b"photo")?;
@@ -158,12 +158,12 @@ fn mixed_input_creates_v1_containers_and_client_readable_bundles() -> Result<()>
         assert_eq!(zip.by_index(index)?.get_metadata().system, System::Unix);
     }
     assert_eq!(
-        fs::read_to_string(root.join(".zxs/originals/Docs/相册.ZIP/.ZXSIGNORE"))?,
+        fs::read_to_string(root.join(".zxs/originals/Docs/相册.ZIP/.zxsignore"))?,
         manifest
     );
     assert!(zip.by_name("空/")?.is_dir());
     assert!(zip.by_name("忽略.txt").is_err());
-    assert!(zip.by_name("Café.txt").is_err());
+    assert!(zip.by_name("Cafe\u{301}.txt").is_err());
     let mut rules = String::new();
     zip.by_name(".zxsignore")?.read_to_string(&mut rules)?;
     assert_eq!(rules, manifest);
@@ -238,24 +238,24 @@ fn bundle_skips_only_explicitly_ignored_non_utf8_names() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn bundle_selection_distinguishes_original_paths_with_equivalent_unicode() -> Result<()> {
+fn bundle_selection_distinguishes_case_sensitive_source_names() -> Result<()> {
     let disk = Fixture::new()?;
     let root = &disk.0;
-    let parent = "Ce\u{301}ramique";
-    for (folder, content) in [("Café", "selected"), ("Cafe\u{301}", "unselected")] {
+    let parent = "が";
+    for (folder, content) in [("Album", "selected"), ("album", "unselected")] {
         let source = root.join(parent).join(folder);
         fs::create_dir_all(&source)?;
         fs::write(source.join("note.txt"), content)?;
     }
-    prepare(root, None, &[format!("{parent}/Café")])?;
+    prepare(root, None, &[format!("{parent}/Album")])?;
 
-    let payload = root.join("Céramique/Café.zip/v000001/Café.zip");
+    let payload = root.join("が/Album.zip/v000001/Album.zip");
     let mut zip = ZipArchive::new(File::open(payload)?)?;
     let mut text = String::new();
     zip.by_name("note.txt")?.read_to_string(&mut text)?;
     assert_eq!(text, "selected");
     assert_eq!(
-        fs::read_to_string(root.join("Céramique/Café/note.txt/v000001/note.txt"))?,
+        fs::read_to_string(root.join("が/album/note.txt/v000001/note.txt"))?,
         "unselected"
     );
     Ok(())
@@ -274,6 +274,48 @@ fn selected_path_spelling_is_checked_before_staging() -> Result<()> {
         assert!(error.to_string().contains(selected));
         assert_eq!(fs::read_dir(&output.0)?.count(), 0);
     }
+    Ok(())
+}
+
+#[test]
+fn scan_does_not_list_bundle_paths_under_a_directory_alias() -> Result<()> {
+    let disk = Fixture::new()?;
+    let root = &disk.0;
+    let folder = root.join("Photos/Trip");
+    fs::create_dir_all(&folder)?;
+    fs::write(folder.join("notes.txt"), b"original")?;
+
+    for alias in ["photos/Trip", "Photos/trip"] {
+        assert!(scan(root, alias).is_err(), "{alias}");
+    }
+    let listing = scan(root, "Photos/Trip")?;
+    let selected = listing
+        .entries
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect::<Vec<_>>();
+    assert_eq!(selected, ["Photos/Trip/notes.txt"]);
+    assert_eq!(prepare(root, None, &selected)?.containers, 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_a_selected_symbolic_link_before_staging_other_files() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let source = fixture.0.join("source");
+    let stage = fixture.0.join("stage");
+    fs::create_dir_all(source.join("First"))?;
+    fs::create_dir(source.join("Last"))?;
+    fs::create_dir(&stage)?;
+    fs::write(source.join("First/notes.txt"), b"original")?;
+    std::os::unix::fs::symlink("../First/notes.txt", source.join("Last/link"))?;
+
+    let error = build::stage(&source, &stage, "disk1", &["Last/link".into()])
+        .err()
+        .ok_or_else(|| invalid("预期拒绝所选链接"))?;
+    assert!(error.to_string().contains("Last/link"));
+    assert_eq!(fs::read_dir(stage)?.count(), 0);
     Ok(())
 }
 
@@ -325,6 +367,38 @@ fn nested_scan_and_selection_accept_native_separators() -> Result<()> {
     assert_eq!(report.containers, 2);
     assert!(root.join("Docs/Photos.zip/v000001/Photos.zip").is_file());
     assert!(root.join("note.txt.zip/v000001/note.txt.zip").is_file());
+    Ok(())
+}
+
+#[test]
+fn name_whitelist_preserves_source_when_a_zip_member_is_rejected() -> Result<()> {
+    assert_eq!(
+        paths::name("が・資料 (2026).txt")?,
+        "が・資料 (2026).txt"
+    );
+    for rejected in [
+        "emoji😀",
+        "か\u{3099}",
+        "ｶﾅ",
+        "россия",
+        "ΠΡΟΣ",
+        "zero\u{200b}width",
+        "中文?",
+        "CON.txt",
+    ] {
+        assert!(paths::name(rejected).is_err(), "{rejected}");
+    }
+    let disk = Fixture::new()?;
+    let archive = disk.0.join("資料");
+    fs::create_dir(&archive)?;
+    let invalid = archive.join("照片😀.txt");
+    fs::write(&invalid, b"original")?;
+    let selected = ["資料".into()];
+    assert!(prepare(&disk.0, Some("硬盘"), &selected).is_err());
+    assert_eq!(fs::read(&invalid)?, b"original");
+    assert!(!disk.0.join(".zxs/disk.toml").exists());
+    fs::rename(invalid, archive.join("照片.txt"))?;
+    assert_eq!(prepare(&disk.0, Some("硬盘"), &selected)?.containers, 1);
     Ok(())
 }
 
@@ -383,24 +457,25 @@ fn invalid_bundle_selections_leave_staging_empty() -> Result<()> {
 }
 
 #[test]
-fn competing_manifest_spellings_leave_the_bundle_source_intact() -> Result<()> {
+fn only_the_exact_manifest_controls_bundle_members() -> Result<()> {
     let disk = Fixture::new()?;
     let directory = disk.0.join("Album");
     fs::create_dir(&directory)?;
-    fs::write(directory.join(".zxsignore"), ".ZXSIGNORE\n")?;
+    fs::write(directory.join(".zxsignore"), "ignored.txt\n")?;
     let alias = directory.join(".ZXSIGNORE");
     if alias.try_exists()? {
         return Ok(()); // This volume cannot contain both spellings.
     }
     fs::write(&alias, b"note.txt\n")?;
     fs::write(directory.join("note.txt"), b"keep")?;
-    let error = prepare(&disk.0, None, &["Album".into()])
-        .err()
-        .ok_or_else(|| invalid("预期拒绝清单名称冲突"))?;
-    assert!(error.to_string().contains(".zxsignore"));
-    assert_eq!(fs::read(alias)?, b"note.txt\n");
-    assert_eq!(fs::read(directory.join("note.txt"))?, b"keep");
-    assert!(!disk.0.join(".zxs/disk.toml").exists());
+    fs::write(directory.join("ignored.txt"), b"local")?;
+    prepare(&disk.0, None, &["Album".into()])?;
+    let mut zip = ZipArchive::new(File::open(disk.0.join("Album.zip/v000001/Album.zip"))?)?;
+    assert_eq!(zip.by_index(0)?.name(), ".zxsignore");
+    assert!(zip.by_name(".ZXSIGNORE").is_ok());
+    assert!(zip.by_name("note.txt").is_ok());
+    assert!(zip.by_name("ignored.txt").is_err());
+    assert_eq!(fs::read(disk.0.join(".zxs/originals/Album/.ZXSIGNORE"))?, b"note.txt\n");
     Ok(())
 }
 
@@ -411,7 +486,7 @@ fn invalid_manifest_reports_its_source_path() -> Result<()> {
     fs::create_dir_all(root.join("events/January"))?;
     fs::create_dir(root.join("events/February"))?;
     let note = root.join("events/February/note.txt");
-    let manifest = root.join("events/February/.ZxSiGnOrE");
+    let manifest = root.join("events/February/.zxsignore");
     fs::write(&note, b"original")?;
 
     let selected = ["events/January".into(), "events/February".into()];

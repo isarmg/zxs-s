@@ -1,5 +1,4 @@
 use std::{
-    collections::HashSet,
     fs::{self, File},
     io::Write,
     mem::DropGuard,
@@ -7,11 +6,10 @@ use std::{
 };
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use unicode_normalization::UnicodeNormalization;
 
 use crate::{
     domain::{EntryKind, Error, LocalPath, Member, Result, Stamp, invalid},
-    store::layout::{IGNORE_FILE, WORKSPACE_DIR, kind, move_new, read_small},
+    store::layout::{IGNORE_FILE, WORKSPACE_DIR, exact_entry, kind, move_new, read_small},
 };
 
 pub struct Rules(Gitignore, blake3::Hash);
@@ -19,6 +17,9 @@ pub struct Rules(Gitignore, blake3::Hash);
 impl Rules {
     pub fn from_file(root: &Path) -> Result<Self> {
         let file = root.join(IGNORE_FILE);
+        if !exact_entry(&file)? {
+            return Self::from_bytes(&[]);
+        }
         match kind(&file)? {
             Some(EntryKind::File) => Self::from_bytes(&read_small(&file)?),
             Some(EntryKind::Directory) => Err(invalid(".zxsignore must be a regular file")),
@@ -31,7 +32,7 @@ impl Rules {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut builder = GitignoreBuilder::new("");
         let invalid_rule = |error| invalid(format!(".zxsignore: {error}"));
-        for line in text.nfc().collect::<String>().lines() {
+        for line in text.lines() {
             builder.add_line(None, line).map_err(invalid_rule)?;
         }
         let rules = builder.build().map_err(invalid_rule)?;
@@ -86,7 +87,7 @@ pub fn init_bundle(root: &Path, destination: &Path) -> Result<()> {
 
 pub fn manifest_path(root: &Path) -> Result<Option<PathBuf>> {
     let path = root.join(IGNORE_FILE);
-    Ok((kind(&path)? == Some(EntryKind::File)).then_some(path))
+    Ok((exact_entry(&path)? && kind(&path)? == Some(EntryKind::File)).then_some(path))
 }
 
 pub type ScannedMember = (Member, PathBuf);
@@ -137,15 +138,6 @@ fn inventory_with_links(
         &mut skipped_links,
     )?;
     members.sort_unstable_by(|left, right| left.0.path.cmp(&right.0.path));
-    let mut keys = HashSet::new();
-    if members
-        .iter()
-        .any(|(member, _)| !keys.insert(super::member_key(&member.path)))
-    {
-        return Err(invalid(
-            "bundle contains paths that differ only by letter case",
-        ));
-    }
     Ok(members)
 }
 
@@ -168,10 +160,10 @@ fn scan(
                 {
                     continue;
                 }
-                return Err(invalid("bundle path is not UTF-8"));
+                return Err(invalid("invalid_name: bundle path is not UTF-8"));
             }
         };
-        if name.eq_ignore_ascii_case(WORKSPACE_DIR) {
+        if name == WORKSPACE_DIR {
             continue;
         }
         if file_type.is_symlink() {
@@ -182,20 +174,10 @@ fn scan(
             }
             continue;
         }
-        let name = if current.is_root()
-            && file_type.is_file()
-            && name != IGNORE_FILE
-            && name.eq_ignore_ascii_case(IGNORE_FILE)
-            && directory.join(IGNORE_FILE).try_exists()?
-        {
-            IGNORE_FILE
-        } else {
-            &name
-        };
-        let relative = match current.child(name) {
+        let relative = match current.child(&name) {
             Ok(path) => path,
             Err(error) => {
-                if !name.contains('\\') && raw_ignored(rules, current, name, file_type.is_dir()) {
+                if !name.contains('\\') && raw_ignored(rules, current, &name, file_type.is_dir()) {
                     continue;
                 }
                 return Err(error);
@@ -231,6 +213,6 @@ fn scan(
 }
 
 fn raw_ignored(rules: &Rules, current: &LocalPath, name: &str, dir: bool) -> bool {
-    let raw = Path::new(current.as_str()).join(name.nfc().collect::<String>());
+    let raw = Path::new(current.as_str()).join(name);
     rules.0.matched(raw, dir).is_ignore()
 }

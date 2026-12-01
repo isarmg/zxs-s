@@ -1,4 +1,4 @@
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 
 use super::{Db, FOLDER_OCCUPIED, LONGEST_PATH, rows};
 use crate::domain::{ContainerId, Error, FileName, FolderPath, Result, invalid};
@@ -22,22 +22,28 @@ impl Db {
         (folder, name): (&FolderPath, &FileName),
         except: Option<&ContainerId>,
         existing_folder: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<FolderPath>> {
         let read = self.read()?;
         let tx = read.unchecked_transaction()?;
         let path = folder.child(name.as_str())?;
-        if existing_folder {
+        let missing = if existing_folder {
             require_folder(&tx, folder)?;
+            None
         } else {
-            ancestors(&tx, Some(folder.clone()))?;
-        }
-        container_slot(&tx, &path, except)
+            ancestors(&tx, Some(folder.clone()))?
+        };
+        container_slot(&tx, &path, except)?;
+        Ok(missing)
     }
 
-    pub fn check_move_folder(&self, from: &FolderPath, to: &FolderPath) -> Result<()> {
-        let from_key = from.key();
-        let to_key = to.key();
-        let (start, end) = descendants(&from_key);
+    pub fn check_move_folder(
+        &self,
+        from: &FolderPath,
+        to: &FolderPath,
+    ) -> Result<Option<FolderPath>> {
+        let from_key = from.as_str();
+        let to_key = to.as_str();
+        let (start, end) = descendants(from_key);
         if to_key.starts_with(&start) {
             return Err(Error::Conflict(
                 "a folder cannot move into its own subtree".into(),
@@ -45,7 +51,7 @@ impl Db {
         }
         let conn = self.read()?;
         require_folder(&conn, from)?;
-        folder_target(&conn, to, Some(from))?;
+        let missing = folder_target(&conn, to, Some(from))?;
         let (old_len, new_len) = (from.as_str().len(), to.as_str().len());
         if new_len > old_len {
             let longest: usize = conn
@@ -57,14 +63,14 @@ impl Db {
                 ));
             }
         }
-        Ok(())
+        Ok(missing)
     }
 
     pub fn check_delete_folder(&self, folder: &FolderPath) -> Result<()> {
         let conn = self.read()?;
         require_folder(&conn, folder)?;
-        let key = folder.key();
-        let (start, end) = descendants(&key);
+        let key = folder.as_str();
+        let (start, end) = descendants(key);
         let occupied = conn
             .prepare_cached(FOLDER_OCCUPIED)?
             .query_row(params![key, start, end], |row| row.get::<_, bool>(0))?;
@@ -96,12 +102,12 @@ pub(super) fn folder_target(
     conn: &Connection,
     path: &FolderPath,
     except: Option<&FolderPath>,
-) -> Result<()> {
-    ancestors(conn, path.parent())?;
+) -> Result<Option<FolderPath>> {
+    let missing = ancestors(conn, path.parent())?;
     match occupant(conn, path, (except, None))? {
         Some((true, spelling)) => Err(conflict("folder already exists as", &spelling)),
         Some((false, spelling)) => Err(conflict("the path is occupied by a container:", &spelling)),
-        None => Ok(()),
+        None => Ok(missing),
     }
 }
 
@@ -113,7 +119,7 @@ fn occupant(
     let sql = "SELECT 1,path FROM folders WHERE path_key=?1 AND path IS NOT ?2
                UNION ALL SELECT 0,folder||'/'||name FROM containers WHERE path_key=?1 AND id IS NOT ?3";
     let parameters = params![
-        path.key(),
+        path.as_str(),
         folder.map(FolderPath::as_str),
         container.map(ContainerId::as_str)
     ];
@@ -121,27 +127,22 @@ fn occupant(
 }
 
 pub(super) fn require_folder(conn: &Connection, path: &FolderPath) -> Result<()> {
-    match folder_spelling(conn, &path.key())? {
-        Some(existing) if existing == path.as_str() => Ok(()),
-        Some(existing) => Err(conflict("folder already exists as", &existing)),
-        None => Err(Error::Missing("folder not found")),
-    }
+    folder_exists(conn, path)?
+        .then_some(())
+        .ok_or(Error::Missing("folder not found"))
 }
 
 pub fn put_folder(tx: &Transaction<'_>, folder: &FolderPath) -> Result<()> {
-    let changes = tx.prepare_cached(
-        "INSERT INTO folders VALUES(?1,?2,?3) ON CONFLICT(path_key) DO UPDATE SET path=excluded.path WHERE path=excluded.path",
-    )?.execute(params![folder.key(), folder.parent().as_ref().map_or_else(String::new, FolderPath::key), folder.as_str()])?;
-    if changes == 0 {
-        return Err(invalid(format!("conflicting directory spelling: {folder}")));
-    }
+    let parent = folder.parent();
+    tx.prepare_cached("INSERT INTO folders VALUES(?1,?2,?1) ON CONFLICT(path_key) DO NOTHING")?
+        .execute(params![folder.as_str(), parent.as_ref().map_or("", FolderPath::as_str)])?;
     Ok(())
 }
 
 pub(super) fn put_ancestors(tx: &Transaction<'_>, folder: &FolderPath) -> Result<()> {
     let mut parent = Some(folder.clone());
     while let Some(folder) = parent {
-        if folder_spelling(tx, &folder.key())?.as_deref() == Some(folder.as_str()) {
+        if folder_exists(tx, &folder)? {
             break;
         }
         put_folder(tx, &folder)?;
@@ -154,43 +155,43 @@ pub(super) fn move_folder(tx: &Transaction<'_>, from: &FolderPath, to: &FolderPa
     require_folder(tx, from)?;
     let parent = to.parent().ok_or(Error::Recovery)?;
     put_ancestors(tx, &parent)?;
-    let key = from.key();
-    let (start, end) = descendants(&key);
-    let to_key = to.key();
-    let parent_key = parent.key();
+    let key = from.as_str();
+    let (start, end) = descendants(key);
     let parameters = params![
         key,
         from.as_str(),
         to.as_str(),
-        to_key,
+        to.as_str(),
         start,
         end,
-        parent_key
+        parent.as_str()
     ];
     tx.execute(MOVE_FOLDERS, parameters)?;
     tx.execute(MOVE_CONTAINERS, &parameters[..6])?;
     Ok(())
 }
 
-fn ancestors(conn: &Connection, mut current: Option<FolderPath>) -> Result<()> {
+fn ancestors(conn: &Connection, mut current: Option<FolderPath>) -> Result<Option<FolderPath>> {
+    let mut missing = None;
     while let Some(folder) = current {
         match occupant(conn, &folder, (None, None))? {
-            Some((true, spelling)) if spelling == folder.as_str() => return Ok(()),
-            Some((true, spelling)) => return Err(conflict("folder already exists as", &spelling)),
+            Some((true, _)) => return Ok(missing),
             Some((false, spelling)) => {
                 return Err(conflict("a container occupies ancestor", &spelling));
             }
-            None => current = folder.parent(),
+            None => {
+                current = folder.parent();
+                missing = Some(folder);
+            }
         }
     }
-    Ok(())
+    Ok(missing)
 }
 
-fn folder_spelling(conn: &Connection, key: &str) -> Result<Option<String>> {
+fn folder_exists(conn: &Connection, folder: &FolderPath) -> Result<bool> {
     Ok(conn
-        .prepare_cached("SELECT path FROM folders WHERE path_key=?1")?
-        .query_row([key], |row| row.get(0))
-        .optional()?)
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM folders WHERE path_key=?1)")?
+        .query_row([folder.as_str()], |row| row.get(0))?)
 }
 
 fn conflict(message: &str, spelling: &str) -> Error {

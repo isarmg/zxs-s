@@ -29,25 +29,37 @@
         <button id="read" type="submit">读取目录</button>
       </div>
     </form>
-    <p id="notice" role="status" aria-live="polite" hidden></p>
+    <div role="status" aria-atomic="true"><p id="notice" hidden></p></div>
     <div class="workspace" id="workspace" hidden>
       <section class="panel files" aria-labelledby="files-title">
-        <h2 id="files-title">目录内容</h2>
-        <nav id="breadcrumbs" aria-label="当前目录"></nav>
+        <header class="files-heading">
+          <h2 id="files-title">目录内容</h2>
+          <nav id="breadcrumbs" aria-label="当前目录"></nav>
+        </header>
         <p id="empty" class="muted" hidden></p>
-        <table id="table" hidden>
-          <thead><tr><th scope="col">名称</th><th scope="col">大小</th><th scope="col">处理方式</th></tr></thead>
-          <tbody id="rows"></tbody>
-        </table>
+        <template id="entry-icons">
+          <svg class="entry-icon file" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.75h5l3 3v8.5H4zM9 1.75V5h3M6 8h4M6 10.5h4"/></svg>
+          <svg class="entry-icon directory" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.5A1.25 1.25 0 0 1 3 3.25h3l1.5 1.5H13A1.25 1.25 0 0 1 14.25 6v5.75A1.25 1.25 0 0 1 13 13H3a1.25 1.25 0 0 1-1.25-1.25z"/></svg>
+          <svg class="entry-icon bundle" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.75H3A1.25 1.25 0 0 1 1.75 11.5v-7A1.25 1.25 0 0 1 3 3.25h3l1.5 1.5H13A1.25 1.25 0 0 1 14.25 6v1M9.5 8.75h5v5h-5zM11 11.25h2"/></svg>
+        </template>
+        <div id="table-scroll" class="table-scroll" role="region" aria-labelledby="files-title" tabindex="0" hidden>
+          <table id="table">
+            <colgroup><col><col class="size-column"><col class="choice-column"></colgroup>
+            <thead><tr><th scope="col">名称</th><th scope="col">大小</th><th scope="col">处理方式</th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
       </section>
       <aside class="panel plan" aria-labelledby="plan-title">
         <h2 id="plan-title">准备方式</h2>
         <fieldset id="kind">
           <legend>磁盘用途</legend>
-          <label><input type="radio" name="kind" value="data" checked> 数据盘</label>
-          <label><input id="recycle" type="radio" name="kind" value="recycle"> 回收盘</label>
+          <div class="disk-kinds">
+            <label><input type="radio" name="kind" value="data" checked> 数据盘</label>
+            <label><input id="recycle" type="radio" name="kind" value="recycle"> 回收盘</label>
+          </div>
         </fieldset>
-        <label id="mount" hidden>服务端挂载名 <input id="mount-name" type="text"></label>
+        <label id="mount" hidden>服务端挂载名 <input id="mount-name" type="text" spellcheck="false" autocomplete="off"></label>
         <div id="bundles" hidden>
           <h3 id="bundle-title">已选 ZIP</h3>
           <ul id="selection" aria-labelledby="bundle-title"></ul>
@@ -56,7 +68,7 @@
         <button id="prepare" class="primary" type="button">准备磁盘</button>
       </aside>
     </div>
-    <dialog id="confirm">
+    <dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-root confirm-detail">
       <form method="dialog">
         <h2 id="confirm-title"></h2>
         <p id="confirm-root" class="muted disk-path"></p>

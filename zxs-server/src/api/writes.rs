@@ -5,8 +5,8 @@ use zeroize::Zeroizing;
 
 use super::{
     Arc, AxState, Blake3Hash, ContainerId, HeaderMap, Json, METADATA_LIMIT, Path, Query, RecycleId,
-    Response, Result, Shared, StatusCode, VersionNum, blocking, blocking_change, header, invalid,
-    token,
+    Response, Result, Shared, StatusCode, VersionNum, blocking, blocking_change, header, input_error,
+    invalid, token,
 };
 use crate::{
     domain::{Commit, Container, Patch, Prune, Recycled, Restore},
@@ -155,12 +155,13 @@ fn params<T: DeserializeOwned>(headers: &HeaderMap) -> Result<T> {
     if bytes.len() > METADATA_LIMIT {
         return Err(invalid("Zxs-Params metadata exceeds 1 MiB"));
     }
-    serde_json::from_slice(&bytes).map_err(|error| invalid(format!("Zxs-Params: {error}")))
+    serde_json::from_slice(&bytes)
+        .map_err(|error| input_error(&error, format!("Zxs-Params: {error}")))
 }
 
 pub(super) type ResultJson<T> = std::result::Result<Json<T>, JsonRejection>;
 
 pub(super) fn checked<T>(json: ResultJson<T>) -> Result<T> {
     json.map(|Json(value)| value)
-        .map_err(|error| invalid(error.body_text()))
+        .map_err(|error| input_error(&error, error.body_text()))
 }

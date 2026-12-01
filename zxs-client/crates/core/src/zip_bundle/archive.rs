@@ -1,7 +1,7 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     fs::{self, File},
-    io::{self, BufReader, Read, Seek},
+    io::{self, BufReader, ErrorKind, Read, Seek, SeekFrom},
     iter::successors,
     path::Path,
 };
@@ -15,11 +15,11 @@ use super::{
 };
 use crate::{
     domain::{
-        BUFFER, Blake3Hash, EntryKind, LocalPath, METADATA_LIMIT, MemberHashes, Result, invalid,
+        BUFFER, Blake3Hash, EntryKind, Error, LocalPath, METADATA_LIMIT, MemberHashes, Result, invalid,
     },
     store::{
         digest,
-        layout::{IGNORE_FILE, parent},
+        layout::{ExactPaths, IGNORE_FILE},
         space,
     },
 };
@@ -53,10 +53,11 @@ impl Bundle {
             Err(error) => return Err(error.into()),
         }
         let mut zip = ZipArchive::new(BufReader::with_capacity(64 * 1024, file))?;
-        let Some(rules) = manifest(&mut zip)? else {
+        let mut raw = BufReader::new(File::open(path)?);
+        let Some(rules) = manifest(&mut zip, &mut raw)? else {
             return Ok(None);
         };
-        let mut members = inventory(&mut zip)?;
+        let mut members = inventory(&mut zip, &mut raw)?;
         members.retain(|path, member| !rules.ignores(path, member.kind == EntryKind::Directory));
         // The archive-wide limit was checked above; reserve only the retained data.
         let size = members.values().map(|member| member.size).sum();
@@ -78,18 +79,35 @@ impl Bundle {
         let mut included = BTreeMap::new();
         let mut hashes = MemberHashes::new();
         for (path, source) in &self.members {
-            // Only validated member paths are written to this new private directory.
-            let target = stage.join(path.as_str());
-            if source.kind == EntryKind::Directory {
-                fs::create_dir_all(&target)?;
-            } else {
-                fs::create_dir_all(parent(&target)?)?;
-                let hash = extract_member(self.zip.by_index(source.index)?, &target, source.size)?;
-                hashes.insert(path.clone(), hash);
-            }
             included.insert(path.clone(), source.kind);
             for path in successors(path.parent(), LocalPath::parent).filter(|p| !p.is_root()) {
                 included.entry(path).or_insert(EntryKind::Directory);
+            }
+        }
+        for (path, kind) in &included {
+            let target = stage.join(path.as_str());
+            let spelling = |error: Error| match error {
+                Error::Io(error) if error.kind() == ErrorKind::AlreadyExists => {
+                    Error::LocalConflict(format!("ZIP 成员名称与目标文件系统冲突 {}", path.as_str()))
+                }
+                error => error,
+            };
+            if *kind == EntryKind::Directory {
+                fs::create_dir(&target).map_err(|error| spelling(error.into()))?;
+            } else {
+                let source = &self.members[path];
+                let hash = extract_member(self.zip.by_index(source.index)?, &target, source.size)
+                    .map_err(spelling)?;
+                hashes.insert(path.clone(), hash);
+            }
+        }
+        let mut paths = ExactPaths::default();
+        for path in included.keys() {
+            if !paths.contains(&stage.join(path.as_str()))? {
+                return Err(Error::LocalConflict(format!(
+                    "目标文件系统改变了 ZIP 成员的名称 {}",
+                    path.as_str()
+                )));
             }
         }
         Ok(Expansion {
@@ -113,17 +131,25 @@ fn extract_member(input: impl Read, path: &Path, size: u64) -> Result<Blake3Hash
     Ok(hash)
 }
 
-fn manifest(zip: &mut ZipArchive<impl Read + Seek>) -> Result<Option<Rules>> {
+fn manifest(
+    zip: &mut ZipArchive<impl Read + Seek>,
+    raw: &mut (impl Read + Seek),
+) -> Result<Option<Rules>> {
     if zip.is_empty() {
         return Ok(None);
     }
+    let start = zip.central_directory_start();
     let file = zip.by_index(0)?;
-    if file.name() != IGNORE_FILE
-        || file.header_start() != 0
+    if file.header_start() != 0
+        || file.is_symlink()
         || file
             .unix_mode()
             .is_some_and(|mode| !matches!(mode & 0o170_000, 0 | 0o100_000))
     {
+        return Ok(None);
+    }
+    raw.seek(SeekFrom::Start(start))?;
+    if original_name(raw, &file)? != IGNORE_FILE || file.is_dir() {
         return Ok(None);
     }
     if file.size() > METADATA_LIMIT as u64 {
@@ -138,26 +164,30 @@ fn manifest(zip: &mut ZipArchive<impl Read + Seek>) -> Result<Option<Rules>> {
     Ok(Some(Rules::from_bytes(&text)?))
 }
 
-fn inventory(zip: &mut ZipArchive<BufReader<File>>) -> Result<BTreeMap<LocalPath, ArchiveMember>> {
+fn inventory(
+    zip: &mut ZipArchive<BufReader<File>>,
+    raw: &mut (impl Read + Seek),
+) -> Result<BTreeMap<LocalPath, ArchiveMember>> {
+    raw.seek(SeekFrom::Start(zip.central_directory_start()))?;
     let mut budget = SizeBudget::new(zip.len())?;
     let mut members = BTreeMap::new();
-    let mut known = HashMap::new();
     for index in 0..zip.len() {
         let file = zip.by_index(index)?;
-        let (path, member) = archive_member(&file, index)?;
+        let name = original_name(raw, &file)?;
+        let (path, member) = archive_member(&file, &name, index)?;
         budget.include(member.size)?;
-        let entry = (path.clone(), member.kind);
-        if known.insert(super::member_key(&path), entry).is_some() {
-            return Err(invalid(format!("duplicate ZIP path: {}", path.as_str())));
+        if members.insert(path, member).is_some() {
+            return Err(invalid("invalid_name: duplicate ZIP path"));
         }
-        members.insert(path, member);
+    }
+    let mut signature = [0; 4];
+    raw.read_exact(&mut signature)?;
+    if signature == *b"PK\x01\x02" {
+        return Err(invalid("invalid_name: duplicate ZIP central directory name"));
     }
     for path in members.keys() {
         for path in successors(path.parent(), LocalPath::parent).filter(|p| !p.is_root()) {
-            let (spelling, kind) = known
-                .entry(super::member_key(&path))
-                .or_insert_with(|| (path.clone(), EntryKind::Directory));
-            if spelling != &path || *kind != EntryKind::Directory {
+            if members.get(&path).is_some_and(|member| member.kind != EntryKind::Directory) {
                 return Err(invalid(format!(
                     "conflicting ZIP directory: {}",
                     path.as_str()
@@ -168,20 +198,46 @@ fn inventory(zip: &mut ZipArchive<BufReader<File>>) -> Result<BTreeMap<LocalPath
     Ok(members)
 }
 
+fn original_name(
+    raw: &mut (impl Read + Seek),
+    file: &zip::read::ZipFile<'_, impl Read>,
+) -> Result<String> {
+    let position = raw.stream_position()?;
+    let mut central = [0; 46];
+    raw.read_exact(&mut central)?;
+    let invalid_name = || invalid("invalid_name: inconsistent or substituted ZIP member name");
+    if position != file.central_header_start() || central[..4] != *b"PK\x01\x02" {
+        return Err(invalid_name());
+    }
+    let length = |offset: usize| u16::from_le_bytes([central[offset], central[offset + 1]]);
+    let mut name = vec![0; usize::from(length(28))];
+    raw.read_exact(&mut name)?;
+    let next = raw.seek(SeekFrom::Current(i64::from(length(30)) + i64::from(length(32))))?;
+    raw.seek(SeekFrom::Start(file.header_start()))?;
+    let mut local = [0; 30];
+    raw.read_exact(&mut local)?;
+    let mut local_name = vec![0; usize::from(u16::from_le_bytes([local[26], local[27]]))];
+    raw.read_exact(&mut local_name)?;
+    raw.seek(SeekFrom::Start(next))?;
+    if local[..4] != *b"PK\x03\x04" || name != local_name || name.as_slice() != file.name_raw() {
+        return Err(invalid_name());
+    }
+    String::from_utf8(name).map_err(|_| invalid("invalid_name: ZIP member name is not UTF-8"))
+}
+
 fn archive_member(
     file: &zip::read::ZipFile<'_, impl Read>,
+    raw: &str,
     index: usize,
 ) -> Result<(LocalPath, ArchiveMember)> {
-    let raw =
-        std::str::from_utf8(file.name_raw()).map_err(|_| invalid("ZIP paths must be UTF-8"))?;
-    let directory = file.is_dir();
+    let directory = raw.ends_with('/');
     let path = LocalPath::parse(if directory {
         raw.strip_suffix('/').unwrap_or(raw)
     } else {
         raw
     })?;
     if path.is_root() {
-        return Err(invalid(format!("unsafe ZIP entry: {raw}")));
+        return Err(invalid(format!("invalid_name: unsafe ZIP member path {raw}")));
     }
     let kind = if directory {
         EntryKind::Directory

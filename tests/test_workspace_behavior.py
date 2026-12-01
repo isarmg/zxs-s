@@ -4,7 +4,6 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
-import sqlite3
 import subprocess
 import sys
 from time import monotonic, sleep
@@ -12,7 +11,7 @@ from unittest import skipUnless
 from zipfile import ZipFile
 
 from behavior_support import ServerCase, tracing_available
-from smoke import CLIENT, proxy_requests
+from smoke import CLIENT, open_database, proxy_requests
 from workspace_selection import ui
 
 
@@ -150,7 +149,7 @@ class WorkspaceBehavior(ServerCase):
     def test_browse_keeps_direct_track_states_and_missing_descendant_folders(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
-        scope = "disk1/资料Ω"
+        scope = "disk1/资料甲"
         records = {}
         for key, folder, name, target in (
             ("direct", f"/{scope}", "draft.txt", None),
@@ -352,9 +351,10 @@ class WorkspaceBehavior(ServerCase):
         cid = self.create("/disk1", "project.zip", archive.getvalue())["container"]["container_id"]
         self.checkout(cid)
 
-        renamed = t.cli(t.b, "patch", cid, "--name", "renamed")
-        self.assertEqual(renamed["name"], "renamed.zip")
-        local = t.b / "disk1/renamed.zip"
+        self.assertIn("须以 .zip 结尾", self.failure(t.b, "patch", cid, "--name", "renamed"))
+        renamed = t.cli(t.b, "patch", cid, "--name", "renamed.ZIP")
+        self.assertEqual(renamed["name"], "renamed.ZIP")
+        local = t.b / "disk1/renamed.ZIP"
         (local / "member.txt").write_text("second")
         self.assertEqual(t.cli(t.b, "commit", local)["data"]["version"]["version"], 2)
         result = self.checkout(cid, t.c)
@@ -684,10 +684,10 @@ class WorkspaceBehavior(ServerCase):
                 row = next(item for item in t.cli(t.b, "status")["entries"] if item["container_id"] == cid)
                 self.assertEqual((row["state"], row["version"]), ("clean", 2))
 
-    def test_bundle_case_rename_does_not_leave_an_ignored_directory_under_an_alias(self):
+    def test_bundle_case_change_preserves_ignored_files_at_the_original_spelling(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
-        for before, after in (("config", "Config"), ("J\u030c", "\u01f0")):
+        for before, after in (("config", "Config"), ("Data", "data")):
             with self.subTest(before=before, after=after):
                 self.check_bundle_case_rename(before, after)
 
@@ -707,23 +707,16 @@ class WorkspaceBehavior(ServerCase):
         private.write_bytes(b"local-only data")
         incoming = bundle_bytes(rules, {f"{after}/nested/settings.txt": "new setting", "note.txt": "new note"})
         self.append(cid, 1, incoming)
-        report = t.cli(t.b, "sync", "--folder", folder, expected=1)
-        self.assertEqual(report["updated"], 0)
-        issue, = report["issues"]
-        self.assertIn("本地存在未纳入目录包的内容", issue["reason"])
-        self.assertFalse(renamed.exists())
-        self.assertEqual((original_dir / "nested/settings.txt").read_text(), "old setting")
-        self.assertEqual((local / "Note.txt").read_text(), "old note")
-        self.assertEqual(private.read_bytes(), b"local-only data")
-        row = next(entry for entry in t.cli(t.b, "status")["entries"] if entry["container_id"] == cid)
-        self.assertEqual((row["state"], row["version"]), ("clean", 1))
-
-        private.unlink()
-        self.assertEqual(t.cli(t.b, "sync", "--folder", folder)["updated"], 1)
-        self.assertFalse(original_dir.exists())
+        report = t.cli(t.b, "sync", "--folder", folder)
+        self.assertEqual((report["updated"], report["issues"]), (1, []))
+        self.assertFalse((original_dir / "nested/settings.txt").exists())
         self.assertFalse((local / "Note.txt").exists())
+        self.assertEqual(private.read_bytes(), b"local-only data")
         self.assertEqual((renamed / "nested/settings.txt").read_text(), "new setting")
         self.assertEqual((local / "note.txt").read_text(), "new note")
+        private.unlink()
+        (original_dir / "nested").rmdir()
+        original_dir.rmdir()
         row = next(entry for entry in t.cli(t.b, "status")["entries"] if entry["container_id"] == cid)
         self.assertEqual((row["state"], row["version"]), ("clean", 2))
 
@@ -855,7 +848,7 @@ class WorkspaceBehavior(ServerCase):
         t.cli(t.a, "login", t.endpoint)
         directory = t.a / "disk1/project.zip"
         directory.mkdir()
-        excluded = "Cafe\u0301.txt"
+        excluded = "か\u3099.txt"
         manifest = (excluded + "\n").encode()
         (directory / ".zxsignore").write_bytes(manifest)
         (directory / excluded).write_bytes(b"kept locally")
@@ -883,19 +876,19 @@ class WorkspaceBehavior(ServerCase):
             self.assertEqual(archive.namelist(), [".zxsignore", "public.txt"])
             self.assertEqual(archive.read(".zxsignore"), manifest)
 
-    def test_moved_bundle_backup_preserves_decomposed_members(self):
+    def test_moved_bundle_backup_preserves_exact_local_member_names(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
         historical = bundle_bytes("", {"history.txt": "version one"})
         cid = self.create("/disk1", "project.zip", historical)["container"]["container_id"]
         self.append(cid, 1, bundle_bytes("", {
-            "Café.txt": "sibling",
-            "Démo/résumé.txt": "nested member",
+            "Report.txt": "sibling",
+            "Draft/Memo.txt": "nested member",
         }))
         source = t.b / self.checkout(cid)["local"]
-        (source / "Café.txt").rename(source / "Cafe\u0301.txt")
-        (source / "Démo/résumé.txt").rename(source / "Démo/re\u0301sume\u0301.txt")
-        (source / "Démo").rename(source / "De\u0301mo")
+        (source / "Report.txt").rename(source / "report.txt")
+        (source / "Draft/Memo.txt").rename(source / "Draft/memo.txt")
+        (source / "Draft").rename(source / "draft")
 
         t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk1/next"})
         restored = self.checkout(cid, t.b, "--version", 1, "--backup")
@@ -903,8 +896,8 @@ class WorkspaceBehavior(ServerCase):
         self.assertFalse(source.exists())
         self.assertEqual((t.b / restored["local"] / "history.txt").read_bytes(), b"version one")
         backup = Path(restored["backup"])
-        self.assertEqual((backup / "Café.txt").read_bytes(), b"sibling")
-        self.assertEqual((backup / "Démo/résumé.txt").read_bytes(), b"nested member")
+        self.assertEqual((backup / "report.txt").read_bytes(), b"sibling")
+        self.assertEqual((backup / "draft/memo.txt").read_bytes(), b"nested member")
 
     def test_moved_bundle_update_leaves_a_bundle_with_ignored_files_intact(self):
         t = self.zxs
@@ -1015,7 +1008,7 @@ class WorkspaceBehavior(ServerCase):
                     local.write_bytes(archive)
                 pending = dict(path=path, container_id=cid, version=1, endpoint=t.endpoint,
                                kind=kind, payload_hash=first["version"]["blake3"])
-                with sqlite3.connect(t.b / ".zxs/workspace.sqlite") as db:
+                with open_database(t.b / ".zxs/workspace.sqlite") as db:
                     db.execute("INSERT INTO interrupted_checkout VALUES (?, ?, ?)",
                                (cid, path, json.dumps(pending)))
                 t.http("PATCH", f"/containers/{cid}", 200, {"name": new_name})
@@ -1058,7 +1051,7 @@ class WorkspaceBehavior(ServerCase):
                     self.assertEqual(local.parent.read_bytes(), b"publication blocked")
                     local.parent.unlink()
                     local.parent.mkdir()
-                    with sqlite3.connect(t.b / ".zxs/workspace.sqlite") as db:
+                    with open_database(t.b / ".zxs/workspace.sqlite") as db:
                         saved, = db.execute("SELECT data FROM interrupted_checkout WHERE id=?", (cid,)).fetchone()
 
                     t.http("PATCH", f"/containers/{cid}", 200, {"name": "chosen.txt"})
@@ -1074,6 +1067,43 @@ class WorkspaceBehavior(ServerCase):
                 self.assertFalse(local.with_name("remote-only.txt").exists())
                 self.assertEqual(local.exists(), not mirrors)
                 self.assertIs(json.loads(saved)["mirrored"], mirrors)
+
+    def test_first_interrupted_checkout_marks_recycled_container_unavailable(self):
+        t = self.zxs
+        folder = "/disk1/first"
+        cid = self.create(folder, "note.txt", b"original")["container"]["container_id"]
+        relative = "disk1/first/note.txt"
+        local = t.b / relative
+        local.parent.mkdir()
+
+        def interrupt(request, _response, _data):
+            if request.path == f"/containers/{cid}/versions/1/payload":
+                local.parent.rmdir()
+                local.parent.write_bytes(b"local publisher blocked")
+            return True
+
+        with proxy_requests(t.port, interrupt) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            t.cli(t.b, "checkout", cid, expected=1)
+            self.assertEqual(local.parent.read_bytes(), b"local publisher blocked")
+            local.parent.unlink()
+            local.parent.mkdir()
+            local.write_bytes(b"local draft")
+            row, = t.cli(t.b, "status")["entries"]
+            self.assertEqual((row["state"], row["remote_missing"]), ("interrupted", False))
+
+            t.http("DELETE", f"/containers/{cid}", 200)
+            t.cli(t.b, "login", t.endpoint)
+            t.cli(t.b, "checkout", cid, "--backup", expected=1)
+            row, = t.cli(t.b, "status")["entries"]
+            self.assertFalse(row["remote_missing"])
+
+            t.cli(t.b, "login", endpoint)
+            t.cli(t.b, "checkout", cid, "--backup", expected=1)
+            row, = t.cli(t.b, "status")["entries"]
+            self.assertEqual((row["path"], row["container_id"], row["state"], row["remote_missing"]),
+                             (relative, cid, "interrupted", True))
+            self.assertEqual(local.read_bytes(), b"local draft")
 
     def test_moved_bundle_update_does_not_adopt_an_occupied_directory(self):
         t = self.zxs
@@ -1645,14 +1675,13 @@ class WorkspaceBehavior(ServerCase):
             self.skipTest("requires a case-sensitive workspace filesystem")
         t.http("PATCH", f"/containers/{cid}", 200, {"name": destination.name})
 
-        report = t.cli(t.b, "sync", expected=1)
-        self.assertEqual(report["updated"], 0)
-        self.assertIn("大小写不一致", report["issues"][0]["reason"])
-        self.assertEqual(original.read_bytes(), b"remote draft")
+        report = t.cli(t.b, "sync")
+        self.assertEqual((report["updated"], report["issues"]), (1, []))
+        self.assertFalse(original.exists())
         self.assertEqual(alternative.read_bytes(), b"unrelated local content")
-        self.assertFalse(destination.exists())
+        self.assertEqual(destination.read_bytes(), b"remote draft")
         entries = {row["path"]: row["state"] for row in t.cli(t.b, "status")["entries"]}
-        self.assertEqual(entries, {"disk1/draft.txt": "clean", "disk1/REPORT.txt": "untracked"})
+        self.assertEqual(entries, {"disk1/report.txt": "clean", "disk1/REPORT.txt": "untracked"})
 
     def test_save_as_after_move_uses_only_the_selected_new_path(self):
         t = self.zxs
@@ -1982,48 +2011,25 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual([p.name for p in (t.b / "disk1").iterdir()], ["Notes.txt"])
         self.assertEqual((t.b / "disk1/Notes.txt").read_bytes(), b"new bytes")
 
-    def test_sync_rejects_a_conflicting_parent_before_updating_versions(self):
+    def test_sync_preserves_occupied_paths_under_a_case_distinct_parent(self):
         t = self.zxs
         source, target = "/disk1/docs", "/disk1/Docs"
         rules = "*.local\n"
         original = bundle_bytes(rules, {"member.txt": "first version"})
         cid = self.create(source, "project.zip", original)["container"]["container_id"]
         note_id = self.create(source, "note.txt", b"first note")["container"]["container_id"]
-        payloads = []
-
-        def trace(request, _response, _body):
-            if request.command == "GET" and request.path.endswith("/payload"):
-                payloads.append(request.path)
-            return True
-
-        with proxy_requests(t.port, trace) as endpoint:
-            t.cli(t.b, "login", endpoint)
+        t.cli(t.b, "login", t.endpoint)
+        with self.subTest(target=target):
             local = t.b / self.checkout(cid)["local"]
             renamed = t.b / target.lstrip("/")
             if renamed.exists():
                 self.skipTest("requires a case-sensitive workspace filesystem")
             note = t.b / self.checkout(note_id)["local"]
             (local / "private.local").write_bytes(b"workspace only")
-            payloads.clear()
             self.append(cid, 1, bundle_bytes(rules, {"member.txt": "second version"}))
             self.append(note_id, 1, b"second note")
             t.http("PATCH", "/folders", 200, {"from": source, "to": target})
-
-            report = t.cli(t.b, "sync", expected=1)
-            self.assertEqual(report["updated"], 0)
             paths = ["disk1/docs/note.txt", "disk1/docs/project.zip"]
-            self.assertCountEqual([issue["path"] for issue in report["issues"]], paths)
-            for issue in report["issues"]:
-                self.assertIn("大小写不一致", issue["reason"])
-            self.assertEqual(note.read_bytes(), b"first note")
-            self.assertEqual((local / "member.txt").read_bytes(), b"first version")
-            self.assertEqual((local / "private.local").read_bytes(), b"workspace only")
-            self.assertFalse(renamed.exists())
-            rows = t.cli(t.b, "status")["entries"]
-            self.assertCountEqual([(row["path"], row["version"], row["state"]) for row in rows],
-                                  [(path, 1, "clean") for path in paths])
-            self.assertEqual(payloads, [])
-
             renamed.mkdir()
             occupied_note = renamed / note.name
             occupied_bundle = renamed / local.name
@@ -2035,7 +2041,6 @@ class WorkspaceBehavior(ServerCase):
             report = t.cli(t.b, "sync", expected=1)
             self.assertEqual(report["updated"], 0)
             self.assertCountEqual([issue["path"] for issue in report["issues"]], paths)
-            self.assertEqual(payloads, [])
             self.assertEqual(note.read_bytes(), b"first note")
             self.assertEqual((local / "member.txt").read_bytes(), b"first version")
             self.assertEqual(occupied_note.read_bytes(), b"unrelated note")
@@ -2048,18 +2053,22 @@ class WorkspaceBehavior(ServerCase):
             occupied_note.unlink()
             occupied_member.unlink()
             occupied_bundle.rmdir()
-            self.assertEqual(t.cli(t.b, "sync")["updated"], 2)
+            report = t.cli(t.b, "sync", expected=1)
+            self.assertEqual((report["updated"], [issue["path"] for issue in report["issues"]]),
+                             (1, ["disk1/docs/project.zip"]))
             self.assertFalse(note.exists())
-            self.assertFalse(local.exists())
             self.assertEqual(occupied_note.read_bytes(), b"second note")
+            private = local / "private.local"
+            self.assertEqual(private.read_bytes(), b"workspace only")
+            private.unlink()
+            self.assertEqual(t.cli(t.b, "sync")["updated"], 1)
+            self.assertFalse(local.exists())
             self.assertEqual((occupied_bundle / "member.txt").read_bytes(), b"second version")
-            self.assertEqual((occupied_bundle / "private.local").read_bytes(), b"workspace only")
 
-    def test_workspace_operations_follow_unicode_case_only_rename(self):
+    def test_workspace_operations_respect_an_exact_case_rename(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
-        # Uppercase J with a caron composes only after lowercasing.
-        original, renamed = "J\u030c.txt", "\u01f0.txt"
+        original, renamed = "REPORT.txt", "report.txt"
         for mode in ("follow", "update", "submit", "restore"):
             with self.subTest(mode=mode):
                 folder = f"/disk1/{mode}"
@@ -2076,13 +2085,15 @@ class WorkspaceBehavior(ServerCase):
                 elif mode == "submit":
                     expected = b"local edit"
                     local.write_bytes(expected)
-                    submitted = t.cli(t.b, "commit", local)["data"]
+                    self.failure(t.b, "commit", local)
+                    submitted = t.cli(t.b, "commit", local, "--on-conflict", "append")["data"]
                     self.assertEqual((submitted["container"]["name"], submitted["version"]["version"]),
                                      (renamed, 2))
                 elif mode == "restore":
                     restored = self.checkout(cid, t.b, "--version", 1)
-                    self.assertEqual((restored["local"], restored["restored_from"]), (initial, 1))
-                    self.assertEqual(local.read_bytes(), expected)
+                    self.assertEqual((restored["local"], restored["restored_from"]),
+                                     (f"{folder[1:]}/{renamed}", 1))
+                    self.assertEqual((local.parent / renamed).read_bytes(), expected)
                     continue
                 self.assertEqual(t.cli(t.b, "sync", "--folder", folder)["updated"], 1)
                 self.assertEqual((local.parent / renamed).read_bytes(), expected)
@@ -2109,8 +2120,8 @@ class WorkspaceBehavior(ServerCase):
 
                 restored = self.checkout(cid, t.b, "--version", 2)
                 self.assertEqual((restored["local"], restored["bundle"]),
-                                 (initial["local"], is_bundle))
-                self.assertEqual(t.cli(t.b, "sync")["updated"], 1)
+                                 ("disk1/" + renamed, is_bundle))
+                self.assertEqual(t.cli(t.b, "sync")["updated"], 0)
                 track = next(row for row in t.cli(t.b, "status")["entries"] if row["container_id"] == cid)
                 self.assertEqual((track["path"], track["version"], track["state"]),
                                  ("disk1/" + renamed, 2, "clean"))
@@ -2229,7 +2240,7 @@ class WorkspaceBehavior(ServerCase):
         self.assertFalse((backup / "later.local").exists())
         self.assertFalse((backup / "generated").exists())
 
-    def test_checkout_and_sync_delete_protect_a_local_case_variant(self):
+    def test_checkout_and_sync_delete_operate_only_on_the_exact_path(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
         cid = self.create("/disk1", "notes.txt", b"original")["container"]["container_id"]
@@ -2239,11 +2250,12 @@ class WorkspaceBehavior(ServerCase):
             self.skipTest("requires a case-sensitive workspace filesystem")
         actual.write_bytes(b"local edit at the alternate spelling")
 
-        self.assertIn("大小写不一致", self.failure(t.b, "sync-delete", "disk1/notes.txt"))
-        self.assertIn("大小写不一致", self.failure(t.b, "checkout", cid))
-        self.assertFalse(expected.exists())
+        self.assertEqual(self.checkout(cid)["local"], "disk1/notes.txt")
+        self.assertEqual(expected.read_bytes(), b"original")
+        expected.unlink()
+        t.cli(t.b, "sync-delete", "disk1/notes.txt")
         self.assertEqual(actual.read_bytes(), b"local edit at the alternate spelling")
-        self.assertEqual(self.detail(cid)["container"]["latest_version"], 1)
+        t.http("GET", f"/containers/{cid}", 404)
 
     def test_sync_uses_temporary_retirement_but_preserves_explicit_backups(self):
         t = self.zxs
@@ -2576,7 +2588,7 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual((row["container_id"], row["path"], row["state"]),
                          (cid, "disk1/a.txt", "missing"))
 
-    def test_directory_sync_preserves_a_conflicting_parent_spelling(self):
+    def test_directory_sync_creates_a_case_distinct_parent(self):
         t = self.zxs
         existing = t.b / "disk1/docs"
         existing.mkdir()
@@ -2587,11 +2599,10 @@ class WorkspaceBehavior(ServerCase):
         t.cli(t.b, "login", t.endpoint)
         cid = self.create("/disk1/Docs", "remote.txt", b"remote data")["container"]["container_id"]
 
-        report = t.cli(t.b, "sync", "--folder", "/disk1", expected=1)
-        self.assertEqual(report["updated"], 0)
-        self.assertIn("大小写不一致", report["issues"][0]["reason"])
-        self.assertIn("大小写不一致", self.failure(t.b, "checkout", cid))
-        self.assertFalse(other_spelling.exists())
+        report = t.cli(t.b, "sync", "--folder", "/disk1")
+        self.assertEqual((report["updated"], report["issues"]), (1, []))
+        self.assertEqual(self.checkout(cid)["local"], "disk1/Docs/remote.txt")
+        self.assertEqual((other_spelling / "remote.txt").read_bytes(), b"remote data")
         self.assertEqual((existing / "draft.txt").read_bytes(), b"local draft")
 
     def test_missing_local_file_requires_new_version_confirmation_to_sync_delete(self):
@@ -2710,7 +2721,7 @@ class WorkspaceBehavior(ServerCase):
             report = action("commit_directory", directory="disk1/work")
             self.assertEqual([issue["path"] for issue in report["issues"]],
                              ["disk1/work/meetings/notes 12:30.txt"], report)
-            self.assertIn("改名", report["issues"][0]["reason"])
+            self.assertIn("invalid_name", report["issues"][0]["reason"])
             self.assertEqual((report["committed"], report["created_folders"], report["remaining"]),
                              (2, 0, 0), report)
             self.assertEqual(skipped.read_bytes(), b"local meeting notes")
@@ -2798,7 +2809,7 @@ class WorkspaceBehavior(ServerCase):
             path = f"/containers/{item['container_id']}/versions/1/payload"
             self.assertEqual(t.http("GET", path, 200)[0], expected[item["name"]])
 
-    def test_directory_commit_skips_both_spellings_of_conflicting_ancestors(self):
+    def test_directory_commit_submits_both_exact_case_spellings(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
         tree = t.b / "disk1/Tree"
@@ -2813,16 +2824,13 @@ class WorkspaceBehavior(ServerCase):
 
         with ui(t.b, t.config) as action:
             report = action("commit_directory", directory="disk1/Tree")
-        self.assertEqual(report["committed"], 1)
-        self.assertEqual(report["created_folders"], 0)
-        self.assertEqual({issue["path"] for issue in report["issues"]},
-                         {"disk1/Tree/Docs/Empty", "disk1/Tree/Docs/a.txt",
-                          "disk1/Tree/docs/b.txt"})
-        self.assertEqual([entry["name"] for entry in
-                          self.listing(folder="/disk1/Tree", recursive="true")["containers"]],
-                         ["safe.txt"])
+        self.assertEqual((report["committed"], report["created_folders"], report["issues"]), (3, 1, []))
+        self.assertCountEqual([(entry["folder"], entry["name"]) for entry in
+                               self.listing(folder="/disk1/Tree", recursive="true")["containers"]],
+                              [("/disk1/Tree/Docs", "a.txt"), ("/disk1/Tree/docs", "b.txt"),
+                               ("/disk1/Tree", "safe.txt")])
 
-    def test_directory_commit_refuses_an_ambiguous_selected_ancestor(self):
+    def test_directory_commit_scopes_case_distinct_ancestors_independently(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
         tree = t.b / "disk1/Tree"
@@ -2833,7 +2841,6 @@ class WorkspaceBehavior(ServerCase):
         original = self.checkout(left)["local"]
         if (tree / "docs").exists():
             self.skipTest("requires distinct case spellings on the workspace filesystem")
-        t.b.with_name(t.b.name.upper()).mkdir()
         (t.b / other_scope).mkdir(parents=True)
         outside = self.checkout(right, t.b, "--to", other_scope + "/right.txt")["local"]
         (t.b / original).write_bytes(b"left local draft")
@@ -2841,58 +2848,33 @@ class WorkspaceBehavior(ServerCase):
         (tree / "independent.txt").write_bytes(b"independent draft")
 
         with ui(t.b, t.config) as action:
-            mixed = action("commit_directory", directory="disk1/Tree")
-            self.assertEqual((mixed["committed"], mixed["remaining"]), (1, 0))
-            self.assertCountEqual([issue["path"] for issue in mixed["issues"]], [original, outside])
-            self.assertEqual(self.detail(left)["container"]["latest_version"], 1)
+            shown, = action("browse_workspace", directory=scope[1:])["entries"]
+            self.assertEqual((shown["path"], shown["can_submit"]), (original, True))
+            report = action("commit_directory", directory=scope[1:])
+            self.assertEqual((report["committed"], report["issues"]), (1, []))
+            self.assertEqual(self.detail(left)["container"]["latest_version"], 2)
             self.assertEqual(self.detail(right)["container"]["latest_version"], 1)
-            for selected in (scope[1:], other_scope):
-                for operation in ("browse_workspace", "commit_directory"):
-                    with self.subTest(selected=selected, operation=operation):
-                        with self.assertRaises(AssertionError) as conflict:
-                            action(operation, directory=selected)
-                        path, status, body = conflict.exception.args[0]
-                        self.assertEqual((path, status), ("/api", 400))
-                        self.assertIn("multiple canonical spellings", json.loads(body)["message"])
-            self.assertEqual(self.detail(left)["container"]["latest_version"], 1)
-            self.assertEqual(self.detail(right)["container"]["latest_version"], 1)
-            self.assertEqual((t.b / original).read_bytes(), b"left local draft")
             self.assertEqual((t.b / outside).read_bytes(), b"right local draft")
-
-            t.cli(t.b, "untrack", outside)
-            preserved = (tree / "docs").rename(t.b / "saved-draft")
-            (tree / "Docs").rename(tree / "docs")
             shown, = action("browse_workspace", directory=other_scope)["entries"]
-            self.assertEqual((shown["path"], shown["spelling_aliases"], shown["can_submit"]),
-                             (original, [other_scope + "/left.txt"], False))
-            alias = action("commit_directory", directory=other_scope)
-            self.assertEqual((alias["committed"], alias["remaining"]), (0, 0))
-            issue, = alias["issues"]
-            self.assertEqual(issue["path"], original)
-            self.assertIn(other_scope + "/left.txt", issue["reason"])
-            self.assertIn("请改回追踪路径", issue["reason"])
-            self.assertEqual((t.b / other_scope / "left.txt").read_bytes(), b"left local draft")
-            self.assertEqual(self.detail(left)["container"]["latest_version"], 1)
+            self.assertEqual((shown["path"], shown["can_submit"]), (outside, True))
+            report = action("commit_directory", directory=other_scope)
+            self.assertEqual((report["committed"], report["issues"]), (1, []))
+            self.assertEqual(action("commit_directory", directory="disk1/Tree")["committed"], 1)
 
-            (tree / "docs").rename(tree / "Docs")
-            retry = action("commit_directory", directory=scope[1:])
-            self.assertEqual((retry["committed"], retry["issues"], retry["remaining"]), (1, [], 0))
-            self.assertEqual(action("commit_directory", directory="disk1/Tree")["committed"], 0)
-
-        self.assertEqual((preserved / "Nested/right.txt").read_bytes(), b"right local draft")
-        self.assertEqual(self.detail(right)["container"]["latest_version"], 1)
+        self.assertEqual(self.detail(right)["container"]["latest_version"], 2)
         self.assertEqual(self.detail(left)["container"]["latest_version"], 2)
+        self.assertEqual(t.http("GET", f"/containers/{right}/versions/2/payload", 200)[0], b"right local draft")
         self.assertEqual(t.http("GET", f"/containers/{left}/versions/2/payload", 200)[0], b"left local draft")
         accepted, = self.listing(folder="/disk1/Tree")["containers"]
         self.assertEqual((accepted["name"], accepted["latest_version"]), ("independent.txt", 1))
         self.assertEqual(t.http("GET", f"/containers/{accepted['container_id']}/versions/1/payload", 200)[0],
                          b"independent draft")
 
-    def test_directory_commit_skips_unicode_aliases_and_submits_other_entries(self):
+    def test_directory_commit_rejects_decomposition_and_keeps_exact_names(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
         tree = t.b / "disk1"
-        composed, decomposed = tree / "Café", tree / "Cafe\u0301"
+        composed, decomposed = tree / "が", tree / "か\u3099"
         composed.mkdir()
         if decomposed.exists():
             self.skipTest("requires distinct Unicode spellings on the workspace filesystem")
@@ -2903,11 +2885,13 @@ class WorkspaceBehavior(ServerCase):
 
         with ui(t.b, t.config) as action:
             report = action("commit_directory", directory="disk1")
-        self.assertEqual(report["committed"], 1)
+        self.assertEqual(report["committed"], 2)
         self.assertEqual({issue["path"] for issue in report["issues"]},
-                         {"disk1/Café/one.txt", "disk1/Café/two.txt"})
+                         {"disk1/か\u3099"})
+        self.assertIn("invalid_name", report["issues"][0]["reason"])
         entries = self.listing(folder="/disk1", recursive="true")["containers"]
-        self.assertEqual([entry["name"] for entry in entries], ["safe.txt"])
+        self.assertCountEqual([(entry["folder"], entry["name"]) for entry in entries],
+                              [("/disk1", "safe.txt"), ("/disk1/が", "one.txt")])
         self.assertEqual((composed / "one.txt").read_bytes(), b"first spelling")
         self.assertEqual((decomposed / "two.txt").read_bytes(), b"second spelling")
 
@@ -2965,7 +2949,7 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual(t.http("GET", f"/containers/{new_id}/versions/2/payload", 200)[0], b"retained")
         self.assertEqual(list(backups.glob("**/*")), before)
 
-    def test_directory_commit_reports_stale_empty_folder_without_blocking_tracked_edits(self):
+    def test_directory_commit_creates_exact_case_folder_and_requires_move_confirmation(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
         source, destination = "/disk1/Docs", "/disk1/DOCS"
@@ -2979,14 +2963,20 @@ class WorkspaceBehavior(ServerCase):
         with ui(t.b, t.config) as action:
             report = action("commit_directory", directory=source[1:])
 
-        self.assertEqual((report["committed"], report["created_folders"], report["remaining"]), (1, 0, 0))
+        self.assertEqual((report["committed"], report["created_folders"], report["remaining"]), (0, 1, 0))
         issue, = report["issues"]
-        self.assertEqual(issue["path"], empty.relative_to(t.b).as_posix())
-        self.assertIn(f"folder already exists as {destination}", issue["reason"])
+        self.assertEqual(issue["path"], local.relative_to(t.b).as_posix())
+        self.assertEqual(issue["conflict"], {"tracked": cid, "path": destination + "/note.txt"})
+        self.assertEqual(self.detail(cid)["container"]["latest_version"], 1)
+        self.assertEqual(t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0], b"original")
+
+        confirmed = t.cli(t.b, "commit", local, "--on-conflict", "append")["data"]
+        self.assertEqual((confirmed["container"]["container_id"], confirmed["version"]["version"]), (cid, 2))
         self.assertEqual(self.detail(cid)["container"]["folder"], destination)
         payload, _ = t.http("GET", f"/containers/{cid}/versions/2/payload", 200)
         self.assertEqual(payload, b"unpublished edit")
         self.assertFalse((t.data / destination[1:] / empty.name).exists())
-        self.assertFalse((t.data / source[1:]).exists())
+        self.assertTrue((t.data / source[1:] / empty.name).is_dir())
+        self.assertFalse((t.data / source[1:] / local.name).exists())
         self.assertTrue(empty.is_dir())
         self.assertEqual(local.read_bytes(), b"unpublished edit")

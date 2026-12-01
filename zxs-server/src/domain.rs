@@ -10,6 +10,8 @@ pub use types::*;
 pub enum Error {
     #[error("{0}")]
     Invalid(String),
+    #[error("{0}")]
+    InvalidName(String),
     #[error("authentication required")]
     Unauthorized,
     #[error("{0}")]

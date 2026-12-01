@@ -10,7 +10,7 @@ use crate::{
     store::{
         digest,
         layout::{
-            IGNORE_FILE, TempDir, WORKSPACE_DIR, check_unique_name, kind, mount_boundary,
+            IGNORE_FILE, TempDir, WORKSPACE_DIR, exact_entry, kind, mount_boundary,
             move_checked_file, move_new, parent, publish_staged_file, stamp,
         },
     },
@@ -118,7 +118,7 @@ impl Workspace {
         )?;
         if job.install.previous.is_none() && !job.install.owns_target() {
             let contents = zip_bundle::finish_bundle(&expanded, &plan, None)?;
-            if self.layout.checkout_path(&job.install.local, true)? != *path {
+            if self.layout.path(&job.install.local)? != *path {
                 return Err(occupied_path(path));
             }
             match move_new(&expanded, path) {
@@ -172,7 +172,6 @@ impl Workspace {
             .map(|path| kind(path).map(|entry| (path, entry)))
             .transpose()?;
         let (source, entry) = if let Some((source, Some(entry))) = elsewhere {
-            check_unique_name(source)?;
             if kind(&install.path)?
                 .is_some_and(|target| target == EntryKind::File || install.kind == EntryKind::File)
             {
@@ -288,7 +287,7 @@ impl Workspace {
         (install.source_elsewhere().is_none()
             && install.recorded_backup().is_some()
             && kind(path)? == Some(EntryKind::Directory)
-            && kind(&path.join(IGNORE_FILE))?.is_none())
+            && !exact_entry(&path.join(IGNORE_FILE))?)
         .then(|| self.backup_slot(install, directory))
         .transpose()
     }
@@ -325,6 +324,7 @@ impl Workspace {
             version: job.version.number,
             endpoint: job.remote.endpoint().into(),
             kind: job.install.kind,
+            remote_missing: false,
             mirrored: Some(job.install.mirrored),
             payload_hash: Some(job.version.blake3.clone()),
             restored_against: job.restored_against.clone(),

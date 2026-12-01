@@ -1,7 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use crate::store::layout::{check_unique_name, parent};
-
 use super::{
     Checkout, CheckoutRequest, EntryKind, Error, Install, LocalPath, Result, Revision, Selection,
     Track, Workspace, kind, occupied_path, zip_bundle,
@@ -62,10 +60,7 @@ impl Workspace {
         {
             zip_bundle::require_bundle_suffix(target.container.name.as_str())?;
         }
-        let path = self.layout.checkout_path(&local, true)?;
-        if prior.is_none_or(|track| track.path != local) {
-            self.layout.require_directory_spelling(parent(&path)?)?;
-        }
+        let path = self.layout.path(&local)?;
         self.check_local_target(&local, Some(&target.container.container_id))?;
         let source = prior
             .map(|track| self.layout.path(&track.path))
@@ -73,14 +68,12 @@ impl Workspace {
         let permit_untracked = request.choice == Checkout::Backup
             && request.version.is_none()
             && request.destination.is_some();
-        if kind(&path)?.is_some() {
-            check_unique_name(&path)?;
-            if source.as_deref() != Some(path.as_path())
-                && target.interrupted.is_none()
-                && !permit_untracked
-            {
-                return Err(occupied_path(&path));
-            }
+        if kind(&path)?.is_some()
+            && source.as_deref() != Some(path.as_path())
+            && target.interrupted.is_none()
+            && !permit_untracked
+        {
+            return Err(occupied_path(&path));
         }
         let saved_mirror = target.interrupted.as_ref().and_then(|entry| entry.mirrored);
         let mirrored = match saved_mirror.or(prior.map(|track| track.mirrored)) {
@@ -131,7 +124,6 @@ impl Workspace {
         if let Some(track) = &target.prior {
             return Ok(self
                 .moved_mirror(track, target.container)?
-                .filter(|path| !track.path.eq_ignore_case(path))
                 .unwrap_or_else(|| track.path.clone()));
         }
         self.destination(target.container)

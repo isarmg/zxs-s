@@ -1,9 +1,7 @@
-use std::path::Path;
-
 use super::{
     Container, Error, FileState, LocalPath, Result, Track, Workspace, inspect::verified_state,
 };
-use crate::store::layout::{Layout, kind, move_new, same_existing_path};
+use crate::store::layout::{kind, move_new, preflight_creation};
 
 impl Workspace {
     pub(super) fn moved_mirror(
@@ -21,27 +19,20 @@ impl Workspace {
     pub(super) fn relocate(&self, track: &mut Track, target: &LocalPath) -> Result<()> {
         self.require_outside_bundle(target.parent().as_ref())?;
         self.check_local_target(target, Some(&track.container_id))?;
-        let case_only = track.path.eq_ignore_case(target);
-        let destination = self.layout.mirror_destination(&track.path, target)?;
-        if !case_only && kind(&destination)?.is_some() {
+        let destination = self.layout.path(target)?;
+        if kind(&destination)?.is_some() {
             return Err(Error::LocalConflict(format!(
                 "本地目标路径已存在 {}",
                 destination.display()
             )));
         }
+        preflight_creation(&destination)?;
         require_move_clean(&verified_state(&self.layout, track)?)?;
         let source = self.layout.path(&track.path)?;
-        let aliased = case_only
-            && source.file_name() == destination.file_name()
-            && same_existing_path(&destination, &source);
-        if !aliased {
-            move_path(&self.layout, &source, &destination, case_only)?;
-        }
+        move_new(&source, &destination)?;
         let old = std::mem::replace(&mut track.path, target.clone());
         if let Err(error) = self.db.relocate(&old, track) {
-            if !aliased {
-                move_path(&self.layout, &destination, &source, case_only)?;
-            }
+            move_new(&destination, &source)?;
             track.path = old;
             return Err(error);
         }
@@ -56,12 +47,4 @@ pub(super) fn require_move_clean(state: &FileState) -> Result<()> {
         _ => "内容已改变，请先提交或备份再移动",
     };
     Err(Error::LocalConflict(message.into()))
-}
-
-fn move_path(layout: &Layout, from: &Path, to: &Path, case_only: bool) -> Result<()> {
-    if case_only && to.try_exists()? {
-        layout.rename_case(from, to)
-    } else {
-        move_new(from, to)
-    }
 }

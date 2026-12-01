@@ -12,14 +12,11 @@ pub struct LocalPath(String);
 
 impl LocalPath {
     pub(crate) fn parse(value: impl Into<String>) -> Result<Self> {
-        let value = super::types::normalized(value.into());
+        let value = value.into();
         if value == "." {
             return Ok(Self(value));
         }
-        // Each component of an NFC path is already NFC.
-        if !value.split('/').all(super::types::component) {
-            return Err(invalid(format!("invalid local path: {value}")));
-        }
+        value.split('/').try_for_each(super::types::component)?;
         Ok(Self(value))
     }
 
@@ -35,10 +32,7 @@ impl LocalPath {
         self.0.rsplit('/').next().unwrap_or_default()
     }
     pub(crate) fn key(&self) -> String {
-        super::file_name_key(self.as_str())
-    }
-    pub(crate) fn eq_ignore_case(&self, other: &Self) -> bool {
-        self.key() == other.key()
+        self.0.clone()
     }
     #[must_use]
     pub fn is_root(&self) -> bool {
@@ -175,6 +169,8 @@ pub struct InterruptedCheckout {
     pub version: VersionNum,
     pub endpoint: String,
     pub kind: EntryKind,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote_missing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirrored: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -283,8 +279,6 @@ pub struct Status {
     pub restored_from: Option<VersionNum>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup: Option<std::path::PathBuf>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub spelling_aliases: Vec<LocalPath>,
 }
 
 #[cfg(test)]
@@ -294,11 +288,12 @@ mod tests {
     use super::{FileName, LocalPath};
 
     #[test]
-    fn validates_portable_components_after_normalizing_the_path() -> Result<()> {
-        let path = LocalPath::parse("Cafe\u{0301}/か\u{3099}.txt")?;
-        assert_eq!(path.as_str(), "Café/が.txt");
-        let name = "e\u{0301}".repeat(127);
-        assert_eq!(LocalPath::parse(name)?.as_str(), "é".repeat(127));
+    fn validates_portable_components_without_changing_the_path() -> Result<()> {
+        let path = LocalPath::parse("が/资料(汇总).txt")?;
+        assert_eq!(path.as_str(), "が/资料(汇总).txt");
+        let name = "文".repeat(85);
+        assert_eq!(LocalPath::parse(&name)?.as_str(), name);
+        assert!(LocalPath::parse("か\u{3099}/file.txt").is_err());
         Ok(())
     }
 
@@ -324,6 +319,9 @@ mod tests {
             "C:/data",
             "a\\b",
             "a//b",
+            "a/欢迎😀",
+            "Русский",
+            "ＣＡＦＥ",
         ] {
             assert!(LocalPath::parse(path).is_err(), "{path}");
         }

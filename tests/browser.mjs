@@ -1460,9 +1460,9 @@ test("refresh returns to the files root after a case-only directory rename", { t
   const listing = page.waitForResponse(response => response.url().endsWith("/api") &&
     response.request().postDataJSON().filter?.folder === "/disk0/Reports");
   await button("刷新").click();
-  assert.equal((await listing).status(), 409);
+  assert.equal((await listing).status(), 404);
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("alert").getByText(/folder already exists as \/disk0\/REPORTS/).waitFor();
+  await dialog.getByRole("alert").getByText(/folder not found/).waitFor();
   await dialog.getByRole("button", { name: "关闭", exact: true }).click();
   await crumb("根目录").waitFor();
   assert.equal(await crumb("根目录").getAttribute("aria-current"), "location");
@@ -1992,7 +1992,7 @@ test("a delayed file move refreshes the destination parent after creating a chil
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
   const [file] = fixture.list("/" + folder);
-  const parent = "/disk0/Café";
+  const parent = "/disk0/Report";
   const destination = parent + "/新子目录/更深一层";
   fixture.cli(source, "mkdir", parent);
   const page = await browser.newPage();
@@ -2014,7 +2014,7 @@ test("a delayed file move refreshes the destination parent after creating a chil
     await row("资料").click();
     await page.getByRole("row").filter({ has: button(file.name) })
       .getByRole("button", { name: "移动或重命名文件", exact: true }).click();
-    await dialog.getByRole("textbox", { name: "目录路径", exact: true }).fill(destination.normalize("NFD"));
+    await dialog.getByRole("textbox", { name: "目录路径", exact: true }).fill(destination);
     const finish = await watchDialogSubmit(page);
     const accepted = page.waitForResponse(reply => reply.url().endsWith("/api") &&
       reply.request().postDataJSON().action === "patch");
@@ -2023,7 +2023,7 @@ test("a delayed file move refreshes the destination parent after creating a chil
     await dialog.getByRole("button", { name: "关闭", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
     await page.locator("#crumbs").getByRole("button", { name: "disk0", exact: true }).click();
-    await row("Café").click();
+    await row("Report").click();
     await page.getByText("此处没有文件。", { exact: true }).waitFor();
     assert.ok(await row("新子目录").isHidden());
 
@@ -4191,6 +4191,9 @@ test("desktop tag filtering keeps saved tags with and without spaces distinct", 
   await search.fill(" 原件 ");
   await search.press("Enter");
   assert.equal(await form.getAttribute("data-submitted"), "true");
+  await page.locator("#empty").getByText("此处没有文件。", { exact: true }).waitFor();
+  await search.fill("原件");
+  await search.press("Enter");
   await button(original.name).waitFor();
   assert.equal(await button(other).count(), 0);
 });
@@ -4236,10 +4239,13 @@ test("workspace filename search finds clean and new local files across directori
   await search.fill("  pLaN  ");
   for (const label of ["提交当前目录", "创建 .zxsignore"]) await button(label).waitFor({ state: "hidden" });
   for (const label of ["选择工作区", "同步已追踪"]) await button(label).waitFor();
+  await page.getByText("没有匹配的文件。", { exact: true }).waitFor();
+  assert.deepEqual(requests("search_workspace"), [{ action: "search_workspace", query: "  pLaN  " }]);
+  await search.fill("Plan");
   await match(folder).waitFor();
   await match(otherFolder).waitFor();
   assert.equal(await row(name).count(), 2);
-  assert.deepEqual(requests("search_workspace"), [{ action: "search_workspace", query: "pLaN" }]);
+  assert.deepEqual(requests("search_workspace").at(-1), { action: "search_workspace", query: "Plan" });
 
   await page.keyboard.press("Escape");
   await row(draft).waitFor();
@@ -4256,6 +4262,8 @@ test("workspace filename search finds clean and new local files across directori
   await row(draft).waitFor();
   await draftSubmit.waitFor({ state: "hidden" });
   await search.fill("plan");
+  await page.getByText("没有匹配的文件。", { exact: true }).waitFor();
+  await search.fill("Plan");
   await match(folder).waitFor();
   const local = match(otherFolder);
   const trigger = await local.elementHandle();
@@ -4328,11 +4336,11 @@ test("a late failure opening a search result stays in the previous workspace", {
   }
 });
 
-test("workspace search warns about distinct Unicode spellings instead of opening the wrong file", { timeout: 30_000 }, async t => {
+test("workspace search lists an allowed name without substituting a decomposed spelling", { timeout: 30_000 }, async t => {
   const { browser, entrance, mirror } = await startFixture(t);
   const directory = join(mirror, "disk0");
-  const name = "Café.txt";
-  const alternate = "Cafe\u0301.txt";
+  const name = "が.txt";
+  const alternate = "か\u3099.txt";
   await writeFile(join(directory, alternate), "separate local file");
   if (await stat(join(directory, name)).then(() => true, error => {
     if (error.code !== "ENOENT") throw error;
@@ -4349,13 +4357,13 @@ test("workspace search warns about distinct Unicode spellings instead of opening
   const result = page.waitForResponse(response => response.url().endsWith("/api") &&
     response.request().postDataJSON().action === "search_workspace");
   const search = page.getByRole("searchbox", { name: "搜索文件名" });
-  await search.fill("caf");
+  await search.fill(".txt");
   await search.press("Enter");
   const response = await result;
   assert.equal(response.status(), 200);
-  assert.equal((await response.json()).name_conflicts, true);
-  await page.getByText(/已跳过 Unicode 写法冲突/).waitFor();
-  assert.equal(await page.locator("#rows").getByRole("button", { name, exact: true }).count(), 1);
+  assert.deepEqual((await response.json()).entries.filter(entry => entry.path.startsWith("disk0/") &&
+    [name, alternate].includes(entry.path.split("/").at(-1))).map(entry => entry.path), [`disk0/${name}`]);
+  await page.locator("#rows").getByRole("button", { name, exact: true }).waitFor();
   assert.equal(await readFile(join(directory, alternate), "utf8"), "separate local file");
 });
 
@@ -4397,7 +4405,7 @@ test("workspace filename search can open a local file while another is uploading
 
     const search = page.waitForResponse(response => response.url().endsWith("/api") &&
       response.request().postDataJSON().action === "search_workspace");
-    await page.getByRole("searchbox", { name: "搜索文件名" }).fill("nearbydraft");
+    await page.getByRole("searchbox", { name: "搜索文件名" }).fill("NearbyDraft");
     assert.equal((await search).status(), 200);
     const opened = page.waitForResponse(response => response.url().endsWith("/api") &&
       response.request().postDataJSON().action === "open");
@@ -4449,7 +4457,7 @@ test("batch completion runs a queued workspace search only once", { timeout: 30_
     assert.equal(await readFile(join(data, folder, draft, "v000001", draft), "utf8"), "ordinary draft contents");
 
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
-    await search.fill("localplan");
+    await search.fill("LocalPlan");
     const searched = page.waitForResponse(reply => reply.url().endsWith("/api") &&
       reply.request().postDataJSON().action === "search_workspace");
     release();
@@ -4461,7 +4469,7 @@ test("batch completion runs a queued workspace search only once", { timeout: 30_
     await button(match).waitFor();
     await page.waitForFunction(() => !document.getElementById("table").hasAttribute("aria-busy"));
     assert.deepEqual(requests("search_workspace"), [{ action: "search_workspace", query: "localplan" }]);
-    assert.equal(await search.inputValue(), "localplan");
+    assert.equal(await search.inputValue(), "LocalPlan");
     assert.equal(await page.locator("#crumbs [aria-current=location]").textContent(), "资料");
   } finally {
     release();
@@ -4513,7 +4521,7 @@ test("search closes history for a file outside the results, including delayed de
   }
 });
 
-test("saving a removed filter tag drops its row and history when the list cannot refresh", { timeout: 30_000 }, async t => {
+async function openFilteredTagEditor(t) {
   const tag = "待处理";
   const query = "件";
   let rejectListing = false;
@@ -4555,14 +4563,31 @@ test("saving a removed filter tag drops its row and history when the list cannot
   await row(file.container_id).getByRole("button", { name: file.name, exact: true }).click();
   await history.getByText("v1", { exact: true }).waitFor();
   await edit.click();
-  await dialog.getByRole("textbox", { name: "标签，用逗号分隔" }).fill("已归档");
-  rejectListing = true;
+  const tags = dialog.getByRole("textbox", { name: "标签，用逗号分隔" });
+  const save = dialog.getByRole("button", { name: "保存", exact: true });
+  return { page, button, row, search, filter, history, edit, dialog, reply, tags, save, tag, query, file, other, mirror, folder,
+    failListing: () => { rejectListing = true; } };
+}
+
+async function checkSavedTagsWithoutListing(t, staysInFilter) {
+  const { page, button, row, search, filter, history, edit, dialog, reply, tags, save, tag, query, file, other, mirror, folder,
+    failListing } = await openFilteredTagEditor(t);
+  const saved = staysInFilter ? ["已归档", tag] : ["已归档"];
+  await tags.fill(saved.join(","));
+  failListing();
   const written = reply("patch");
   const read = reply("list");
-  await dialog.getByRole("button", { name: "保存", exact: true }).click();
-  assert.deepEqual((await (await written).json()).container.tags, ["已归档"]);
+  await save.click();
+  assert.deepEqual((await (await written).json()).container.tags, saved);
   assert.equal((await read).status(), 503);
   await dialog.waitFor({ state: "hidden" });
+  if (staysInFilter) {
+    assert.equal(await row(file.container_id).locator(".tag-pills").getAttribute("title"), saved.join(", "));
+    assert.ok(await history.getByText("v1", { exact: true }).isVisible());
+    await edit.click();
+    assert.equal(await tags.inputValue(), saved.join(","));
+    return;
+  }
   assert.ok(await history.isHidden());
   assert.ok(await edit.isDisabled());
   assert.equal(await row(file.container_id).count(), 0);
@@ -4576,13 +4601,52 @@ test("saving a removed filter tag drops its row and history when the list cannot
   await row(other.container_id).waitFor();
   assert.equal(await row(file.container_id).count(), 0);
   assert.equal(await readFile(join(mirror, folder, file.name), "utf8"), "published content");
+}
+
+test("saving a removed filter tag drops its row and history when the list cannot refresh", { timeout: 30_000 },
+  t => checkSavedTagsWithoutListing(t, false));
+test("saving tags keeps the row and next editor current when the list cannot refresh", { timeout: 30_000 },
+  t => checkSavedTagsWithoutListing(t, true));
+
+test("a delayed older tag save cannot remove a row kept by a newer save", { timeout: 30_000 }, async t => {
+  const { page, row, edit, dialog, reply, tags, save, tag, file, history, failListing } = await openFilteredTagEditor(t);
+  const older = "旧标签";
+  const held = await holdApiResponse(page, ({ action, patch }) => action === "patch" && patch.tags.includes(older),
+    response => response.json());
+  try {
+    const finish = await watchDialogSubmit(page);
+    await tags.fill(older);
+    await save.click();
+    assert.deepEqual((await held.response).container.tags, [older]);
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+
+    await edit.click();
+    const saved = ["已归档", tag];
+    await tags.fill(saved.join(","));
+    const written = reply("patch");
+    await save.click();
+    assert.deepEqual((await (await written).json()).container.tags, saved);
+    await dialog.waitFor({ state: "hidden" });
+
+    failListing();
+    const read = reply("list");
+    held.release();
+    assert.equal((await read).status(), 503);
+    await finish();
+    assert.equal(await row(file.container_id).locator(".tag-pills").getAttribute("title"), saved.join(", "));
+    assert.ok(await history.getByText("v1", { exact: true }).isVisible());
+  } finally {
+    held.release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
 });
 
-test("saving tags preserves existing punctuation and allows removal", { timeout: 30_000 }, async t => {
+test("editing tags preserves allowed punctuation and both edge spaces", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
   const name = "标签.txt";
-  const tag = "资料，审阅";
+  const tag = " 资料・审阅 ";
   const path = folder + "/" + name;
   await writeFile(join(source, path), "tagged content");
   fixture.cli(source, "commit", path, "--tag", tag);
@@ -4600,13 +4664,18 @@ test("saving tags preserves existing punctuation and allows removal", { timeout:
   await button("资料").click();
   await button(name).click();
   await page.locator("#edit-tags").click();
-  const existing = dialog.getByRole("checkbox", { name: tag, exact: true });
-  assert.ok(await existing.isChecked());
-  await dialog.locator("input[name=tags]").fill("备忘");
+  const field = dialog.locator("input[name=tags]");
+  assert.equal(await field.inputValue(), tag);
+  await field.fill(`${tag},か\u3099`);
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await dialog.getByRole("alert").getByText(/invalid_name/).waitFor();
+  assert.equal(await field.inputValue(), `${tag},か\u3099`);
+  assert.deepEqual(tags(), [tag]);
+  await field.fill(`${tag},备忘`);
   await save();
   assert.deepEqual(new Set(tags()), new Set([tag, "备忘"]));
   await page.locator("#edit-tags").click();
-  await existing.uncheck();
+  await field.fill("备忘");
   await save();
   assert.deepEqual(tags(), ["备忘"]);
 });
@@ -6162,7 +6231,7 @@ async function checkLateCommit(t, batch) {
 test("a late batch report keeps the new form and shows its summary", { timeout: 30_000 }, t => checkLateCommit(t, true));
 test("a late file commit conflict preserves the new form", { timeout: 30_000 }, t => checkLateCommit(t, false));
 
-test("workspace explains a local case-only rename without offering deletion", { timeout: 30_000 }, async t => {
+test("workspace treats a local case-only rename as two distinct paths", { timeout: 30_000 }, async t => {
   const { browser, entrance, folder, mirror, source, cli, list } = await startFixture(t);
   const recorded = folder + "/notes.txt";
   const actual = folder + "/Notes.txt";
@@ -6181,11 +6250,15 @@ test("workspace explains a local case-only rename without offering deletion", { 
   await button("disk0").click();
   await button("资料").click();
   const row = page.locator(`#rows [data-row-key="${recorded}"]`);
-  await row.getByText("本地名称拼写不符", { exact: true }).waitFor();
-  assert.ok(await row.getByText(actual, { exact: true }).isVisible());
-  assert.equal(await row.getByRole("button", { name: /同步删除|重新检出/ }).count(), 0);
-  await row.getByRole("button").click();
-  await page.locator("#notice").getByText(`请将「${actual}」改回「${recorded}」后再提交。`, { exact: true }).waitFor();
+  await row.getByText("本地缺失", { exact: true }).waitFor();
+  await row.getByRole("button", { name: "重新检出", exact: true }).waitFor();
+  const independent = page.locator(`#rows [data-row-key="${actual}"]`);
+  await independent.getByText("新增未追踪", { exact: true }).waitFor();
+  await independent.getByRole("button", { name: "提交", exact: true }).click();
+  await page.locator("#notice").getByText("已提交 v1。", { exact: true }).waitFor();
+  assert.deepEqual(list("/" + folder).map(file => [file.name, file.latest_version]), [
+    ["Notes.txt", 1], ["notes.txt", 1], ["原件.txt", 1],
+  ]);
   assert.equal(await readFile(join(mirror, actual), "utf8"), "local edit");
 });
 
@@ -6952,6 +7025,7 @@ test("a different history version identifies the interrupted checkout without of
   try {
     await v2.getByRole("button", { name: "恢复到工作区", exact: true }).click();
     assert.equal(await delayed.response, 409);
+    assert.equal(await trigger.getAttribute("aria-busy"), "true");
     await button("工作区").click();
     await row("disk0").click();
     await row("资料").click();
@@ -6971,6 +7045,7 @@ test("a different history version identifies the interrupted checkout without of
     assert.deepEqual(await readFile(local), ordinary);
     assert.equal(await readFile(join(interrupted.backup, member), "utf8"), "unsubmitted guide");
     assert.equal(fixture.list("/" + folder).find(c => c.container_id === id).latest_version, 2);
+    await dialog.waitFor({ state: "hidden" });
     delayed.release();
     await page.waitForFunction(node => !node.hasAttribute("aria-busy"), trigger);
     assert.ok(await dialog.isHidden(), "the older v2 error must not interrupt the completed v1 recovery");
@@ -6980,7 +7055,7 @@ test("a different history version identifies the interrupted checkout without of
   }
 });
 
-test("clicking an interrupted file without local bytes resumes the recorded revision", { timeout: 30_000 }, async t => {
+async function checkInterruptedFileWithoutLocalBytes(t, recycle) {
   let interrupt;
   const fixture = await startFixture(t, { async observeServer(request) {
     if (interrupt && request.url.endsWith("/versions/1/payload")) {
@@ -7014,6 +7089,10 @@ test("clicking an interrupted file without local bytes resumes the recorded revi
   assert.deepEqual([saved.state, saved.path, saved.version], ["interrupted", path, 1]);
   assert.equal(await readFile(saved.backup, "utf8"), current);
   await assert.rejects(stat(local), { code: "ENOENT" });
+  if (recycle) {
+    await fixture.cliAsync(source, "recycle", "move", id);
+    await fixture.cliAsync(mirror, "sync");
+  }
 
   const page = await browser.newPage();
   page.setDefaultTimeout(8_000);
@@ -7027,6 +7106,18 @@ test("clicking an interrupted file without local bytes resumes the recorded revi
   await row("恢复").click();
   const name = row(file.name);
   const retry = button("重新检出");
+  if (recycle) {
+    await page.getByText("远端当前不可用", { exact: true }).waitFor();
+    assert.equal(await retry.count(), 0);
+    await button("解除追踪").click();
+    await dialog.getByRole("button", { name: "解除追踪", exact: true }).click();
+    await page.locator("#notice").getByText("已解除追踪。", { exact: true }).waitFor();
+    await name.waitFor({ state: "detached" });
+    assert.deepEqual(requests("untrack"), [{ action: "untrack", path, id }]);
+    assert.equal(await readFile(saved.backup, "utf8"), current);
+    await assert.rejects(stat(local), { code: "ENOENT" });
+    return;
+  }
   await page.getByText("上次检出中断", { exact: true }).waitFor();
   const held = await holdApiResponse(page, ({ action }) => action === "checkout" || action === "open",
     reply => reply.json());
@@ -7051,7 +7142,12 @@ test("clicking an interrupted file without local bytes resumes the recorded revi
     held.release();
     await page.unrouteAll({ behavior: "wait" });
   }
-});
+}
+
+test("clicking an interrupted file without local bytes resumes the recorded revision", { timeout: 30_000 },
+  t => checkInterruptedFileWithoutLocalBytes(t, false));
+test("untracking a recycled interrupted file releases its local path and keeps its backup", { timeout: 30_000 },
+  t => checkInterruptedFileWithoutLocalBytes(t, true));
 
 test("restoring the same historical file again only asks for backup after a local edit", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
@@ -7135,7 +7231,7 @@ test("a historical directory bundle rejects a non-ZIP default path and preserves
   assert.equal(fixture.list("/" + folder).find(item => item.container_id === container.container_id).latest_version, 2);
 });
 
-test("renaming an archive reports the name kept for a historical bundle draft", { timeout: 30_000 }, async t => {
+test("renaming an archive with a historical bundle draft requires the exact ZIP name", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, source, root } = fixture;
   const name = "history.zip";
@@ -7164,21 +7260,26 @@ test("renaming an archive reports the name kept for a historical bundle draft", 
   const row = page.locator("#rows tr").filter({ has: button(name) });
   const dialog = page.getByRole("dialog");
   const requested = "explicit.attachment";
-  const saved = requested + ".zip";
+  const saved = requested + ".ZIP";
   await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
   await button("disk0").click();
   await button("资料").click();
   await row.locator("[data-kind=archive]").waitFor();
   await row.getByRole("button", { name: "移动或重命名文件", exact: true }).click();
-  await dialog.getByRole("textbox", { name: "名称" }).fill(requested);
+  const nameField = dialog.getByRole("textbox", { name: "名称" });
+  await nameField.fill(requested);
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await dialog.getByRole("alert").getByText(/目录包名称须以 \.zip 结尾/).waitFor();
+  assert.equal(await nameField.inputValue(), requested);
+  assert.equal(fixture.list("/" + folder).find(item => item.container_id === id).name, name);
   const response = page.waitForResponse(reply => reply.url().endsWith("/api") &&
     reply.request().postDataJSON()?.action === "patch");
+  await nameField.fill(saved);
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
   const savedReply = await response;
-  assert.equal(savedReply.request().postDataJSON().patch.name, requested);
+  assert.equal(savedReply.request().postDataJSON().patch.name, saved);
   assert.equal((await savedReply.json()).container.name, saved);
   await dialog.getByRole("heading", { name: "服务器已保存，本地镜像有待处理项", exact: true }).waitFor();
-  await dialog.getByText(`服务器已保存为「${saved}」。`, { exact: true }).waitFor();
   assert.equal(fixture.list("/" + folder).find(item => item.container_id === id).name, saved);
   assert.equal(await readFile(local, "utf8"), draft);
 
@@ -7542,7 +7643,7 @@ test("desktop workspace in Chromium", { timeout: 100_000 }, async t => {
     const bundle = page.getByRole("row").filter({ has: button("需要打包.zip") });
     await bundle.getByRole("button", { name: "移动或重命名目录包", exact: true }).click();
     assert.equal(await dialog.getByRole("textbox", { name: "名称" }).inputValue(), "需要打包.zip");
-    await dialog.getByRole("textbox", { name: "名称" }).fill("改名后的目录包");
+    await dialog.getByRole("textbox", { name: "名称" }).fill("改名后的目录包.zip");
     await button("保存").click();
     await dialog.waitFor({ state: "hidden" });
     assert.equal(await readFile(join(mirror, destination, "改名后的目录包.zip/成员.txt"), "utf8"), "bundle member");

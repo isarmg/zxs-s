@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Blake3Hash, ContainerCursor, ContainerId, DiskName, FileName, FolderPath, RecycleCursor,
-    RecycleId, SessionToken, VersionNum, cursor,
+    RecycleId, SessionToken, TagName, VersionNum, cursor,
 };
 
 // Active and archived summaries share the wire fields and differ only in
@@ -16,7 +16,7 @@ macro_rules! define_container_summary {
             pub id: ContainerId,
             $(pub $folder: FolderPath,)?
             pub name: FileName,
-            pub tags: Vec<String>,
+            pub tags: Vec<TagName>,
             pub latest_version: VersionNum,
             #[serde(skip_serializing_if = "Option::is_none")]
             pub latest_blake3: Option<Blake3Hash>,
@@ -49,7 +49,7 @@ define_container_summary!(ArchivedContainer);
 pub struct ContainerMeta {
     #[serde(rename = "container_id")]
     pub id: ContainerId,
-    pub tags: Vec<String>,
+    pub tags: Vec<TagName>,
     pub first_retained_version: VersionNum,
     pub latest_version: VersionNum,
     pub created_at: u64,
@@ -99,7 +99,7 @@ pub struct NewContainer {
     pub folder: FolderPath,
     pub name: FileName,
     #[serde(default)]
-    pub tags: Vec<String>,
+    pub tags: Vec<TagName>,
     #[serde(default)]
     pub require_folder: bool,
 }
@@ -117,7 +117,7 @@ pub struct NewVersion {
 pub struct Patch {
     pub folder: Option<FolderPath>,
     pub name: Option<FileName>,
-    pub tags: Option<Vec<String>>,
+    pub tags: Option<Vec<TagName>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -177,7 +177,7 @@ pub struct Filter {
     pub ids: Option<String>,
     pub folder: Option<FolderPath>,
     pub recursive: bool,
-    pub tag: Option<String>,
+    pub tag: Option<TagName>,
     pub q: Option<String>,
     #[serde(deserialize_with = "cursor::decode")]
     pub cursor: Option<ContainerCursor>,

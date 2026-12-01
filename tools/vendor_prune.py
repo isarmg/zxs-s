@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+from tempfile import mkdtemp
 import tomllib
 
 LINUX = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu")
@@ -62,6 +63,38 @@ def locked_packages(*workspaces):
             if packages.setdefault(key, value) != value:
                 raise ValueError(f"conflicting checksums for {key[0]} {key[1]}")
     return {(*key, value) for key, value in packages.items()}
+
+
+def publish_vendor(root, stage):
+    """Install the source tree and generated metadata, retaining the previous set on error."""
+    previous = Path(mkdtemp(prefix=".zxs-vendor-previous-", dir=root))
+    vendor = root / "vendor"
+    metadata = (root / "VENDOR.toml", root / "VENDOR.sha256", root / ".cargo" / "config.toml")
+    touched = []
+    try:
+        for current in metadata:
+            if current.exists():
+                shutil.copy2(current, previous / current.name)
+        if vendor.exists():
+            vendor.replace(previous / vendor.name)
+        touched.append(vendor)
+        (stage / vendor.name).replace(vendor)
+        for current in metadata:
+            (stage / current.name).replace(current)
+            touched.append(current)
+    except OSError:
+        try:
+            for current in reversed(touched):
+                if current.exists():
+                    current.replace(stage / current.name)
+                saved = previous / current.name
+                if saved.exists():
+                    saved.replace(current)
+        except OSError as error:
+            raise RuntimeError(f"vendor refresh rollback failed, recover previous files from {previous}") from error
+        shutil.rmtree(previous)
+        raise
+    shutil.rmtree(previous)
 
 
 def except_dirs(path, keep):

@@ -5,8 +5,8 @@ use super::{
     zip_bundle,
 };
 use crate::{
-    domain::{InterruptedCheckout, Track, file_name_key},
-    store::layout::{IGNORE_FILE, if_present},
+    domain::{InterruptedCheckout, Track},
+    store::layout::{IGNORE_FILE, exact_entry, if_present, preflight_creation},
 };
 
 impl Workspace {
@@ -21,12 +21,11 @@ impl Workspace {
         self.check_bundle_directory(&local, None)?;
         let name = zip_bundle::bundle_name(&FileName::parse(local.name())?)?;
         let target = parent.child(&name)?;
-        let key = file_name_key(target.as_str());
         let occupied = match remote.folders(&parent, false) {
             Ok(folders) => {
                 folders
                     .iter()
-                    .any(|child| file_name_key(child.folder.as_str()) == key)
+                    .any(|child| child.folder == target)
                     || remote.find_name(&parent, &name)?.is_some()
             }
             Err(Error::Remote { status: 404, .. }) => false,
@@ -37,12 +36,13 @@ impl Workspace {
         }
         let path = self.layout.path(&local)?;
         let renamed = LocalPath::parse(target.as_str().trim_start_matches('/'))?;
-        let destination = self.layout.checkout_path(&renamed, true)?;
+        let destination = self.layout.path(&renamed)?;
         if local != renamed {
             self.check_bundle_directory(&renamed, None)?;
             if destination.try_exists()? {
                 return Err(super::occupied_path(&destination));
             }
+            preflight_creation(&destination)?;
         }
         zip_bundle::init_bundle(&path, &destination)?;
         Ok(renamed)
@@ -100,8 +100,8 @@ impl Workspace {
                 Err(Error::SymbolicLink(_)) => continue,
                 Err(error) => return Err(error),
             };
-            let manifest = if_present(fs::symlink_metadata(path))?;
-            if manifest.is_some_and(|metadata| !metadata.is_dir()) {
+            let manifest = if_present(fs::symlink_metadata(&path))?;
+            if manifest.is_some_and(|metadata| !metadata.is_dir()) && exact_entry(&path)? {
                 warnings.push(directory);
             }
         }

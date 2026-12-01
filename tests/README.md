@@ -44,7 +44,7 @@ GitHub Actions 在 Linux x86_64 和原生 ARM64 上运行 Rust 与跨文件系�
 | 磁盘登记和离线运维 | 初始化、非空目录拒绝、补登记、盘标记、在线独占锁、导入、巡检、清理保留版本与索引重建 | `smoke.py`、`regressions.py`、`test_server_behavior.py` |
 | 磁盘准备交接 | 准备中断后跳过未发布的盘，继续准备并登记原 ID，读取首版与 ZIP，共用的 UTF-8 路径边界 | `test_disk_preparation.py` |
 | HTTP 与会话 | 登录、单会话撤销、服务重启、口令变更、未授权的原件及写入、HEAD、完整与区间正文、强 ETag、零字节和无效范围 | `smoke.py`、`regressions.py`、`test_server_behavior.py` |
-| 目录、检索与元数据 | 大小写及 NFC、空目录、路径层级、重命名、标签筛选、跨盘查询、百分号和下划线的字面搜索、回收游标所在记录后继续分页、批量 ID | `smoke.py`、`regressions.py`、`test_server_behavior.py`、`browser.mjs` |
+| 目录、检索与元数据 | 原始 UTF-8 拼写、字符白名单及目标卷名称冲突、空目录、路径层级、重命名、标签筛选、跨盘查询、字面子串搜索、回收游标所在记录后继续分页、批量 ID | `smoke.py`、`regressions.py`、`test_server_behavior.py`、`browser.mjs` |
 | 追加及数据完整性 | 同基线的并发追加、上传中改名、区间读取时跨盘移动并追加、上传校验、中断清理、重试认领、损坏与缺版，核对 HTTP 正文及实际磁盘文件 | `smoke.py`、`regressions.py`、`test_server_behavior.py`、Rust 单元测试 |
 | 移动、删除和回收 | 跨盘冻结相交写入、移动目录遇占用、递归回收、撞名后另存还原、同步删除前再次确认新版、单条与批量彻底删除、跨文件系统复制、断电恢复 | `smoke.py`、`regressions.py`、`test_server_behavior.py`、`test_workspace_behavior.py`、`browser_recycle.mjs`、Rust 恢复用例 |
 | 桌面工作区 | 本地新增、空目录、目录提交部分成功后重试、切换工作区、历史恢复与已清理版本、备份冲突、子树路径占用、远端版本倒退或同号异哈希、下载失败后重试 | `test_workspace_behavior.py`、`platform_history.py`、`workspace_selection.py`、`browser.mjs` |

@@ -1,10 +1,10 @@
 use super::{Layout, Store, copy_tree, mkdir, rename};
 use crate::{
     domain::{
-        Blake3Hash, Change, Commit, Container, ContainerId, Error, FileName, FolderPath, Patch,
-        Prune, Restore, Result, TxId, Version, VersionNum,
+        Blake3Hash, Change, Commit, Container, ContainerId, Error, FileName, FolderPath,
+        NewContainer, Patch, Prune, Restore, Result, TagName, TxId, Version, VersionNum,
     },
-    service::{State, verify},
+    service::{State, UploadHeaders, UploadIntent, verify},
     store::{
         Config, DiskKind,
         fs_ops::{atomic_json, container_meta},
@@ -27,7 +27,7 @@ fn c(id_: u8, folder: &str, name: &str) -> Result<Container> {
         id: id(id_)?,
         folder: FolderPath::parse(folder)?,
         name: FileName::parse(name)?,
-        tags: vec!["工作".into()],
+        tags: vec![TagName::parse("工作")?],
         latest_version: num(1)?,
         latest_blake3: None,
         created_at: 10,
@@ -76,6 +76,74 @@ fn dirty(store: &Store) -> Result<()> {
     store.start(&Change::CreateFolder {
         folder: FolderPath::parse("/disk1/fixture")?,
     })
+}
+
+#[test]
+fn strict_upload_will_not_recreate_an_indexed_directory_missing_from_disk() -> Result<()> {
+    let root = TestDir::create()?;
+    let store = root.store()?;
+    let folder = FolderPath::parse("/disk1/parent/selected")?;
+    let physical = store.paths.folder(&folder);
+    fs::create_dir_all(&physical)?;
+    let state = boot(&store, false)?;
+    let intent = UploadIntent::Create(NewContainer {
+        folder: folder.clone(),
+        name: FileName::parse("note.txt")?,
+        tags: Vec::new(),
+        require_folder: true,
+    });
+    let headers = || UploadHeaders {
+        size: 0,
+        hash: None,
+    };
+    let mut upload = state.begin_upload(&intent, headers())?;
+    let (send, receive) = tokio::sync::mpsc::channel(1);
+    drop(send);
+    upload.receive(receive)?;
+
+    let displaced = root.0.join("temporarily-unavailable");
+    fs::rename(&physical, &displaced)?;
+    assert!(matches!(
+        state.finish_upload(*upload),
+        Err(Error::Missing(_))
+    ));
+    assert!(matches!(
+        state.begin_upload(&intent, headers()),
+        Err(Error::Missing(_))
+    ));
+    assert!(!physical.exists() && store.dirty_disks()?.is_none());
+    assert!(
+        fs::read_dir(store.paths.staging_root(DiskKind::Data, &folder.disk()?))?
+            .next()
+            .is_none()
+    );
+
+    fs::write(&physical, b"existing entry")?;
+    assert!(matches!(
+        state.begin_upload(&intent, headers()),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(fs::read(&physical)?, b"existing entry");
+    fs::remove_file(&physical)?;
+
+    let parent = physical.parent().ok_or(Error::Recovery)?;
+    fs::remove_dir(parent)?;
+    fs::write(parent, b"non-directory ancestor")?;
+    assert!(matches!(
+        state.begin_upload(&intent, headers()),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(fs::read(parent)?, b"non-directory ancestor");
+    fs::remove_file(parent)?;
+    fs::create_dir(parent)?;
+    fs::rename(displaced, &physical)?;
+    let mut retry = state.begin_upload(&intent, headers())?;
+    let (send, receive) = tokio::sync::mpsc::channel(1);
+    drop(send);
+    retry.receive(receive)?;
+    let result = state.finish_upload(*retry)?;
+    assert_eq!(result.container.folder, folder);
+    Ok(())
 }
 
 #[test]
@@ -311,7 +379,7 @@ fn path_only_tags_only_and_compare_and_prune_are_distinct_changes() -> Result<()
     let mixed = Patch {
         folder: None,
         name: Some(FileName::parse("new")?),
-        tags: Some(vec!["tag".into()]),
+        tags: Some(vec![TagName::parse("tag")?]),
     };
     assert!(matches!(state.patch(&c.id, mixed), Err(Error::Invalid(_))));
     let renamed = state.patch(
@@ -463,6 +531,39 @@ fn only_explicitly_detached_recycle_items_disappear_after_interrupted_purge() ->
 }
 
 #[test]
+fn recycle_publication_preserves_an_existing_empty_batch_and_the_source() -> Result<()> {
+    let dir = TestDir::create()?;
+    let store = dir.store()?;
+    let c = c(4, "/disk1", "archived.txt")?;
+    fixture(&store, &c, 1)?;
+    let expected = boot(&store, false)?.detail(&c.id)?;
+    let entry = crate::domain::Recycled {
+        container: (&expected.container).into(),
+        recycle_disk: store.paths.recycle_disks[0].name.clone(),
+        recycle: crate::domain::RecycleInfo {
+            recycle_id: crate::domain::RecycleId::parse(format!("{:032x}", 1))?,
+            recycled_at: 10,
+        },
+    };
+    let op = tx(12)?;
+    let _stage = store.stage_recycle(&entry.recycle_disk, &op)?;
+    store.prepare_archive(&op, &entry, &expected)?;
+    let incoming = store.paths.incoming_entry(&op, &entry);
+    let batch = store.paths.recycled_entry(&entry);
+    mkdir(&batch)?;
+    let change = Change::Recycle {
+        source: c.folder.clone(),
+        entry,
+    };
+    store.start(&change)?;
+    assert!(matches!(store.apply(&op, &change), Err(Error::Conflict(_))));
+    assert!(fs::read_dir(batch)?.next().is_none());
+    assert!(incoming.is_dir());
+    assert_eq!(Store::verify_versions(&store.paths.container(&c))?, 1);
+    Ok(())
+}
+
+#[test]
 fn recycle_preparation_checks_all_tags_even_if_timestamps_match() -> Result<()> {
     let dir = TestDir::create()?;
     let store = dir.store()?;
@@ -471,7 +572,7 @@ fn recycle_preparation_checks_all_tags_even_if_timestamps_match() -> Result<()> 
     let state = boot(&store, false)?;
     let mut expected = state.detail(&c.id)?;
     let actually = expected.container.tags.clone();
-    expected.container.tags = vec!["stale tag".into()];
+    expected.container.tags = vec![TagName::parse("stale tag")?];
     let entry = crate::domain::Recycled {
         container: (&expected.container).into(),
         recycle_disk: store.paths.recycle_disks[0].name.clone(),

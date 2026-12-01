@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeSet,
+    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
 };
@@ -72,10 +73,15 @@ impl Disk {
     fn switch_tree(&self, pending: &Pending, backup: &Path, stage: &Path) -> Result<()> {
         if !pending.originals.is_empty() {
             paths::mkdir(backup)?;
+            let saved_names = paths::spellings(backup)?;
+            let source_names = paths::spellings(&self.root)?;
             for name in &pending.originals {
                 let saved = backup.join(name);
-                if !paths::exists(&saved)? {
-                    fs::rename(self.root.join(name), saved)?;
+                if !saved_names.contains(OsStr::new(name)) {
+                    if !source_names.contains(OsStr::new(name)) {
+                        return Err(invalid(format!("原件缺失或名称拼写已改变 {name}")));
+                    }
+                    paths::rename_new(&self.root.join(name), &saved)?;
                 }
             }
             // Make the backups durable before reusing their original names.
@@ -83,10 +89,15 @@ impl Disk {
             paths::sync_dir(&self.system)?;
             paths::sync_dir(&self.root)?;
         }
+        let stage_names = if pending.published.is_empty() {
+            BTreeSet::new()
+        } else {
+            paths::spellings(stage)?
+        };
         for name in &pending.published {
             let source = stage.join(name);
             let target = self.root.join(name);
-            if paths::exists(&source)? {
+            if stage_names.contains(OsStr::new(name)) {
                 paths::rename_new(&source, &target)?;
             } else if paths::kind(&fs::symlink_metadata(&target)?) != EntryKind::Directory {
                 return Err(invalid(format!("目标容器缺失 {}", target.display())));
@@ -99,7 +110,7 @@ impl Disk {
         let mut remaining = pending
             .published
             .iter()
-            .map(|name| paths::key(name))
+            .map(String::as_str)
             .collect::<BTreeSet<_>>();
         let changed = || invalid("切换时发现磁盘根目录有变动，请保留原件与暂存");
         for entry in fs::read_dir(&self.root)? {
@@ -115,7 +126,7 @@ impl Disk {
             let directory = entry.file_type()?.is_dir();
             #[cfg(windows)]
             let directory = paths::kind(&entry.metadata()?) == EntryKind::Directory;
-            if !directory || !remaining.remove(&paths::key(&name)) {
+            if !directory || !remaining.remove(name.as_str()) {
                 return Err(changed());
             }
         }

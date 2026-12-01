@@ -6,7 +6,6 @@ rust-version = "1.100.0"
 publish = false
 
 [dependencies]
-unicode-normalization = "0.1"
 argon2 = "0.5"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.22"

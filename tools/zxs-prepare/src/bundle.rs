@@ -1,30 +1,18 @@
 use std::{
-    collections::BTreeSet,
-    ffi::OsStr,
     fs::File,
     io::{Read, Seek, Write},
     path::Path,
 };
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use unicode_normalization::UnicodeNormalization;
 use zip::{CompressionMethod, System, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
     Result, invalid,
-    paths::{self, Entry, EntryKind},
+    paths::{self, Entry, EntryKind, MANIFEST},
 };
 
-const MANIFEST: &str = ".zxsignore";
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
-const MEMBER_ERROR: &str = "此项目无法作为独立的 ZIP 成员";
-
-pub fn check_file_member(name: &str) -> Result<()> {
-    if name.eq_ignore_ascii_case(MANIFEST) {
-        return Err(invalid(MEMBER_ERROR));
-    }
-    Ok(())
-}
 
 pub fn pack(source: &Entry, output: impl Write) -> Result<()> {
     let mut entries = if source.kind == EntryKind::Directory {
@@ -32,7 +20,10 @@ pub fn pack(source: &Entry, output: impl Write) -> Result<()> {
     } else {
         Vec::new()
     };
-    let manifest = take_manifest(&mut entries)?;
+    let manifest = entries
+        .iter()
+        .position(|entry| entry.name == MANIFEST)
+        .map(|index| entries.remove(index));
     let text = manifest
         .as_ref()
         .map(read_manifest)
@@ -42,7 +33,7 @@ pub fn pack(source: &Entry, output: impl Write) -> Result<()> {
     let patterns = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let rule_path = manifest.as_ref().map_or(&source.path, |entry| &entry.path);
     let rule_error = |error: ignore::Error| invalid(format!("{} · {error}", rule_path.display()));
-    for line in patterns.nfc().collect::<String>().lines() {
+    for line in patterns.lines() {
         rules.add_line(None, line).map_err(rule_error)?;
     }
     let mut bundle = Bundle {
@@ -63,24 +54,13 @@ pub fn pack(source: &Entry, output: impl Write) -> Result<()> {
         EntryKind::Directory => bundle.level(&entries, "")?,
         EntryKind::File => {
             let name = source.utf8_name()?;
-            check_file_member(name)?;
-            bundle.file(source, &paths::name(name)?)?;
+            source.kind.bundle_name(name)?;
+            bundle.file(source, name)?;
         }
-        EntryKind::Unsupported => return Err(invalid(MEMBER_ERROR)),
+        EntryKind::Unsupported => return Err(invalid("不支持符号链接或特殊文件")),
     }
     bundle.zip.finish()?;
     Ok(())
-}
-
-fn take_manifest(entries: &mut Vec<Entry>) -> Result<Option<Entry>> {
-    let mut matches = entries.extract_if(.., |entry| {
-        entry.name.eq_ignore_ascii_case(OsStr::new(MANIFEST))
-    });
-    let manifest = matches.next();
-    if matches.next().is_some() {
-        return Err(invalid(format!("ZIP 根目录有多个 {MANIFEST} 大小写变体")));
-    }
-    Ok(manifest)
 }
 
 fn read_manifest(entry: &Entry) -> Result<String> {
@@ -108,11 +88,10 @@ struct Bundle<W: Write + Seek> {
 
 impl<W: Write + Seek> Bundle<W> {
     fn level(&mut self, entries: &[Entry], parent: &str) -> Result<()> {
-        let mut names = BTreeSet::new();
         for entry in entries {
             let is_directory = entry.kind == EntryKind::Directory;
-            let name: String = match entry.utf8_name() {
-                Ok(name) => name.nfc().collect(),
+            let name = match entry.utf8_name() {
+                Ok(name) => name,
                 Err(error) => {
                     if !entry.name.as_encoded_bytes().contains(&b'\\')
                         && self
@@ -125,7 +104,7 @@ impl<W: Write + Seek> Bundle<W> {
                     return Err(error);
                 }
             };
-            let relative = paths::child(parent, &name);
+            let relative = paths::child(parent, name);
             if self
                 .rules
                 .matched(Path::new(&relative), is_directory)
@@ -133,9 +112,9 @@ impl<W: Write + Seek> Bundle<W> {
             {
                 continue;
             }
-            paths::name(&name)?;
-            if relative.len() > 1024 || !names.insert(paths::key(&name)) {
-                return Err(invalid(format!("ZIP 成员路径超限或冲突 {relative}")));
+            paths::name(name)?;
+            if relative.len() > 1024 {
+                return Err(invalid(format!("ZIP 成员路径超限 {relative}")));
             }
             match entry.kind {
                 EntryKind::Directory => {

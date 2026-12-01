@@ -9,7 +9,6 @@ from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
 from threading import Thread
-from unicodedata import normalize
 from urllib.parse import urlsplit
 from zipfile import ZipFile, ZipInfo
 
@@ -135,13 +134,17 @@ def main():
             assert Path(replacement["backup"]).read_bytes() == PAYLOADS[0]
             assert not target.exists()
 
-            for name in (moved.with_suffix(".TXT").name, "J\u030c.TXT", "\u01f0.TXT"):
+            for name in (moved.with_suffix(".TXT").name, "写真.TXT"):
+                dest = moved.with_name(name)
                 server.container = server.container | {"name": name}
-                assert cli("sync")["updated"] == 1
-                children = list(moved.parent.iterdir())
-                assert [normalize("NFC", child.name) for child in children] == [name]
-                assert children[0].read_bytes() == PAYLOADS[1]
-                assert not (workspace / ".zxs/case-move").exists()
+                if dest.exists():
+                    assert cli("sync", expected=1)["issues"]
+                    assert [child.name for child in moved.parent.iterdir()] == [moved.name]
+                else:
+                    assert cli("sync")["updated"] == 1
+                    moved = dest
+                    assert [child.name for child in moved.parent.iterdir()] == [name]
+                assert moved.read_bytes() == PAYLOADS[1]
             check_initial_bundle(cli, workspace, server)
             assert not server.writes, server.writes
             check_portable_pack(cli, workspace, server)
@@ -160,22 +163,29 @@ def check_checkout_parent_spelling(cli, workspace, server):
     parent = disk / "reports"
     parent.mkdir()
     (parent / "local.txt").write_bytes(b"keep this directory")
-    cli("checkout", cid, expected=3)
-    assert not (parent / "notes").exists()
-    assert (parent / "local.txt").read_bytes() == b"keep this directory"
-    assert all(entry["container_id"] != cid for entry in cli("status")["entries"])
-    parent.rename(disk / "saved-local-folder").rename(disk / "Reports")
+    if (disk / "Reports").exists():
+        cli("checkout", cid, expected=3)
+        assert not (parent / "notes").exists()
+        assert (parent / "local.txt").read_bytes() == b"keep this directory"
+        assert all(entry.get("container_id") != cid for entry in cli("status")["entries"])
+        parent.rename(disk / "saved-local-folder").rename(disk / "Reports")
     installed = cli("checkout", cid)
     assert installed["local"] == f"disk0/Reports/notes/{NAME}"
     assert (workspace / installed["local"]).read_bytes() == PAYLOADS[1]
 
     cid = "5" * 32
-    parent = disk / "Cafe\u0301"
-    parent.mkdir()
-    server.container = CONTAINER | {"container_id": cid, "folder": "/disk0/Café"}
-    installed = cli("checkout", cid)
-    assert installed["local"] == f"disk0/Café/{NAME}"
-    assert (parent / NAME).read_bytes() == PAYLOADS[1]
+    original = disk / "か\u3099"
+    original.mkdir()
+    (original / "keep.txt").write_bytes(b"original")
+    server.container = CONTAINER | {"container_id": cid, "folder": "/disk0/が"}
+    if (disk / "が").exists() and "が" not in {entry.name for entry in disk.iterdir()}:
+        cli("checkout", cid, expected=3)
+        assert not (original / NAME).exists()
+    else:
+        installed = cli("checkout", cid)
+        assert installed["local"] == f"disk0/が/{NAME}"
+        assert (workspace / installed["local"]).read_bytes() == PAYLOADS[1]
+    assert (original / "keep.txt").read_bytes() == b"original"
 
 
 def bundle_bytes(members):

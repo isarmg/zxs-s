@@ -8,7 +8,7 @@ use crate::{
     store::{
         digest,
         layout::{
-            IGNORE_FILE, TempDir, checked_join, kind, move_checked_file, publish_staged_file,
+            ExactPaths, IGNORE_FILE, TempDir, kind, move_checked_file, publish_staged_file,
             stamp, sync_directory, sync_parent,
         },
     },
@@ -30,9 +30,10 @@ pub fn finish_bundle(
     };
     let mut members = Vec::new();
     let mut hashes = MemberHashes::new();
+    let mut paths = ExactPaths::default();
     for (member, entry) in &plan.members {
         let target = if source.is_some() {
-            checked_join(root, member)?
+            paths.join(root, member)?
         } else {
             root.join(member.as_str())
         };
@@ -40,6 +41,7 @@ pub fn finish_bundle(
             EntryKind::Directory => {
                 if source.is_some() {
                     fs::create_dir_all(&target)?;
+                    paths.remember(&target);
                 } else {
                     sync_directory(&target)?;
                 }
@@ -56,6 +58,7 @@ pub fn finish_bundle(
                         None => {
                             let file = staged.join(member.as_str());
                             publish_staged_file(&file, &target, slot, next)?;
+                            paths.remember(&target);
                         }
                         Some(EntryKind::File) if digest::file(&target)? == *next => {}
                         Some(_) => return Err(edited(&target)),
@@ -75,17 +78,25 @@ pub fn finish_bundle(
 }
 
 pub fn retain_members(root: &Path, plan: &BundlePlan, backup: Option<&Path>) -> Result<()> {
-    let retire = |member: &LocalPath, change: &CheckoutFile| {
+    if let Some(backup) = backup {
+        let files = plan.files.iter().filter_map(|(path, file)| {
+            (file.old.is_some() && file.old != file.new).then_some(path)
+        });
+        let directories = plan.backup_directories.then_some(&plan.remove_directories);
+        super::apply::check_target_names(backup, files.chain(directories.into_iter().flatten()))?;
+    }
+    let mut paths = ExactPaths::default();
+    let retire = |paths: &mut ExactPaths, member: &LocalPath, change: &CheckoutFile| {
         let Some(expected) = change.old.as_ref().filter(|_| change.old != change.new) else {
             return Ok(());
         };
-        let target = checked_join(root, member)?;
+        let target = paths.join(root, member)?;
         let backup = backup.ok_or_else(|| edited(&target))?;
-        if kind(&target)? != Some(EntryKind::File)
-            || !move_checked_file(&target, &checked_join(backup, member)?, expected)?
-        {
+        let saved = paths.join(backup, member)?;
+        if kind(&target)? != Some(EntryKind::File) || !move_checked_file(&target, &saved, expected)? {
             return Err(edited(&target));
         }
+        paths.remember(&saved);
         Ok(())
     };
     let mut manifest = None;
@@ -93,22 +104,23 @@ pub fn retain_members(root: &Path, plan: &BundlePlan, backup: Option<&Path>) -> 
         if member.as_str() == IGNORE_FILE {
             manifest = Some((member, change));
         } else {
-            retire(member, change)?;
+            retire(&mut paths, member, change)?;
         }
     }
     for member in &plan.remove_directories {
-        let target = checked_join(root, member)?;
+        let target = paths.join(root, member)?;
         if plan.backup_directories {
             let backup = backup.ok_or_else(|| edited(&target))?;
-            let saved = checked_join(backup, member)?;
+            let saved = paths.join(backup, member)?;
             fs::create_dir_all(&saved)?;
             sync_parent(&saved)?;
+            paths.remember(&saved);
         }
         remove_empty(&target)?;
     }
     // An interrupted retirement still needs the local ignore rules to resume.
     if let Some((member, change)) = manifest {
-        retire(member, change)?;
+        retire(&mut paths, member, change)?;
     }
     Ok(())
 }

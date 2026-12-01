@@ -7,7 +7,7 @@ use super::{
 use crate::domain::{
     Container, ContainerCursor, ContainerId, ContainerPage, Detail, Error, FileName, Filter,
     Folder, FolderPage, FolderPath, RecycleCursor, RecycleFilter, RecycleId, RecyclePage, Recycled,
-    Result, Version, VersionNum, invalid, text_key,
+    Result, TagName, Version, VersionNum, invalid,
 };
 
 impl Db {
@@ -61,18 +61,14 @@ impl Db {
         if filter.recursive && filter.folder.is_none() {
             return Err(invalid("recursive container listing requires a folder"));
         }
-        let folder = filter
-            .folder
-            .as_ref()
-            .map_or_else(|| "/".into(), FolderPath::key);
+        let folder = filter.folder.as_ref().map_or("/", FolderPath::as_str);
         let (first, end) = if filter.recursive || filter.folder.is_none() {
-            paths::descendants(&folder)
+            paths::descendants(folder)
         } else {
-            (folder.clone(), folder.clone())
+            (folder.to_owned(), folder.to_owned())
         };
         let cursor = filter.cursor.as_ref();
-        let cursor_folder = cursor.map(|cursor| cursor.folder.key());
-        let cursor_folder = cursor_folder.as_deref().unwrap_or(&folder);
+        let cursor_folder = cursor.map_or(folder, |cursor| cursor.folder.as_str());
         if cursor_folder != folder
             && (cursor_folder < first.as_str() || cursor_folder >= end.as_str())
         {
@@ -81,11 +77,11 @@ impl Db {
         let (limit, read_limit) = page_limits(filter.limit);
         let parameters = params![
             cursor_folder,
-            cursor.map_or_default(|c| c.name.key()),
+            cursor.map_or("", |c| c.name.as_str()),
             cursor.map_or("", |c| c.id.as_str()),
             folder,
-            filter.tag,
-            filter.q.as_deref().map(text_key),
+            filter.tag.as_ref().map(TagName::as_str),
+            filter.q.as_deref(),
             read_limit,
             first,
             end,
@@ -138,8 +134,8 @@ impl Db {
         let read = self.read()?;
         let tx = read.unchecked_transaction()?;
         paths::require_folder(&tx, parent)?;
-        let key = parent.key();
-        let (first, last) = paths::descendants(&key);
+        let key = parent.as_str();
+        let (first, last) = paths::descendants(key);
         let parameters = params![key, first, last];
         let (sql, parameters) = if recursive {
             (LIST_DESCENDANTS, parameters)
@@ -182,7 +178,7 @@ impl Db {
         })
     }
 
-    pub fn check_new_folder(&self, folder: &FolderPath) -> Result<()> {
+    pub fn check_new_folder(&self, folder: &FolderPath) -> Result<Option<FolderPath>> {
         paths::folder_target(&*self.read()?, folder, None)
     }
 
@@ -195,8 +191,8 @@ impl Db {
     }
 
     pub fn subtree_containers(&self, folder: &FolderPath) -> Result<Vec<Container>> {
-        let key = folder.key();
-        let (first, last) = paths::descendants(&key);
+        let key = folder.as_str();
+        let (first, last) = paths::descendants(key);
         let read = self.read()?;
         rows::all(
             &read,

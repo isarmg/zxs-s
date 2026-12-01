@@ -10,7 +10,7 @@ use crate::{
     domain::{ContentHashes, EntryKind, Error, LocalPath, Result, Snapshot, invalid},
     store::{
         digest,
-        layout::{Layout, TempDir, parent, publish_staged_file, same_existing_path},
+        layout::{Layout, TempDir, parent, publish_staged_file},
     },
 };
 
@@ -176,23 +176,19 @@ fn pack_checks_that_the_manifest_matches_the_scan() -> Result<()> {
 }
 
 #[test]
-fn bundle_uses_the_canonical_manifest_entry_for_a_host_alias() -> Result<()> {
+fn bundle_recognizes_only_the_exact_manifest_spelling() -> Result<()> {
     let stage = TempDir::create(&std::env::temp_dir())?;
     let root = stage.child("root");
     fs::create_dir(&root)?;
     fs::write(root.join(".ZXSIGNORE"), b"*.tmp\n")?;
-    fs::write(root.join("omit.tmp"), b"not included")?;
-    if manifest_path(&root)?.is_some() {
-        let members = required_members(&root)?;
-        let destination = stage.child("bundle.zip");
-        pack(&members, &destination, blake3::hash(b"*.tmp\n"))?;
-        let mut archive = ZipArchive::new(File::open(destination)?)?;
-        assert_eq!(archive.len(), 1);
-        assert_eq!(archive.by_index(0)?.name(), ".zxsignore");
-    } else {
-        // Distinct case variants on a case-sensitive volume must never be collapsed.
+    assert!(manifest_path(&root)?.is_none());
+    if !root.join(".zxsignore").exists() {
         fs::write(root.join(".zxsignore"), b"")?;
-        assert!(required_members(&root).is_err());
+        let destination = stage.child("bundle.zip");
+        pack(&required_members(&root)?, &destination, blake3::hash(b""))?;
+        let mut archive = ZipArchive::new(File::open(destination)?)?;
+        assert_eq!(archive.by_index(0)?.name(), ".zxsignore");
+        assert!(archive.by_name(".ZXSIGNORE").is_ok());
     }
     assert_eq!(fs::read(root.join(".ZXSIGNORE"))?, b"*.tmp\n");
     Ok(())
@@ -202,28 +198,19 @@ fn bundle_uses_the_canonical_manifest_entry_for_a_host_alias() -> Result<()> {
 fn pack_uses_observed_spelling_and_still_checks_source_ancestors() -> Result<()> {
     let stage = TempDir::create(&std::env::temp_dir())?;
     let root = stage.child("source");
-    let folder = root.join("Cafe\u{301}");
+    let folder = root.join("資料");
     fs::create_dir_all(&folder)?;
     fs::write(root.join(".zxsignore"), b"")?;
-    let original = folder.join("re\u{301}sume\u{301}.txt");
+    let original = folder.join("履歴.txt");
     fs::write(&original, b"selected")?;
     let members = required_members(&root)?;
-    let alias = folder.join("résumé.txt");
-    if !alias.try_exists()? {
-        fs::write(&alias, b"parallel")?;
-        File::options()
-            .write(true)
-            .open(alias)?
-            .set_modified(fs::metadata(&original)?.modified()?)?;
-        assert!(required_members(&root).is_err());
-    }
 
     let archive = stage.child("packed.zip");
     pack(&members, &archive, blake3::hash(b""))?;
     let mut archive = ZipArchive::new(File::open(archive)?)?;
     let mut contents = Vec::new();
     archive
-        .by_name("Café/résumé.txt")?
+        .by_name("資料/履歴.txt")?
         .read_to_end(&mut contents)?;
     assert_eq!(contents, b"selected");
 
@@ -269,26 +256,26 @@ fn bundle_rejects_parent_traversal() -> Result<()> {
 }
 
 #[test]
-fn bundle_expands_normalized_paths_to_a_new_directory() -> Result<()> {
+fn bundle_expands_exact_member_paths_to_a_new_directory() -> Result<()> {
     let stage = TempDir::create(&std::env::temp_dir())?;
     let path = stage.child("bundle.zip");
     let mut archive = ZipWriter::new(File::create(&path)?);
     let options = SimpleFileOptions::default();
     archive.start_file(".zxsignore", options)?;
-    archive.start_file("Cafe\u{301}/note.txt", options)?;
-    archive.write_all(b"normalized member")?;
+    archive.start_file("資料/note.txt", options)?;
+    archive.write_all(b"exact member")?;
     archive.add_directory("empty/", options)?;
     archive.finish()?;
     let mut bundle = Bundle::open(&path)?.ok_or_else(|| invalid("expected a test bundle"))?;
     let destination = stage.child("expanded");
     let expansion = bundle.extract(&destination)?;
-    let member = LocalPath::parse("Café/note.txt")?;
+    let member = LocalPath::parse("資料/note.txt")?;
     assert_eq!(expansion.members.get(&member), Some(&EntryKind::File));
     assert!(destination.join("empty").is_dir());
     assert!(bundle.extract(&destination).is_err());
     assert_eq!(
         fs::read(destination.join(member.as_str()))?,
-        b"normalized member"
+        b"exact member"
     );
     Ok(())
 }
@@ -378,78 +365,34 @@ fn incremental_checkout_keeps_locally_ignored_files() -> Result<()> {
 }
 
 #[test]
-fn case_only_member_renames_distinguish_aliases_from_separate_entries() -> Result<()> {
+fn extraction_uses_the_target_filesystems_actual_name_rules() -> Result<()> {
     let stage = TempDir::create(&std::env::temp_dir())?;
-    let local = stage.child("local");
-    let remote = stage.child("remote");
-    fs::create_dir(&local)?;
-    fs::create_dir(&remote)?;
-    fs::write(local.join(".zxsignore"), b"")?;
-    fs::write(remote.join(".zxsignore"), b"")?;
-    let changes = [
-        ("config/nested/settings.txt", "Config/nested/settings.txt"),
-        ("Note.txt", "note.txt"),
-        ("J\u{30c}/nested/settings.txt", "ǰ/nested/settings.txt"),
-        ("J\u{30c}.txt", "ǰ.txt"),
-    ];
-    for (old, new) in changes {
-        let (source, target) = (local.join(old), remote.join(new));
-        fs::create_dir_all(parent(&source)?)?;
-        fs::create_dir_all(parent(&target)?)?;
-        fs::write(source, b"old contents")?;
-        fs::write(target, b"incoming contents")?;
-    }
-    let previous = required_snapshot(&local)?;
-    let archive = stage.child("incoming.zip");
-    let scanned = super::collect_for_commit(&remote, &remote.join(".zxsignore"))?;
-    pack(&scanned.members, &archive, scanned.manifest_hash)?;
-    let mut bundle = Bundle::open(&archive)?.ok_or_else(|| invalid("expected a test bundle"))?;
-
-    for (index, (old, new)) in changes.iter().enumerate() {
-        let source = local.join(old);
-        let target = local.join(new);
-        if target.try_exists()? {
-            assert!(same_existing_path(&source, &target));
-            continue;
-        }
-        fs::create_dir_all(parent(&target)?)?;
-        fs::write(&target, b"separate local contents")?;
-        assert!(!same_existing_path(&source, &target));
-        let rejected = stage.child(&format!("rejected-{index}"));
-        assert!(matches!(
-            plan_bundle(&local, &rejected, &mut bundle, Some(&previous), true, None),
-            Err(Error::LocalConflict(_))
-        ));
-        assert_eq!(fs::read(source)?, b"old contents");
-        assert_eq!(fs::read(&target)?, b"separate local contents");
-        fs::remove_file(target)?;
-        if let Some((directory, _)) = new.split_once('/') {
-            fs::remove_dir_all(local.join(directory))?;
-        }
-    }
-
-    let expanded = stage.child("expanded");
-    let plan = plan_bundle(&local, &expanded, &mut bundle, Some(&previous), false, None)?;
-    finish_bundle(&local, &plan, Some((&stage, Some(&stage.child("backup")))))?;
-    let members = required_members(&local)?;
-    for (old, new) in changes {
-        assert!(
-            !members
-                .iter()
-                .any(|(member, _)| member.path.as_str() == old)
-        );
-        assert!(
-            members
-                .iter()
-                .any(|(member, _)| member.path.as_str() == new)
-        );
-        assert_eq!(fs::read(local.join(new))?, b"incoming contents");
+    fs::create_dir(stage.child("Probe"))?;
+    let mut bundle = replacement_bundle(
+        &stage.child("incoming.zip"),
+        &[
+            ("Config/a.txt", b"upper directory"),
+            ("config/a.txt", b"lower directory"),
+            ("Note.txt", b"upper file"),
+            ("note.txt", b"lower file"),
+        ],
+    )?;
+    let target = stage.child("expanded");
+    let result = bundle.extract(&target);
+    if stage.child("probe").exists() {
+        assert!(result.is_err());
+    } else {
+        result?;
+        assert_eq!(fs::read(target.join("Config/a.txt"))?, b"upper directory");
+        assert_eq!(fs::read(target.join("config/a.txt"))?, b"lower directory");
+        assert_eq!(fs::read(target.join("Note.txt"))?, b"upper file");
+        assert_eq!(fs::read(target.join("note.txt"))?, b"lower file");
     }
     Ok(())
 }
 
 #[test]
-fn backup_preserves_one_source_for_an_untracked_case_alias() -> Result<()> {
+fn backup_refuses_a_real_alias_and_preserves_a_distinct_spelling() -> Result<()> {
     let stage = TempDir::create(&std::env::temp_dir())?;
     let root = stage.child("local");
     fs::create_dir(&root)?;
@@ -473,7 +416,13 @@ fn backup_preserves_one_source_for_an_untracked_case_alias() -> Result<()> {
         Some(&previous),
         true,
         None,
-    )?;
+    );
+    if root.join("report.txt").exists() {
+        assert!(matches!(plan, Err(Error::LocalConflict(_))));
+        assert_eq!(fs::read(root.join("Report.txt"))?, b"local draft");
+        return Ok(());
+    }
+    let plan = plan?;
     assert!(plan.files[&LocalPath::parse("Report.txt")?].old.is_some());
     assert!(plan.files[&LocalPath::parse("report.txt")?].old.is_none());
     let backup = stage.child("backup");
@@ -495,7 +444,7 @@ fn backup_preserves_one_source_for_an_untracked_case_alias() -> Result<()> {
 }
 
 #[test]
-fn backup_retires_a_locally_renamed_tracked_member_only_once() -> Result<()> {
+fn backup_keeps_a_distinct_local_rename_without_rebinding_it() -> Result<()> {
     let stage = TempDir::create(&std::env::temp_dir())?;
     let root = stage.child("local");
     fs::create_dir(&root)?;
@@ -518,11 +467,17 @@ fn backup_retires_a_locally_renamed_tracked_member_only_once() -> Result<()> {
         Some(&previous),
         true,
         None,
-    )?;
+    );
+    if root.join("notes.txt").exists() {
+        assert!(matches!(plan, Err(Error::LocalConflict(_))));
+        assert_eq!(fs::read(root.join("Notes.txt"))?, b"local draft");
+        return Ok(());
+    }
+    let plan = plan?;
     assert_eq!(
         plan.files
             .iter()
-            .filter(|(path, change)| path.key() == "notes.txt" && change.old.is_some())
+            .filter(|(path, change)| path.as_str() == "Notes.txt" && change.old.is_some())
             .count(),
         1
     );
@@ -540,15 +495,15 @@ fn backup_retires_a_locally_renamed_tracked_member_only_once() -> Result<()> {
 }
 
 #[test]
-fn backup_keeps_untracked_case_aliases_that_change_entry_type() -> Result<()> {
+fn backup_keeps_exact_untracked_names_that_change_entry_type() -> Result<()> {
     let stage = TempDir::create(&std::env::temp_dir())?;
     let root = stage.child("local");
     fs::create_dir(&root)?;
     fs::write(root.join(".zxsignore"), b"")?;
     let previous = required_snapshot(&root)?;
-    fs::write(root.join("README"), b"local file")?;
-    fs::create_dir(root.join("Data"))?;
-    fs::write(root.join("Data/private.txt"), b"local directory member")?;
+    fs::write(root.join("readme"), b"local file")?;
+    fs::create_dir(root.join("data"))?;
+    fs::write(root.join("data/private.txt"), b"local directory member")?;
 
     let mut bundle = replacement_bundle(
         &stage.child("incoming.zip"),
@@ -567,9 +522,9 @@ fn backup_keeps_untracked_case_aliases_that_change_entry_type() -> Result<()> {
     )?;
     let backup = stage.child("backup");
     finish_bundle(&root, &plan, Some((&stage, Some(&backup))))?;
-    assert_eq!(fs::read(backup.join("README"))?, b"local file");
+    assert_eq!(fs::read(backup.join("readme"))?, b"local file");
     assert_eq!(
-        fs::read(backup.join("Data/private.txt"))?,
+        fs::read(backup.join("data/private.txt"))?,
         b"local directory member"
     );
     assert_eq!(
@@ -593,7 +548,7 @@ fn replacement_bundle(archive: &Path, members: &[(&str, &[u8])]) -> Result<Bundl
 }
 
 #[test]
-fn backup_checks_a_new_directory_alias_before_moving_local_members() -> Result<()> {
+fn backup_checks_a_directory_replacement_before_moving_local_members() -> Result<()> {
     let stage = TempDir::create(&std::env::temp_dir())?;
     let root = stage.child("local");
     fs::create_dir(&root)?;
@@ -610,87 +565,46 @@ fn backup_checks_a_new_directory_alias_before_moving_local_members() -> Result<(
     let archive = stage.child("incoming.zip");
     let mut zip = ZipWriter::new(File::create(&archive)?);
     let options = SimpleFileOptions::default();
-    zip.start_file(".zxsignore", options)?;
-    zip.write_all(rules)?;
-    zip.start_file("shared.txt", options)?;
-    zip.write_all(b"second version")?;
-    zip.start_file("draft/sub/report.txt", options)?;
-    zip.write_all(b"published report")?;
+    for (name, contents) in [
+        (".zxsignore", rules.as_slice()),
+        ("shared.txt", b"second version".as_slice()),
+        ("Draft", b"replacement file".as_slice()),
+    ] {
+        zip.start_file(name, options)?;
+        zip.write_all(contents)?;
+    }
     zip.finish()?;
     let mut bundle = Bundle::open(&archive)?.ok_or_else(|| invalid("expected a test bundle"))?;
 
     assert!(matches!(
-        plan_bundle(
-            &root,
-            &stage.child("rejected"),
-            &mut bundle,
-            Some(&previous),
-            true,
-            None,
-        ),
+        plan_bundle(&root, &stage.child("rejected"), &mut bundle, Some(&previous), true, None),
         Err(Error::LocalConflict(_))
     ));
     assert_eq!(fs::read(&private)?, b"ignored contents");
     assert_eq!(fs::read(&draft)?, b"local draft");
     assert_eq!(fs::read(root.join("shared.txt"))?, b"first version");
-    assert!(!root.join("draft/sub/report.txt").try_exists()?);
 
     fs::remove_file(private)?;
-    let plan = plan_bundle(
-        &root,
-        &stage.child("expanded"),
-        &mut bundle,
-        Some(&previous),
-        true,
-        None,
-    )?;
+    let plan = plan_bundle(&root, &stage.child("expanded"), &mut bundle, Some(&previous), true, None)?;
     let backup = stage.child("backup");
     finish_bundle(&root, &plan, Some((&stage, Some(&backup))))?;
-    assert_eq!(
-        fs::read(backup.join("Draft/sub/notes.txt"))?,
-        b"local draft"
-    );
-    assert_eq!(
-        fs::read(root.join("draft/sub/report.txt"))?,
-        b"published report"
-    );
+    assert_eq!(fs::read(backup.join("Draft/sub/notes.txt"))?, b"local draft");
+    assert_eq!(fs::read(root.join("Draft"))?, b"replacement file");
     assert_eq!(fs::read(root.join("shared.txt"))?, b"second version");
     Ok(())
 }
 
 #[test]
-fn repeated_checkout_keeps_distinct_legacy_unicode_spellings() -> Result<()> {
+fn bundle_rejects_members_outside_the_name_whitelist() -> Result<()> {
     let stage = TempDir::create(&std::env::temp_dir())?;
-    let local = stage.child("local");
-    fs::create_dir(&local)?;
-    fs::write(local.join(".zxsignore"), b"")?;
-    let names = ["J\u{30c}.txt", "ǰ.txt"];
-    let path = stage.child("legacy.zip");
+    let path = stage.child("unsupported.zip");
     let mut archive = ZipWriter::new(File::create(&path)?);
     let options = SimpleFileOptions::default();
     archive.start_file(".zxsignore", options)?;
-    for name in names {
-        archive.start_file(name, options)?;
-        archive.write_all(name.as_bytes())?;
-    }
+    archive.start_file("か\u{3099}/资料.txt", options)?;
+    archive.write_all(b"unsupported member path")?;
     archive.finish()?;
-    let mut bundle = Bundle::open(&path)?.ok_or_else(|| invalid("expected a test bundle"))?;
-
-    fs::write(local.join(names[0]), names[0].as_bytes())?;
-    if local.join(names[1]).try_exists()? {
-        return Ok(());
-    }
-    fs::write(local.join(names[1]), names[1].as_bytes())?;
-    let previous = required_snapshot(&local)?;
-    for retry in [false, true] {
-        let expanded = stage.child(if retry { "retry" } else { "expanded" });
-        let plan = plan_bundle(&local, &expanded, &mut bundle, Some(&previous), retry, None)?;
-        for name in names {
-            let member = LocalPath::parse(name)?;
-            assert_eq!(plan.files[&member].old, plan.files[&member].new);
-            assert_eq!(fs::read(local.join(name))?, name.as_bytes());
-        }
-    }
+    assert!(matches!(Bundle::open(&path), Err(Error::Invalid(_))));
     Ok(())
 }
 

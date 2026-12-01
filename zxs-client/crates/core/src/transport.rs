@@ -20,7 +20,7 @@ use crate::domain::{
     Blake3Hash, Commit, Container, ContainerId, ContainerPage, Detail, Error, Filter, Folder,
     FolderMove, FolderPage, FolderPath, METADATA_LIMIT, NewContainer, NewVersion, Patch,
     RecycleFilter, RecycleId, RecyclePage, Recycled, Restore, Result, Session, SessionToken,
-    Version, VersionNum, invalid,
+    Version, VersionNum, invalid, validate_tags,
 };
 
 pub(crate) use payload::DownloadVersion;
@@ -69,6 +69,7 @@ impl Remote {
     ///
     /// Returns an error if the server rejects the query or the response cannot be read.
     pub fn list(&self, filter: &Filter) -> Result<ContainerPage> {
+        validate_tags(filter.tag.as_ref())?;
         let limit = filter.limit.map(|n| n.to_string());
         let query = query(&[
             ("folder", filter.folder.as_ref().map(FolderPath::as_str)),

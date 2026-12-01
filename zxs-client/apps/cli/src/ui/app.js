@@ -1,5 +1,5 @@
 import { api, connect, editTags, getTarget, initBundle, onSessionRejected, selectWorkspace, post, purge, recoverAfterReport, setTarget, submitCurrentDirectory, switchAccount } from "./api.js";
-import { empty, renderDetail, renderList, renderListFooter, renderView } from "./view.js";
+import { empty, renderDetail, renderList, renderListFooter, renderView, tagList } from "./view.js";
 import { $, action, busy, create, dismissDialog, getDialogVersion, icon, report, resetBusy, show } from "./widgets.js";
 
 const state = {
@@ -7,7 +7,7 @@ const state = {
   workspaceName: null, workspaceBundle: undefined, bundleWarnings: [], search: false,
   listRequest: 0, detailRequest: 0, checkoutRequest: 0, sessionRequest: 0,
 };
-const app = { state, select, setConnection, load, loadAfterFolderChange, detail, closeDetail, dropFileRow };
+const app = { state, select, setConnection, load, loadAfterFolderChange, detail, closeDetail, updateFileTags };
 const shell = document.querySelector(".shell");
 let filterTimer;
 let folderChangeRefresh;
@@ -96,7 +96,7 @@ async function load(append = false, version = getDialogVersion(), { background =
     $("table").removeAttribute("aria-busy");
     return empty("连接 zxs-s 服务器后即可查看文件。", "connect");
   }
-  const q = $("search").value.trim() || null;
+  const q = $("search").value || null;
   const tag = state.view === "files" ? $("filters").elements.tag.value || null : null;
   $("table").setAttribute("aria-busy", "true");
   try {
@@ -119,9 +119,8 @@ async function load(append = false, version = getDialogVersion(), { background =
   } catch (error) {
     if (!current() || error.status === 401) return;
     if (version !== null) report(error.message, version);
-    const invalidFolder = error.status === 404 || (error.code === "remote_conflict" && !append && !q && !tag);
-    if (invalidFolder && state.view === "files" && state.folder !== "/") {
-      if (error.status === 404) onMissingFolder?.(state.folder);
+    if (error.status === 404 && state.view === "files" && state.folder !== "/") {
+      onMissingFolder?.(state.folder);
       return select("files", undefined, version);
     }
   } finally {
@@ -135,12 +134,10 @@ async function load(append = false, version = getDialogVersion(), { background =
 }
 
 function updateBundleWarnings(warnings) {
-  const key = path => path.toLowerCase().normalize("NFC");
-  const folder = key(state.folder);
+  const folder = state.folder;
   const prefix = folder === "." ? "" : folder + "/";
-  const current = new Set(warnings.map(key));
-  state.bundleWarnings = state.bundleWarnings.filter(warning => {
-    const path = key(warning);
+  const current = new Set(warnings);
+  state.bundleWarnings = state.bundleWarnings.filter(path => {
     const parent = path.slice(0, path.lastIndexOf("/") + 1);
     return current.has(path) || (path !== folder && parent !== prefix);
   });
@@ -205,7 +202,7 @@ function renderFileActions() {
   const files = state.view === "files";
   const inDisk = files && state.folder !== "/" && !state.search;
   const workspace = state.view === "workspace";
-  const searchingWorkspace = workspace && (state.search || Boolean($("search").value.trim()));
+  const searchingWorkspace = workspace && (state.search || Boolean($("search").value));
   const sync = $("sync");
   sync.hidden = !state.server || !(workspace || inDisk);
   sync.querySelector("span").textContent = workspace ? "同步已追踪" : "同步此目录";
@@ -287,10 +284,15 @@ function closeDetail(restoreFocus = false, selection = null) {
   if (restoreFocus && id) fileRow(id)?.querySelector(".file-link").focus({ preventScroll: true });
 }
 
-function dropFileRow(id) {
-  fileRow(id)?.remove();
-  if (state.selectedFile?.container_id === id) closeDetail();
-  renderListFooter(state);
+function updateFileTags({ container_id: id, tags }, matches) {
+  const row = fileRow(id);
+  if (matches) row?.querySelector(".tag-pills").replaceWith(tagList(tags));
+  else row?.remove();
+  if (state.selectedFile?.container_id === id) {
+    if (matches) state.selectedFile = { ...state.selectedFile, tags };
+    else closeDetail();
+  }
+  if (!matches) renderListFooter(state);
 }
 
 const fileRow = id => Array.from($("rows").rows).find(row => row.dataset.rowKey === id);
@@ -299,14 +301,8 @@ function renderSelection(container = state.selectedFile) {
   state.selectedFile = container;
   if (container) $("details").setAttribute("aria-label", container.name);
   renderFileActions();
-  const id = container?.container_id;
-  for (const row of $("rows").rows) {
-    const current = row.dataset.rowKey === id;
-    row.dataset.selected = current;
-    const link = row.querySelector(".file-link");
-    if (current) link.setAttribute("aria-current", "true");
-    else link.removeAttribute("aria-current");
-  }
+  $("rows").querySelector('.file-link[aria-current="true"]')?.removeAttribute("aria-current");
+  fileRow(container?.container_id)?.querySelector(".file-link").setAttribute("aria-current", "true");
 }
 
 function moveFocus(event) {

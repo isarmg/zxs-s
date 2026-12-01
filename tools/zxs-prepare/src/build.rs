@@ -63,7 +63,7 @@ fn selection(root: &Path, input: &str, mut prefix_bytes: usize) -> Result<String
     let mut source = root.to_owned();
     for part in parts.rev() {
         prefix_bytes += paths::name(part)?.len() + 1;
-        let entry = exact_child(&source, part, path)?;
+        let entry = paths::exact_child(&source, part, path)?;
         let parent = entry.path();
         let metadata = entry
             .metadata()
@@ -74,7 +74,7 @@ fn selection(root: &Path, input: &str, mut prefix_bytes: usize) -> Result<String
         source = parent;
     }
     let name = paths::name(leaf)?;
-    let entry = exact_child(&source, leaf, path)?;
+    let entry = paths::exact_child(&source, leaf, path)?;
     let metadata = entry
         .metadata()
         .map_err(|error| paths::path_error(&entry.path(), &error))?;
@@ -82,25 +82,11 @@ fn selection(root: &Path, input: &str, mut prefix_bytes: usize) -> Result<String
     if path.len() != input.len() && kind != EntryKind::Directory {
         return Err(invalid(format!("所选项目不是目录 {input}")));
     }
-    if kind == EntryKind::File {
-        bundle::check_file_member(leaf)?;
-    }
-    let filename = packed_name(kind, name)?;
+    let filename = kind
+        .bundle_name(name)
+        .map_err(|error| invalid(format!("{path} · {error}")))?;
     checked_path_bytes(prefix_bytes, &filename, path)?;
     Ok(path.to_owned())
-}
-
-fn exact_child(directory: &Path, name: &str, selected: &str) -> Result<fs::DirEntry> {
-    let path_error = |error| paths::path_error(directory, &error);
-    for entry in fs::read_dir(directory).map_err(path_error)? {
-        let entry = entry.map_err(path_error)?;
-        if entry.file_name() == name {
-            return Ok(entry);
-        }
-    }
-    Err(invalid(format!(
-        "找不到所选项目 {selected}，请使用磁盘上的准确路径拼写"
-    )))
 }
 
 fn checked_path_bytes(prefix_bytes: usize, filename: &str, relative: &str) -> Result<usize> {
@@ -129,22 +115,38 @@ impl Builder {
         let mut checked = Vec::with_capacity(entries.len());
         for entry in entries {
             let original = entry.utf8_name()?;
-            let name = paths::name(original)?;
             let relative = paths::child(source_parent, original);
             let packed = self.remaining.remove(&relative);
             let filename = if packed {
-                packed_name(entry.kind, name)?
+                entry.kind.bundle_name(original)?
             } else {
-                name
+                paths::name(original)?.to_owned()
             };
             let path_bytes = checked_path_bytes(output_prefix_bytes, &filename, &relative)?;
-            if !names.insert(paths::key(&filename)) {
-                return Err(invalid(format!("输出名称冲突 {relative} 生成 {filename}")));
+            if !names.insert(filename.clone()) {
+                return Err(invalid(format!("name_conflict: 输出名称冲突 {relative} 生成 {filename}")));
             }
             if entry.kind == EntryKind::Unsupported {
                 return Err(invalid(format!("不支持符号链接或特殊文件 {relative}")));
             }
             checked.push((entry, relative, filename, packed, path_bytes + 1));
+        }
+        // Reserve all sibling destinations on this volume before copying any payload.
+        for name in &names {
+            let path = output.join(name);
+            if let Err(error) = fs::create_dir(&path) {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    return Err(invalid(format!("name_conflict: 目标卷已有等价名称 {name}")));
+                }
+                return Err(paths::path_error(&path, &error).into());
+            }
+        }
+        let spellings = paths::spellings(output)?;
+        if names
+            .iter()
+            .any(|name| !spellings.contains(std::ffi::OsStr::new(name)))
+        {
+            return Err(invalid("name_conflict: 目标文件系统无法保留输出名称的原始拼写"));
         }
         let published = checked
             .into_iter()
@@ -172,7 +174,6 @@ impl Builder {
         child_prefix_bytes: usize,
     ) -> Result<()> {
         let (relative, filename) = names;
-        fs::create_dir(output)?;
         if source.kind == EntryKind::Directory && !packed {
             self.level(
                 &paths::entries(&source.path, false)?,
@@ -221,18 +222,6 @@ impl Builder {
         )?;
         paths::sync_dir(&version)?;
         paths::sync_dir(output)
-    }
-}
-
-fn packed_name(kind: EntryKind, name: String) -> Result<String> {
-    if kind == EntryKind::Directory
-        && name
-            .rsplit_once('.')
-            .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("zip"))
-    {
-        Ok(name)
-    } else {
-        paths::name(&format!("{name}.zip"))
     }
 }
 

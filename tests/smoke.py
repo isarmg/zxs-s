@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 import tomllib
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlencode
@@ -28,6 +28,12 @@ PREPARE = Path(os.environ.get("ZXS_PREPARE_BIN", ROOT / "tools/zxs-prepare/targe
 PASSWORD = "smoke-only-password"
 EMPTY_HASH = "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
 LISTENING = re.compile(rb"zxs-s listening listen=127\.0\.0\.1:(\d+)\r?\n")
+
+
+@contextmanager
+def open_database(path):
+    with closing(sqlite3.connect(path)) as database, database:
+        yield database
 
 
 class Test:
@@ -308,19 +314,24 @@ def physical_namespace(t):
     metadata = json.loads((path / "v000001/.zxs").read_bytes())
     assert set(metadata) == {"version", "created_at", "name_at_commit", "size", "blake3"}
     assert metadata["name_at_commit"] == "version.json"
-    create("/disk1/case/Elsewhere", "other.txt", 409)
-    create("/disk1/Case", "docs", 409)
+    create("/disk1/case/Elsewhere", "other.txt", 201)
+    create("/disk1/Case", "docs", 201)
     create("/disk1/Case/Docs/version.json/subdir", "child.txt", 409)
-    create("/disk1/Case/Docs", "VERSION.JSON", 409)
+    sibling = create("/disk1/Case/Docs", "VERSION.JSON", 201)
+    assert sibling["container"]["container_id"] != original["container"]["container_id"]
+    assert t.path(sibling["container"]).name == "VERSION.JSON"
+    assert create("/disk1/Case/Docs", "version.json", 409)["code"] == "conflict"
     create("/disk1/Case/.ZxS", "other.txt", 400)
     create("/disk1/Case/Docs", ".ZxS", 400)
     create("/disk1/Case/Docs", "AUX.txt", 400)
     create("/disk1/Case/Docs", "trailing.", 400)
     create("/disk1/" + "/".join(["a" * 250] * 4), "b" * 21, 400)
-    composed = create("/disk1/Case/Docs", "e\u0301.txt", 201)
-    assert composed["container"]["name"] == "é.txt"
-    assert t.path(composed["container"]).is_dir()
-    create("/disk1/Case/Docs", "É.txt", 409)
+    kana = create("/disk1/Case/Docs", "が・資料 (1).txt", 201)
+    assert kana["container"]["name"] == "が・資料 (1).txt"
+    assert t.path(kana["container"]).is_dir()
+    for rejected in ["か\u3099.txt", "é.txt", "Ａ.txt", "😀.txt", " .txt", "aux .tmp",
+                     "hidden\u200b", "path/name", "path\\name", "a+b", "界" * 85 + "a"]:
+        assert create("/disk1/Case/Docs", rejected, 400)["code"] == "invalid_name", rejected
 
     cid = original["container"]["container_id"]
     moved = t.cli(t.a, "patch", cid, "--name", "recycle.json", "--folder", "/disk2/Cross/Docs")
@@ -486,7 +497,7 @@ def bundle_names(t):
 
 def requested_page_sizes_and_tags(t):
     folder = "/disk1/page-size"
-    tags = [f"tag-{index:03}" for index in range(130)] + ["长" * 130, "", "line\nbreak"]
+    tags = [f"tag-{index:03}" for index in range(130)] + ["长" * 130, "", "with spaces"]
     for index in range(205):
         params = {"folder": folder, "name": f"{index:03}.txt", "tags": tags if index == 0 else []}
         container = t.http("POST", "/containers", 201, b"", upload_headers(params))[0]["container"]
@@ -1006,7 +1017,7 @@ def workspace_server_address_change(root):
     unrelated = Test(root / "unrelated-server", root / "unrelated-server/recycle")
 
     def read_tracks(workspace):
-        with sqlite3.connect(workspace / ".zxs/workspace.sqlite") as db:
+        with open_database(workspace / ".zxs/workspace.sqlite") as db:
             items = (json.loads(data) for data, in db.execute("SELECT data FROM tracks"))
             return {item["path"]: item for item in items}
 
@@ -1030,7 +1041,7 @@ def workspace_server_address_change(root):
         before = read_tracks(original.b)
         assert before[directory]["mirrored"]
 
-        with sqlite3.connect(original.c / ".zxs/workspace.sqlite") as db:
+        with open_database(original.c / ".zxs/workspace.sqlite") as db:
             pending = dict(path=directory, container_id=bundle_id, version=1,
                            endpoint=original.endpoint, kind="directory",
                            payload_hash=bundle_commit["version"]["blake3"])
@@ -1068,7 +1079,7 @@ def workspace_server_address_change(root):
         assert (original.b / directory / "member.txt").read_text() == "published bundle member"
 
         original.cli(original.c, "checkout", bundle_id, expected=3)
-        with sqlite3.connect(original.c / ".zxs/workspace.sqlite") as db:
+        with open_database(original.c / ".zxs/workspace.sqlite") as db:
             saved = json.loads(db.execute("SELECT data FROM interrupted_checkout").fetchone()[0])
         assert saved == pending | {"endpoint": original.endpoint}
         recovered = original.cli(original.c, "checkout", bundle_id, "--backup")
@@ -1117,7 +1128,7 @@ def main():
     ) as recycle:
         t = Test(Path(root), Path(recycle))
         t.offline("init")
-        with sqlite3.connect(t.data / ".zxs/index.sqlite") as db:
+        with open_database(t.data / ".zxs/index.sqlite") as db:
             assert {name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")} == {
                 "folders", "containers", "versions", "tags", "recycle_bin", "online_disks",
             }

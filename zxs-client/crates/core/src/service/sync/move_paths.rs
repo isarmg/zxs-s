@@ -6,7 +6,7 @@ use std::{
 use crate::{
     domain::{ContainerId, Error, Filter, Folder, FolderMove, LocalPath, Patch, Snapshot},
     store::{db::Db, layout::Layout},
-    zip_bundle::{bundle_name, remove_empty, zip_stem},
+    zip_bundle::{remove_empty, require_bundle_suffix, zip_stem},
 };
 
 use super::{Container, Remote, Result, SyncReport, SyncResult, Track, Workspace};
@@ -22,16 +22,15 @@ impl Workspace {
         id: &ContainerId,
         patch: &Patch,
     ) -> Result<(Container, SyncReport)> {
-        let mut patch = patch.clone();
-        if let Some(name) = &mut patch.name
+        if let Some(name) = &patch.name
             && zip_stem(name.as_str()).is_none()
             && let Some(index) = Db::read_only(&Layout::index_at(root))?
             && let Some(track) = index.track_for_container(id)?
             && matches!(track.snapshot, Snapshot::Bundle(_))
         {
-            *name = bundle_name(name)?;
+            require_bundle_suffix(name.as_str())?;
         }
-        let container = remote.patch(id, &patch)?;
+        let container = remote.patch(id, patch)?;
         let mut report = SyncReport::default();
         if (patch.folder.is_some() || patch.name.is_some())
             && let Err(error) = open_existing(root).and_then(|workspace| {

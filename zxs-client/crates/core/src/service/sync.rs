@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     domain::{ContainerId, Filter, Snapshot},
-    store::layout::{same_existing_path, warn_cleanup_failure},
+    store::layout::{preflight_creation, warn_cleanup_failure},
     transport::DownloadVersion,
 };
 
@@ -292,8 +292,8 @@ impl Workspace {
             return Err(Error::LocalConflict("服务器文件夹与本地追踪项同名".into()));
         }
         self.require_outside_bundle(Some(local))?;
-        let path = self.layout.checkout_path(local, true)?;
-        self.layout.require_directory_spelling(&path)?;
+        let path = self.layout.path(local)?;
+        preflight_creation(&path)?;
         fs::create_dir_all(path).map_err(Into::into)
     }
 
@@ -320,7 +320,6 @@ impl Workspace {
         mut track: Option<Track>,
     ) -> Result<SyncResult> {
         self.check_sync(remote, container, track.as_mut())?;
-        let mut case_rename = None;
         if let Some(track) = &mut track {
             let current = track.version == container.latest_version;
             let moved = self.moved_mirror(track, container)?;
@@ -336,14 +335,6 @@ impl Workspace {
             }
             if current {
                 return Ok(SyncResult::Current);
-            }
-            case_rename = moved.filter(|target| track.path.eq_ignore_case(target));
-            if let Some(target) = &case_rename {
-                let path = self.layout.mirror_destination(&track.path, target)?;
-                if path.try_exists()? && !same_existing_path(&path, &self.layout.path(&track.path)?)
-                {
-                    return Err(super::occupied_path(&path));
-                }
             }
         }
         let request = CheckoutRequest {
@@ -368,11 +359,6 @@ impl Workspace {
                 interrupted: None,
             },
         )?;
-        if let Some(target) = case_rename
-            && let Some(mut track) = self.db.track(&installed.local)?
-        {
-            self.relocate(&mut track, &target)?;
-        }
         if let Some(backup) = installed.backup.as_deref() {
             discard_sync_backup(backup);
         }

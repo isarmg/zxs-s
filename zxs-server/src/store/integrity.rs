@@ -2,7 +2,7 @@ use std::{fs::File, io::Read, path::Path};
 
 use crate::domain::{
     BUFFER, ContainerId, ContainerMeta, Detail, DiskName, Error, Recycled, Result, Version,
-    invalid, normalize_tags,
+    invalid, sort_tags,
 };
 
 use super::{
@@ -25,7 +25,7 @@ impl Store {
         let (mut entry, meta) = self.archive_entry(disk, batch)?;
         let path = batch.join(entry.container.name.as_str());
         let versions = read_versions(&path, &meta)?;
-        entry.container.tags = normalize_tags(entry.container.tags);
+        entry.container.tags = sort_tags(entry.container.tags);
         entry.container.latest_blake3 = versions.last().map(|version| version.blake3.clone());
         Ok(entry)
     }

@@ -532,7 +532,7 @@ test("recycle restoration preserves the suffix of recognized directory bundles",
     return fixture.cli(source, "recycle", "move", container.container_id);
   }
   const cases = [
-    { before: "原项目.zip", name: "恢复项目", expected: "恢复项目.zip", bundle: true },
+    { before: "原项目.zip", name: "恢复项目.zip", expected: "恢复项目.zip", bundle: true, invalid: "恢复项目" },
     { before: "原隐藏项目.zip", name: ".zip", expected: ".zip", bundle: true },
     { before: "原大写项目.zip", name: "保留大写.ZIP", expected: "保留大写.ZIP", bundle: true },
     { before: "原压缩包.zip", name: "主动去后缀", expected: "主动去后缀", bundle: false },
@@ -550,14 +550,21 @@ test("recycle restoration preserves the suffix of recognized directory bundles",
   const destination = dialog.getByRole("textbox", { name: "目标目录" });
   await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
   await button("回收站").click();
-  for (const { before, name, expected, bundle } of cases) {
+  for (const { before, name, expected, bundle, invalid } of cases) {
     const row = page.getByRole("row").filter({ has: button(before) });
     const kind = bundle ? "bundle" : "archive";
     await row.locator(`[data-kind=${kind}]`).waitFor();
     await row.getByRole("button", { name: "还原", exact: true }).click();
-    await dialog.getByRole("textbox", { name: "名称" }).fill(name);
+    const nameField = dialog.getByRole("textbox", { name: "名称" });
     assert.equal(await destination.getAttribute("placeholder"), "/数据盘/目录");
     await destination.fill("/disk0/已还原");
+    if (invalid) {
+      await nameField.fill(invalid);
+      await dialog.getByRole("button", { name: "还原", exact: true }).click();
+      await dialog.getByRole("alert").getByText(/目录包名称须以 \.zip 结尾/).waitFor();
+      assert.equal(await nameField.inputValue(), invalid);
+    }
+    await nameField.fill(name);
     const pending = page.waitForResponse(response => response.url().endsWith("/api") &&
       response.request().postDataJSON().action === "restore");
     await dialog.getByRole("button", { name: "还原", exact: true }).click();
@@ -1261,4 +1268,71 @@ test("Windows preparation accepts a path copied from File Explorer", { timeout: 
   const scan = linux.waitForRequest(request => request.url().endsWith("/api"));
   await linux.getByRole("button", { name: "读取目录", exact: true }).click();
   assert.equal((await scan).postDataJSON().root, copiedPath);
+});
+
+test("preparation uses the mount and ZIP selection shown in the confirmation", { timeout: 30_000 }, async t => {
+  const { root, browser, entrance } = await startPrepareFixture(t);
+  const disk = join(root, "source+disk"); // A native directory can need a separate logical mount name.
+  await mkdir(join(disk, "Docs"), { recursive: true });
+  await writeFile(join(disk, ".ZXSIGNORE"), "ordinary file");
+  await writeFile(join(disk, "Docs/.zxsignore"), "manifest");
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await page.goto(entrance.href);
+  await page.getByLabel("磁盘目录").fill(disk);
+  await page.getByRole("button", { name: "读取目录" }).click();
+  const mount = page.getByLabel("服务端挂载名");
+  await mount.waitFor();
+  assert.equal(await mount.evaluate(input => input.validity.valueMissing), true);
+  await page.getByRole("button", { name: "准备磁盘", exact: true }).click();
+  assert.ok(await page.getByRole("dialog").isHidden());
+
+  await mount.fill("disk1");
+  await page.getByRole("button", { name: "Docs", exact: true }).click();
+  await page.getByText(".zxsignore", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel(".zxsignore 的处理方式", { exact: true }).count(), 0);
+  await page.getByRole("button", { name: "盘根", exact: true }).click();
+  await page.getByLabel(".ZXSIGNORE 的处理方式", { exact: true }).selectOption("bundle");
+  assert.ok(await page.getByRole("columnheader", { name: "大小" }).isVisible());
+  await page.getByRole("button", { name: "准备磁盘", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "准备磁盘" });
+  await dialog.getByText(/disk1.*ZIP 共 1 项/).waitFor();
+  await mount.evaluate(input => { input.value = "disk2"; });
+  const prepared = page.waitForResponse(response => response.url().endsWith("/api") &&
+    response.request().postDataJSON().action === "prepare");
+  await dialog.getByRole("button", { name: "开始准备" }).click();
+  const response = await prepared;
+  assert.equal(response.status(), 200);
+  const request = response.request().postDataJSON();
+  assert.equal(request.mount_name, "disk1");
+  assert.deepEqual(request.bundle, [".ZXSIGNORE"]);
+  await page.getByRole("status").getByText(/磁盘已准备/).waitFor();
+  assert.equal(await readFile(join(disk, "Docs/.zxsignore/v000001/.zxsignore"), "utf8"), "manifest");
+  assert.ok((await stat(join(disk, ".ZXSIGNORE.zip/v000001/.ZXSIGNORE.zip"))).isFile());
+});
+
+test("a failed preparation keeps its directory and selection for retry", { timeout: 30_000 }, async t => {
+  const { root, browser, entrance } = await startPrepareFixture(t);
+  const disk = join(root, "disk1");
+  await mkdir(join(disk, "Photos"), { recursive: true });
+  await writeFile(join(disk, "Photos/image.jpg"), "original");
+  const page = await browser.newPage();
+  await page.goto(entrance.href);
+  await page.getByLabel("磁盘目录").fill(disk);
+  await page.getByRole("button", { name: "读取目录" }).click();
+  await page.getByRole("button", { name: "Photos", exact: true }).click();
+  const choice = page.getByLabel("image.jpg 的处理方式");
+  await choice.selectOption("bundle");
+  let writes = 0;
+  await page.route("**/api", route => {
+    if (route.request().postDataJSON().action !== "prepare") return route.continue();
+    writes++;
+    return route.fulfill({ status: 400, json: { error: "未能准备，原件保留。" } });
+  });
+  await page.getByRole("button", { name: "准备磁盘", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "开始准备" }).click();
+  await page.getByRole("status").getByText("未能准备，原件保留。").waitFor();
+  assert.equal(await choice.inputValue(), "bundle");
+  assert.ok(await page.getByRole("navigation", { name: "当前目录" }).getByText("Photos").isVisible());
+  assert.equal(writes, 1);
+  assert.equal(await readFile(join(disk, "Photos/image.jpg"), "utf8"), "original");
 });

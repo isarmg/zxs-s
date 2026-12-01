@@ -6,7 +6,7 @@ use super::{
     CommitOutcome, CommitRequest, ConflictChoice, EntryKind, Error, FolderPath, LocalPath, Remote,
     Result, Workspace, invalid, kind,
 };
-use crate::domain::{FileState, Folder, Status, file_name_key};
+use crate::domain::{FileState, Folder, Status};
 use crate::service::browse::{DirectoryScan, ScanPurpose};
 
 #[derive(Default, Serialize)]
@@ -46,25 +46,19 @@ impl Workspace {
         remote.check_disk(&folder)?;
         let physical = self.layout.path(&directory)?;
         match kind(&physical)? {
-            None => {
-                self.layout.checkout_path(&directory, true)?;
-                return Ok(DirectoryCommitReport::default());
-            }
+            None => return Ok(DirectoryCommitReport::default()),
             Some(EntryKind::File) => return Err(invalid("请选择目录提交")),
             Some(EntryKind::Directory) => {}
         }
-        self.layout.require_unique_path(&physical)?;
         let DirectoryScan {
             mut status,
             empty_directories,
-            name_conflicts,
             invalid_names,
         } = self.scan_directory(&directory, ScanPurpose::Commit)?;
         let empty_directories = missing_folders(remote, &folder, empty_directories)?;
-        status.entries.retain(|entry| {
-            !entry.spelling_aliases.is_empty()
-                || matches!(entry.state, FileState::Modified | FileState::Untracked)
-        });
+        status
+            .entries
+            .retain(|entry| matches!(entry.state, FileState::Modified | FileState::Untracked));
         let count = status.entries.len() + empty_directories.len();
         let entries = &status.entries;
         let uploads = entries.iter().map(|entry| (&entry.path, Some(entry)));
@@ -72,9 +66,9 @@ impl Workspace {
         let mut result = DirectoryCommitReport {
             issues: invalid_names
                 .into_iter()
-                .map(|path| CommitIssue {
+                .map(|(path, reason)| CommitIssue {
                     path,
-                    reason: "本地名称不支持跨平台同步，请改名后重试".into(),
+                    reason,
                     conflict: None,
                 })
                 .collect(),
@@ -83,33 +77,12 @@ impl Workspace {
             ..DirectoryCommitReport::default()
         };
         for (index, (path, entry)) in uploads.chain(folders).enumerate() {
-            let first = (!name_conflicts.is_empty()).then(|| path.clone());
-            let conflict = std::iter::successors(first, LocalPath::parent).find(|path| {
-                path.parent().is_some_and(|parent| {
-                    name_conflicts.contains(&(parent, file_name_key(path.name())))
-                })
-            });
-            let outcome = match (conflict, entry) {
-                (_, Some(entry)) if !entry.spelling_aliases.is_empty() => {
-                    let actual = entry
-                        .spelling_aliases
-                        .iter()
-                        .map(LocalPath::as_str)
-                        .collect::<Vec<_>>()
-                        .join("、");
-                    Err(Error::LocalConflict(format!(
-                        "本地路径为「{actual}」，请改回追踪路径后再提交"
-                    )))
-                }
-                (Some(path), _) => Err(invalid(format!(
-                    "multiple canonical spellings of {}",
-                    path.name()
-                ))),
-                (_, Some(entry)) => self.submit_scanned_file(remote, entry).map(|links| {
+            let outcome = match entry {
+                Some(entry) => self.submit_scanned_file(remote, entry).map(|links| {
                     result.committed += 1;
                     result.symlink_warnings.extend(links);
                 }),
-                (_, None) => self
+                None => self
                     .submit_empty_folder(remote, path)
                     .map(|created| result.created_folders += usize::from(created)),
             };

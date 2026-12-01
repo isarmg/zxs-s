@@ -8,10 +8,21 @@ use crate::{
     store::StageGuard,
 };
 
-use super::{DiskKind, Store, copy_tree, entry_exists, rename, rename_into};
+use super::{DiskKind, Store, copy_tree, entry_exists, rename_into};
 
 impl Store {
-    pub fn require_vacant_path(&self, to: &FolderPath) -> Result<()> {
+    pub fn require_vacant_target(
+        &self,
+        to: &FolderPath,
+        missing_ancestor: Option<&FolderPath>,
+    ) -> Result<()> {
+        if let Some(ancestor) = missing_ancestor
+            && entry_exists(&self.paths.folder(ancestor))?
+        {
+            return Err(Error::Conflict(format!(
+                "target ancestor already exists on disk: {ancestor}"
+            )));
+        }
         if entry_exists(&self.paths.folder(to))? {
             return Err(Error::Conflict("target already exists on disk".into()));
         }
@@ -62,7 +73,7 @@ impl Store {
     pub(super) fn detach_source(&self, source: &FolderPath, tx: &TxId) -> Result<PathBuf> {
         let disk = self.paths.data_disk(source)?;
         let detached = self.paths.trash(DiskKind::Data, &disk, tx);
-        rename(&self.paths.folder(source), &detached)?;
+        rename_into(&self.paths.folder(source), &detached)?;
         Ok(detached)
     }
 }

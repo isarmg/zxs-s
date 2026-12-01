@@ -8,7 +8,6 @@ use crate::domain::{EntryKind, Error, LocalPath, METADATA_LIMIT, Result, Stamp, 
 
 use super::random_hex;
 
-mod case_move;
 mod checkout;
 mod publication;
 mod spelling;
@@ -16,8 +15,7 @@ pub use checkout::mount_boundary;
 pub use publication::{
     move_checked_file, move_new, publish_staged_file, sync_directory, sync_parent,
 };
-use spelling::join_spelling;
-pub use spelling::{check_unique_name, checked_join};
+pub use spelling::{ExactPaths, checked_join, exact_entry, preflight_creation};
 
 pub const WORKSPACE_DIR: &str = ".zxs";
 pub const IGNORE_FILE: &str = ".zxsignore";
@@ -38,7 +36,6 @@ impl Layout {
         let layout = Self::new(root)?;
         create_private(&layout.system)?;
         let lock = lock_file(&layout.system.join(".lock"))?;
-        layout.recover_case_move()?;
         Ok((layout, lock))
     }
 
@@ -62,47 +59,16 @@ impl Layout {
             .map(|part| match part {
                 Component::Normal(part) => part
                     .to_str()
-                    .ok_or_else(|| invalid("local path is not UTF-8")),
+                    .ok_or_else(|| invalid("invalid_name: local path is not UTF-8")),
                 _ => Err(invalid("local path must stay inside the workspace")),
             })
             .collect::<Result<Vec<_>>>()?;
         let supplied = segments.join("/");
-        let local = LocalPath::parse(if supplied.is_empty() { "." } else { &supplied })?;
-        if supplied != local.as_str() {
-            join_spelling(&self.root, &local, &supplied, 0)?;
-        }
-        Ok(local)
+        LocalPath::parse(if supplied.is_empty() { "." } else { &supplied })
     }
 
     pub fn path(&self, path: &LocalPath) -> Result<PathBuf> {
         checked_join(&self.root, path)
-    }
-
-    pub fn checkout_path(&self, path: &LocalPath, check_leaf: bool) -> Result<PathBuf> {
-        let folder_depth = path.depth() - usize::from(!check_leaf);
-        join_spelling(&self.root, path, path.as_str(), folder_depth)
-    }
-
-    pub fn require_directory_spelling(&self, directory: &Path) -> Result<()> {
-        spelling::require_directory_spelling(&self.root, directory)
-    }
-
-    pub fn require_unique_path(&self, path: &Path) -> Result<()> {
-        for ancestor in path
-            .ancestors()
-            .take_while(|path| *path != self.root.as_path())
-        {
-            check_unique_name(ancestor)?;
-        }
-        Ok(())
-    }
-
-    pub fn mirror_destination(&self, current: &LocalPath, target: &LocalPath) -> Result<PathBuf> {
-        if current.eq_ignore_case(target) {
-            join_spelling(&self.root, target, current.as_str(), target.depth() - 1)
-        } else {
-            self.checkout_path(target, true)
-        }
     }
 
     pub fn staged(&self) -> Result<TempDir> {
@@ -141,11 +107,6 @@ fn workspace_relative<'a>(input: &'a Path, root: &Path) -> Option<&'a Path> {
         .rev()
         .find(|path| path.canonicalize().is_ok_and(|canonical| canonical == root))?;
     input.strip_prefix(alias).ok()
-}
-
-pub fn same_existing_path(left: &Path, right: &Path) -> bool {
-    left.canonicalize()
-        .is_ok_and(|resolved| right.canonicalize().is_ok_and(|actual| actual == resolved))
 }
 
 pub fn kind(path: &Path) -> Result<Option<EntryKind>> {
@@ -202,7 +163,11 @@ pub fn read_small(path: &Path) -> Result<Vec<u8>> {
 
 pub fn create_private(path: &Path) -> Result<()> {
     match kind(path)? {
-        Some(EntryKind::Directory) => Ok(()),
+        Some(EntryKind::Directory) if exact_entry(path)? => Ok(()),
+        Some(EntryKind::Directory) => Err(Error::LocalConflict(format!(
+            "磁盘上的系统目录拼写与请求名称冲突 {}",
+            path.display()
+        ))),
         Some(EntryKind::File) => Err(invalid(format!("directory required: {}", path.display()))),
         None => {
             let mut builder = fs::DirBuilder::new();
@@ -212,7 +177,8 @@ pub fn create_private(path: &Path) -> Result<()> {
                 Ok(()) => Ok(()),
                 Err(error)
                     if error.kind() == ErrorKind::AlreadyExists
-                        && kind(path)? == Some(EntryKind::Directory) =>
+                        && kind(path)? == Some(EntryKind::Directory)
+                        && exact_entry(path)? =>
                 {
                     Ok(())
                 }
@@ -232,17 +198,13 @@ pub(crate) fn warn_cleanup_failure(path: &Path, result: io::Result<()>) {
 
 pub struct TempDir {
     path: PathBuf,
-    cleanup: bool,
 }
 
 impl TempDir {
     pub fn create(parent: &Path) -> Result<Self> {
         let path = parent.join(format!(".zxs-stage-{}", random_hex::<16>()?));
         create_private(&path)?;
-        Ok(Self {
-            path,
-            cleanup: true,
-        })
+        Ok(Self { path })
     }
 
     pub fn child(&self, name: &str) -> PathBuf {
@@ -257,15 +219,10 @@ impl TempDir {
             .ok_or_else(|| invalid("invalid staging directory"))?;
         TxId::parse(name)
     }
-    pub fn preserve(&mut self) {
-        self.cleanup = false;
-    }
 }
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        if self.cleanup {
-            warn_cleanup_failure(&self.path, fs::remove_dir_all(&self.path));
-        }
+        warn_cleanup_failure(&self.path, fs::remove_dir_all(&self.path));
     }
 }

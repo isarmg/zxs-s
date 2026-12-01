@@ -27,7 +27,6 @@ pub(super) fn status(
         .into_iter()
         .filter(|path| browse::contains(directory, path))
         .collect();
-    let unavailable = workspace.db.remote_missing_checkouts()?;
     let layout = &workspace.layout;
     let interrupted: BTreeSet<_> = checkouts.iter().map(|entry| &entry.container_id).collect();
     let tracked: Vec<_> = tracks
@@ -60,12 +59,11 @@ pub(super) fn status(
         .into_iter()
         .filter(|entry| browse::contains(directory, &entry.path))
     {
-        let remote_missing = unavailable.contains(&checkout.container_id);
         statuses.push(Status {
             container_id: Some(checkout.container_id),
             version: Some(checkout.version),
             state: FileState::Interrupted,
-            remote_missing,
+            remote_missing: checkout.remote_missing,
             backup: checkout
                 .backup
                 .map(|path| layout.root.join(path))
@@ -90,7 +88,10 @@ fn inspect_track(
     invalid_as_modified: bool,
     verify_contents: bool,
 ) -> Result<(FileState, Option<(Stamp, Blake3Hash)>)> {
-    let target = layout.path(&track.path)?;
+    let target = match layout.path(&track.path) {
+        Err(Error::LocalConflict(_)) if invalid_as_modified => return Ok((FileState::Missing, None)),
+        result => result?,
+    };
     match (&track.snapshot, &track.hashes, entry_metadata(&target)?) {
         (_, _, None) => return Ok((FileState::Missing, None)),
         _ if track.restored_from.is_some() => return Ok((FileState::Modified, None)),

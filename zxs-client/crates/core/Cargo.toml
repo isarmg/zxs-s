@@ -9,7 +9,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-unicode-normalization = "0.1"
 base64 = "0.22"
 blake3 = { version = "1.8", features = ["rayon"] }
 getrandom = "0.3"

@@ -331,7 +331,7 @@ class DiskPreparation(TestCase):
             directory.mkdir()
             (directory / "notes.txt").write_bytes(b"original")
 
-        self.assertIn("须采用 NFC", invalid_mount_error(disk))
+        self.assertIn("invalid_name", invalid_mount_error(disk))
         self.assertFalse((disk / ".zxs").exists())
         _, calls = traced("prepare", baseline)
         first_work_sync = verify_sync_order(baseline, calls)

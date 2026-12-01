@@ -6,6 +6,7 @@ compile_error!("zxs-server requires x86_64 or aarch64 Linux");
 
 mod api;
 mod domain;
+mod name_policy;
 mod service;
 mod store;
 #[cfg(test)]

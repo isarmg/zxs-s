@@ -7,14 +7,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import shutil
 import socket
-import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
 import time
 import zipfile
 
-from smoke import CLIENT, SERVER, Test, context_connection, proxy_requests, upload_headers
+from smoke import CLIENT, SERVER, Test, context_connection, open_database, proxy_requests, upload_headers
 from workspace_selection import ui
 
 
@@ -87,7 +86,8 @@ def ignored_and_recycled(t):
     assert result["version"] == 2 and local.read_text() == "ignored local data"
 
     t.cli(t.a, "untrack", project)
-    named = t.cli(t.a, "commit", project, "--name", "backup")["data"]["container"]
+    t.cli(t.a, "commit", project, "--name", "backup", expected=3)
+    named = t.cli(t.a, "commit", project, "--name", "backup.zip")["data"]["container"]
     assert named["name"] == "backup.zip"
     renamed = t.cli(t.c, "patch", named["container_id"], "--name", "renamed.zip")
     assert renamed["name"] == "renamed.zip"
@@ -132,21 +132,19 @@ def checkout_types(t):
 
 
 def unicode_names(t):
-    composed = t.a / "disk1/café.txt"
-    decomposed = composed.with_name("cafe\u0301.txt")
+    composed = t.a / "disk1/が.txt"
+    decomposed = composed.with_name("か\u3099.txt")
     composed.write_bytes(b"one file")
     decomposed.write_bytes(b"another file")
     assert not composed.samefile(decomposed)
-    t.cli(t.a, "status", expected=1)
     t.cli(t.a, "commit", decomposed, expected=1)
-    assert t.cli(t.a, "ls", "/disk1", "--q", "café")["containers"] == []
-    composed.unlink()
-    result = t.cli(t.a, "commit", decomposed)["data"]
-    assert (t.path(result["container"]) / "v000001/café.txt").read_bytes() == b"another file"
-    assert t.cli(t.a, "ls", "/disk1", "--q", "CAFE\u0301")["containers"] == [result["container"]]
-    composed.write_bytes(b"distinct file using the other spelling")
-    t.cli(t.a, "commit", composed, expected=1)
-    assert t.cli(t.a, "detail", result["container"]["container_id"])["container"]["latest_version"] == 1
+    assert t.cli(t.a, "ls", "/disk1", "--q", "が")["containers"] == []
+    result = t.cli(t.a, "commit", composed)["data"]
+    assert (t.path(result["container"]) / "v000001/が.txt").read_bytes() == b"one file"
+    assert t.cli(t.a, "ls", "/disk1", "--q", "か\u3099")["containers"] == []
+    assert t.cli(t.a, "ls", "/disk1", "--q", "が")["containers"] == [result["container"]]
+    assert decomposed.read_bytes() == b"another file"
+    decomposed.unlink()
 
 
 def historical_restore(t):
@@ -181,7 +179,7 @@ def historical_restore(t):
         "restored_against": {"version": 2, "blake3": second["version"]["blake3"]},
         "backup": str(retained.relative_to(t.c)),
     }
-    with sqlite3.connect(t.c / ".zxs/workspace.sqlite") as db:
+    with open_database(t.c / ".zxs/workspace.sqlite") as db:
         db.execute("INSERT INTO interrupted_checkout VALUES (?, ?, ?)",
                    (cid, pending["path"], json.dumps({k: v for k, v in pending.items() if k != "payload_hash"})))
     states = [row["state"] for row in t.cli(t.c, "status")["entries"]
@@ -190,7 +188,7 @@ def historical_restore(t):
     t.cli(t.c, "sync-delete", relative, "--expected-version", 3, expected=3)
     t.cli(t.c, "checkout", cid, "--backup", expected=3)
     assert retained.read_text() == "latest" and not (t.c / pending["path"]).exists()
-    with sqlite3.connect(t.c / ".zxs/workspace.sqlite") as db:
+    with open_database(t.c / ".zxs/workspace.sqlite") as db:
         db.execute("UPDATE interrupted_checkout SET data=? WHERE id=?", (json.dumps(pending), cid))
     recovered = t.cli(t.c, "checkout", cid, "--backup")
     assert (recovered["version"], Path(recovered["path"]).read_text()) == (1, "original")

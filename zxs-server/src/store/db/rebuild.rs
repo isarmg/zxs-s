@@ -54,7 +54,7 @@ const INDEXED_VERSIONS: &str = "SELECT folder,name,NULL,id FROM containers
 const INDEXED_ARCHIVES: &str = "SELECT id,recycled_at,recycle_disk FROM recycle_bin";
 const MISSING_VERSIONS: &str = "SELECT c.folder,c.name,v.version,NULL
     FROM previous.versions v JOIN previous.containers c ON c.id=v.id
-    LEFT JOIN main.containers n ON n.id=c.id AND n.path_key=c.path_key AND n.folder=c.folder AND n.name=c.name
+    LEFT JOIN main.containers n ON n.id=c.id AND n.folder=c.folder AND n.name=c.name
     LEFT JOIN main.versions nv ON nv.id=n.id AND nv.version=v.version WHERE nv.version IS NULL";
 const MISSING_ARCHIVES: &str = "SELECT a.id,a.recycled_at,a.recycle_disk FROM previous.recycle_bin a
     LEFT JOIN main.recycle_bin n ON n.id=a.id AND n.recycled_at=a.recycled_at AND n.recycle_disk=a.recycle_disk

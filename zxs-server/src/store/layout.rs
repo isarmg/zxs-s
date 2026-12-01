@@ -41,13 +41,6 @@ impl Layout {
         if self.data_disks.iter().any(|disk| disk.name == name) {
             return Ok(name);
         }
-        let key = name.key();
-        if let Some(disk) = self.data_disks.iter().find(|disk| disk.name.key() == key) {
-            return Err(Error::Conflict(format!(
-                "disk is registered as {}",
-                disk.name
-            )));
-        }
         Err(invalid(format!("unknown data disk: {name}")))
     }
     pub fn system(&self) -> PathBuf {
@@ -105,15 +98,7 @@ impl Layout {
             .ok()
             .and_then(Path::to_str)
             .ok_or_else(|| invalid(format!("invalid directory path {}", path.display())))?;
-        let physical = format!("/{relative}");
-        let folder = FolderPath::parse(&physical)?;
-        if folder.as_str() != physical {
-            return Err(invalid(format!(
-                "storage name is not NFC: {}",
-                path.display()
-            )));
-        }
-        Ok(folder)
+        FolderPath::parse(format!("/{relative}"))
     }
     pub fn container_location(&self, path: &Path) -> Result<(FolderPath, FileName)> {
         let location = self.folder_at(path)?;

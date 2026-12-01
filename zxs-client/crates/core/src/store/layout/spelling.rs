@@ -1,125 +1,113 @@
 use std::{
-    fs, io,
+    collections::{HashMap, HashSet},
+    ffi::OsString,
+    fs,
     path::{Path, PathBuf},
 };
-use unicode_normalization::UnicodeNormalization;
 
-use crate::domain::{Error, LocalPath, Result, file_name_key, invalid};
+use crate::domain::{Error, LocalPath, Result};
 
-pub fn check_unique_name(path: &Path) -> Result<()> {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return Ok(());
+pub fn exact_entry(path: &Path) -> Result<bool> {
+    let Some(name) = path.file_name() else {
+        return Ok(false);
     };
-    let key = file_name_key(name);
-    find_name(super::parent(path)?, name, |other| {
-        file_name_key(other) == key
-    })?;
-    Ok(())
+    for entry in super::if_present(fs::read_dir(super::parent(path)?))?
+        .into_iter()
+        .flatten()
+    {
+        if entry?.file_name() == name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub fn checked_join(root: &Path, relative: &LocalPath) -> Result<PathBuf> {
-    join_spelling(root, relative, relative.as_str(), 0)
+    join(root, relative, exact_entry)
 }
 
-pub(super) fn require_directory_spelling(root: &Path, directory: &Path) -> Result<()> {
-    if cfg!(any(windows, target_os = "macos")) {
-        for requested in directory.ancestors().take_while(|path| *path != root) {
-            let Some(actual) = super::if_present(requested.canonicalize())? else {
-                continue;
-            };
-            if actual == requested {
-                return Ok(());
-            }
-            let actual_part = actual.strip_prefix(root).ok().and_then(Path::to_str);
-            let requested_part = requested.strip_prefix(root).ok().and_then(Path::to_str);
-            return match actual_part.zip(requested_part) {
-                Some((left, right)) if left.nfc().eq(right.nfc()) => Ok(()),
-                _ => Err(case_conflict(&actual, requested)),
-            };
+pub fn preflight_creation(path: &Path) -> Result<()> {
+    let mut base = path;
+    let mut missing = Vec::new();
+    while super::kind(base)?.is_none() {
+        if let Some(name) = base.file_name() {
+            missing.push(name);
+        }
+        base = super::parent(base)?;
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let probe = super::TempDir::create(base)?;
+    let mut trial = probe.path.clone();
+    for name in missing.into_iter().rev() {
+        trial.push(name);
+        fs::create_dir(&trial)?;
+        if !exact_entry(&trial)? {
+            return Err(Error::LocalConflict(format!(
+                "目标文件系统会改变请求的名称 {}",
+                path.display()
+            )));
         }
     }
     Ok(())
 }
 
-pub(super) fn join_spelling(
+#[derive(Default)]
+pub struct ExactPaths(HashMap<PathBuf, HashSet<OsString>>);
+
+impl ExactPaths {
+    pub fn join(&mut self, root: &Path, relative: &LocalPath) -> Result<PathBuf> {
+        join(root, relative, |path| self.contains(path))
+    }
+
+    pub fn contains(&mut self, path: &Path) -> Result<bool> {
+        let directory = super::parent(path)?;
+        if !self.0.contains_key(directory) {
+            let names = super::if_present(fs::read_dir(directory))?
+                .into_iter()
+                .flatten()
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<std::io::Result<_>>()?;
+            self.0.insert(directory.into(), names);
+        }
+        Ok(path.file_name().is_some_and(|name| self.0[directory].contains(name)))
+    }
+
+    pub fn remember(&mut self, path: &Path) {
+        for ancestor in path.ancestors() {
+            if let Some((directory, name)) = ancestor.parent().zip(ancestor.file_name())
+                && let Some(names) = self.0.get_mut(directory)
+            {
+                names.insert(name.to_owned());
+            }
+        }
+    }
+}
+
+fn join(
     root: &Path,
     relative: &LocalPath,
-    supplied: &str,
-    folder_depth: usize,
+    mut matches: impl FnMut(&Path) -> Result<bool>,
 ) -> Result<PathBuf> {
-    let mut path = root.to_path_buf();
+    let mut path = root.to_owned();
     if relative.is_root() {
         return Ok(path);
     }
-    let parts = relative.as_str().split('/').zip(supplied.split('/'));
-    for (depth, (part, raw)) in parts.enumerate() {
-        let directory = path.clone();
-        let same_spelling = |name: &str| name.nfc().eq(part.chars());
+    for part in relative.as_str().split('/') {
         path.push(part);
-        if part != raw {
-            if let Some(actual) = find_name(&directory, part, same_spelling)? {
-                path = actual;
-            } else if depth < folder_depth && path.try_exists()? {
-                // An insensitive lookup can succeed under the old directory spelling.
-                return Err(case_conflict(&directory.join(raw), &path));
-            }
-        }
-        let file_type = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata.file_type(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let key = (depth < folder_depth).then(|| file_name_key(part));
-                let Some(actual) = find_name(&directory, part, |name| {
-                    key.as_ref()
-                        .map_or_else(|| same_spelling(name), |key| file_name_key(name) == *key)
-                })?
-                else {
-                    continue;
-                };
-                if key.is_some()
-                    && actual
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| !same_spelling(name))
-                {
-                    return Err(case_conflict(&actual, &path));
-                }
-                path = actual;
-                fs::symlink_metadata(&path)?.file_type()
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotADirectory => continue,
-            Err(error) => return Err(error.into()),
+        let Some(metadata) = super::if_present(fs::symlink_metadata(&path))? else {
+            continue;
         };
-        if file_type.is_symlink() {
+        if !matches(&path)? {
+            return Err(Error::LocalConflict(format!(
+                "本地目标名称与磁盘上的实际拼写冲突 {}",
+                path.display()
+            )));
+        }
+        if metadata.file_type().is_symlink() {
             return Err(Error::SymbolicLink(path));
         }
     }
     Ok(path)
-}
-
-fn case_conflict(actual: &Path, target: &Path) -> Error {
-    Error::LocalConflict(format!(
-        "本地路径「{}」与目标「{}」的大小写不一致",
-        actual.display(),
-        target.display()
-    ))
-}
-
-fn find_name(
-    directory: &Path,
-    part: &str,
-    matches: impl Fn(&str) -> bool,
-) -> Result<Option<PathBuf>> {
-    let Some(children) = super::if_present(fs::read_dir(directory))? else {
-        return Ok(None);
-    };
-    let mut matching = None;
-    for entry in children {
-        let entry = entry?;
-        if entry.file_name().to_str().is_some_and(&matches)
-            && matching.replace(entry.path()).is_some()
-        {
-            return Err(invalid(format!("multiple canonical spellings of {part}")));
-        }
-    }
-    Ok(matching)
 }

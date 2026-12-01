@@ -2,24 +2,26 @@ use std::fmt::{Display, Formatter};
 use std::num::NonZeroU32;
 
 use serde::{Deserialize, Deserializer, Serialize};
-use unicode_normalization::{UnicodeNormalization, is_nfc};
 
-use super::{Result, invalid};
+use super::{Error, Result, invalid};
+use crate::name_policy::{validate_component, validate_tag};
 
 macro_rules! text_type {
     ($name:ident, $validate:expr, $message:literal) => {
+        text_type!($name, |value: &str| ($validate)(value)
+            .then_some(())
+            .ok_or_else(|| invalid($message)));
+    };
+    ($name:ident, $validate:expr) => {
         #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
         #[serde(transparent)]
         pub struct $name(String);
 
         impl $name {
             pub fn parse(value: impl Into<String>) -> Result<Self> {
-                let value = normalized(value.into());
-                if ($validate)(&value) {
-                    Ok(Self(value))
-                } else {
-                    Err(invalid($message))
-                }
+                let value = value.into();
+                ($validate)(&value)?;
+                Ok(Self(value))
             }
 
             pub fn as_str(&self) -> &str {
@@ -48,64 +50,33 @@ fn hex(value: &str, length: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-pub(super) fn normalized(value: String) -> String {
-    if is_nfc(&value) {
-        value
-    } else {
-        value.nfc().collect()
+fn component(value: &str) -> Result<()> {
+    validate_component(value).map_err(|error| Error::InvalidName(error.to_string()))
+}
+
+fn folder(value: &str) -> Result<()> {
+    if value == "/" {
+        return Ok(());
     }
-}
-
-pub fn text_key(value: &str) -> String {
-    normalized(value.to_lowercase())
-}
-
-fn component(value: &str) -> bool {
-    (1..=255).contains(&value.len())
-        && !value.ends_with(['.', ' '])
-        && !value.eq_ignore_ascii_case(".zxs")
-        && !value.chars().any(|c| {
-            c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
-        })
-        && !device_name(value)
-}
-
-fn device_name(value: &str) -> bool {
-    let base = value
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim_end_matches(' ')
-        .to_ascii_uppercase();
-    matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || base
-            .strip_prefix("COM")
-            .or_else(|| base.strip_prefix("LPT"))
-            .is_some_and(|n| {
-                matches!(
-                    n,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            })
-}
-
-fn folder(value: &str) -> bool {
-    value == "/"
-        || (value.len() <= 1024
-            && value
-                .strip_prefix('/')
-                .is_some_and(|tail| tail.split('/').all(component)))
+    let path = value
+        .strip_prefix('/')
+        .filter(|_| value.len() <= 1024)
+        .ok_or_else(|| Error::InvalidName("invalid_name: invalid folder path".into()))?;
+    path.split('/').try_for_each(component)
 }
 
 text_type!(ContainerId, |v| hex(v, 32), "invalid container ID");
 text_type!(TxId, |v| hex(v, 32), "invalid temporary transaction ID");
 text_type!(RecycleId, |v| hex(v, 32), "invalid recycle ID");
 text_type!(DiskId, |v| hex(v, 32), "invalid disk ID");
-text_type!(DiskName, component, "invalid disk name");
+text_type!(DiskName, component);
 text_type!(Blake3Hash, |v| hex(v, 64), "invalid BLAKE3 hash");
 text_type!(SessionToken, |v| hex(v, 64), "invalid session token");
-text_type!(FolderPath, folder, "invalid folder path");
-text_type!(FileName, component, "invalid file name");
+text_type!(FolderPath, folder);
+text_type!(FileName, component);
+text_type!(TagName, |value: &str| {
+    validate_tag(value).map_err(|error| Error::InvalidName(error.to_string()))
+});
 
 impl FolderPath {
     pub fn root() -> Self {
@@ -113,16 +84,13 @@ impl FolderPath {
     }
 
     pub fn child(&self, name: &str) -> Result<Self> {
+        component(name)?;
         Self::parse(format!("{}/{}", self.0.trim_end_matches('/'), name))
     }
 
     pub fn parent(&self) -> Option<Self> {
         let (parent, name) = self.0.rsplit_once('/')?;
         (!name.is_empty()).then(|| Self(if parent.is_empty() { "/" } else { parent }.into()))
-    }
-
-    pub fn key(&self) -> String {
-        text_key(&self.0)
     }
 
     pub fn disk(&self) -> Result<DiskName> {
@@ -148,18 +116,6 @@ impl std::str::FromStr for FolderPath {
 
     fn from_str(value: &str) -> Result<Self> {
         Self::parse(value)
-    }
-}
-
-impl DiskName {
-    pub fn key(&self) -> String {
-        text_key(&self.0)
-    }
-}
-
-impl FileName {
-    pub fn key(&self) -> String {
-        text_key(&self.0)
     }
 }
 
@@ -194,7 +150,7 @@ impl Display for VersionNum {
     }
 }
 
-pub fn normalize_tags(mut tags: Vec<String>) -> Vec<String> {
+pub fn sort_tags(mut tags: Vec<TagName>) -> Vec<TagName> {
     tags.sort_unstable();
     tags.dedup();
     tags
@@ -204,7 +160,45 @@ pub fn normalize_tags(mut tags: Vec<String>) -> Vec<String> {
 mod tests {
     use crate::domain::Result;
 
-    use super::{FileName, FolderPath, VersionNum};
+    use super::{DiskName, FileName, FolderPath, TagName, VersionNum};
+
+    #[test]
+    fn names_preserve_allowed_utf8_bytes() -> Result<()> {
+        let name = "资料々・カレー (Draft) が.txt";
+        assert_eq!(FileName::parse(name)?.as_str(), name);
+        assert_eq!(
+            FolderPath::parse(format!("/disk/{name}"))?.as_str(),
+            format!("/disk/{name}")
+        );
+        assert_eq!(DiskName::parse(name)?.as_str(), name);
+        assert_eq!(
+            TagName::parse(format!(" {name} "))?.as_str(),
+            format!(" {name} ")
+        );
+        for value in [
+            "Cafe\u{301}",
+            "Café",
+            "图😀",
+            "ΠΡΟΣ",
+            "Москва",
+            "ｶﾅ",
+            "か\u{3099}",
+            "name\u{00a0}",
+            "ＡＢＣ",
+            "封面/图",
+        ] {
+            assert!(FileName::parse(value).is_err(), "{value}");
+            assert!(DiskName::parse(value).is_err(), "{value}");
+            assert!(TagName::parse(value).is_err(), "{value}");
+        }
+        for value in ["Cafe\u{301}", "图😀", "ΠΡΟΣ", "ｶﾅ", "name\u{00a0}", "ＡＢＣ"] {
+            assert!(
+                FolderPath::parse(format!("/disk/{value}")).is_err(),
+                "{value}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn identities_reject_invalid_paths_and_version_overflow() -> Result<()> {
@@ -214,8 +208,9 @@ mod tests {
         for file in ["", ".", "..", ".ZXS", "docs/a", "docs\\a", "bad\nname"] {
             assert!(FileName::parse(file).is_err(), "{file}");
         }
-        assert_eq!(FileName::parse("Photo.JPG")?.key(), "photo.jpg");
+        assert_ne!(FileName::parse("Photo.JPG")?, FileName::parse("photo.jpg")?);
         assert_eq!(FolderPath::parse("/")?.child("文档")?.as_str(), "/文档");
+        assert!(FolderPath::parse("/")?.child("文档/分支").is_err());
         assert!(VersionNum::new(0).is_err());
         assert!(VersionNum::new(u32::MAX)?.next().is_err());
         Ok(())

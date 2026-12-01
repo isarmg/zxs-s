@@ -90,7 +90,7 @@ fn container_listing(read: &Connection, filter: &Filter, limit: usize) -> Result
     if let Some(tag) = &filter.tag
         && !read
             .prepare_cached("SELECT EXISTS(SELECT 1 FROM tags WHERE tag=?1 LIMIT 1 OFFSET ?2)")?
-            .query_row(params![tag, max_candidates], |row| row.get::<_, bool>(0))?
+            .query_row(params![tag.as_str(), max_candidates], |row| row.get::<_, bool>(0))?
     {
         return Ok(LIST_TAGGED_CONTAINERS);
     }
@@ -172,7 +172,7 @@ fn put_container(tx: &Transaction<'_>, c: &Container, update: bool) -> Result<()
     let changed = tx.prepare_cached("INSERT INTO containers VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
         ON CONFLICT(id) DO UPDATE SET folder=excluded.folder,folder_key=excluded.folder_key,
             name=excluded.name,name_key=excluded.name_key,path_key=excluded.path_key,latest_blake3=excluded.latest_blake3,data=excluded.data WHERE ?9")?
-        .execute(params![c.id.as_str(), c.folder.as_str(), c.folder.key(), c.name.as_str(), c.name.key(), path.key(), c.latest_blake3.as_ref().ok_or(Error::Recovery)?.as_str(), rows::container_data(c)?, update])?;
+        .execute(params![c.id.as_str(), c.folder.as_str(), c.folder.as_str(), c.name.as_str(), c.name.as_str(), path.as_str(), c.latest_blake3.as_ref().ok_or(Error::Recovery)?.as_str(), rows::container_data(c)?, update])?;
     if changed == 0 {
         return Err(invalid(format!("duplicate container ID {}", c.id)));
     }
@@ -182,7 +182,7 @@ fn put_container(tx: &Transaction<'_>, c: &Container, update: bool) -> Result<()
 fn put_tags(tx: &Transaction<'_>, c: &Container) -> Result<()> {
     let mut insert = tx.prepare_cached("INSERT INTO tags VALUES(?1,?2)")?;
     for tag in &c.tags {
-        insert.execute([c.id.as_str(), tag])?;
+        insert.execute([c.id.as_str(), tag.as_str()])?;
     }
     Ok(())
 }
@@ -320,14 +320,14 @@ pub fn apply_change(tx: &Transaction<'_>, change: &Change) -> Result<()> {
         Change::Purge { entry } => remove_recycle(tx, entry),
         Change::PurgeAll { .. } => execute(tx, "DELETE FROM recycle_bin", []),
         Change::DeleteFolder { folder } => {
-            execute(tx, "DELETE FROM folders WHERE path_key=?1", [folder.key()])
+            execute(tx, "DELETE FROM folders WHERE path_key=?1", [folder.as_str()])
         }
     }
 }
 
 fn remove_subtree(tx: &Transaction<'_>, folder: &FolderPath) -> Result<()> {
-    let key = folder.key();
-    let (start, end) = paths::descendants(&key);
+    let key = folder.as_str();
+    let (start, end) = paths::descendants(key);
     let parameters = params![key, start, end];
     let items = "DELETE FROM containers WHERE folder_key=?1 OR (folder_key>=?2 AND folder_key<?3)";
     let folders = "DELETE FROM folders WHERE path_key=?1 OR (path_key>=?2 AND path_key<?3)";

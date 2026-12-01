@@ -5,9 +5,9 @@ use serde::Serialize;
 use crate::{
     domain::{
         Blake3Hash, CommitTarget, ContainerId, ContentHashes, MemberHashes, NewVersion, Stamp,
-        Status, file_name_key,
+        Status,
     },
-    store::layout::{TempDir, check_unique_name, stamp},
+    store::layout::{TempDir, stamp},
     transport::UploadFile,
 };
 
@@ -113,9 +113,6 @@ impl Workspace {
         )?;
         let path = self.layout.path(&local)?;
         self.require_outside_bundle(local.parent().as_ref())?;
-        if scanned.is_none() {
-            check_unique_name(&path)?;
-        }
         let tracked = self.commit_track(remote, &local, request.expected_container.as_ref())?;
         let choice = request.on_conflict;
         let save_as = matches!(choice, ConflictChoice::New);
@@ -131,8 +128,7 @@ impl Workspace {
             {
                 return Err(conflict::moved_error(track, path));
             }
-            let moved = track.mirrored
-                && file_name_key(track.path.as_str()) != file_name_key(&path.as_str()[1..]);
+            let moved = track.mirrored && track.path.as_str() != &path.as_str()[1..];
             let error = moved
                 .then(|| conflict::moved_error(track, path))
                 .or_else(|| conflict::revision_error(track, container));
@@ -371,13 +367,13 @@ fn new_container(
         Some(folder) => folder.clone(),
         None => local.parent().as_ref().unwrap_or(local).remote_folder()?,
     };
-    let mut name = match (&request.name, original) {
+    let name = match (&request.name, original) {
         (Some(name), _) => name.clone(),
         (None, Some(container)) => container.name.clone(),
         (None, None) => FileName::parse(local.name())?,
     };
     if matches!(snapshot, Snapshot::Bundle(_)) {
-        name = zip_bundle::bundle_name(&name)?;
+        zip_bundle::require_bundle_suffix(name.as_str())?;
     }
     let tags = original
         .filter(|_| request.tags.is_empty())

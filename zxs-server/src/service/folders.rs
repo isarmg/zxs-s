@@ -31,8 +31,8 @@ impl State {
                 if self.db.has_folder(&result.folder)? {
                     return Ok(((result, false), Vec::new()));
                 }
-                self.db.check_new_folder(&result.folder)?;
-                self.store.require_vacant_path(&result.folder)?;
+                let missing = self.db.check_new_folder(&result.folder)?;
+                self.store.require_vacant_target(&result.folder, missing.as_ref())?;
             } else {
                 self.db.check_delete_folder(&result.folder)?;
                 self.store.check_empty_folder(&result.folder)?;
@@ -54,7 +54,8 @@ impl State {
             let write = self.writes.admit(&tx_id, &[to])?;
             self.read_publication(|| {
                 self.db.require_folder(from)?;
-                self.db.check_new_folder(to)
+                let missing = self.db.check_new_folder(to)?;
+                self.store.require_vacant_target(to, missing.as_ref())
             })?;
             let frozen = self.writes.freeze(from, FolderOperation::Move)?;
             let (staging, prepared) = self.copy_folder(&movement, &tx_id, &mut replacements)?;
@@ -71,13 +72,14 @@ impl State {
                 self.db.require_folder(&from)?;
                 return Ok((result, Vec::new()));
             }
-            if cross_disk {
-                self.db.check_new_folder(&to)?;
+            let missing = if cross_disk {
+                self.db.check_new_folder(&to)?
             } else {
-                self.db.check_move_folder(&from, &to)?;
+                let missing = self.db.check_move_folder(&from, &to)?;
                 require_directory(&self.store.paths.folder(&from))?;
-            }
-            self.store.require_vacant_path(&to)?;
+                missing
+            };
+            self.store.require_vacant_target(&to, missing.as_ref())?;
             let change = Change::MoveFolder {
                 from,
                 to,
@@ -95,7 +97,8 @@ impl State {
         replacements: &mut Vec<(super::ContainerId, super::ContainerId)>,
     ) -> Result<(Option<StageGuard>, Result<()>)> {
         let containers = self.read_publication(|| {
-            self.db.check_move_folder(&movement.from, &movement.to)?;
+            let missing = self.db.check_move_folder(&movement.from, &movement.to)?;
+            self.store.require_vacant_target(&movement.to, missing.as_ref())?;
             self.db.subtree_containers(&movement.from)
         })?;
         let source = self.store.paths.folder(&movement.from);

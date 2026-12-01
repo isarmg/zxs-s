@@ -3,7 +3,7 @@ mod publication;
 mod tests;
 
 #[cfg(feature = "full")]
-use std::{collections::BTreeSet, ffi::OsStr};
+use std::ffi::OsStr;
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
@@ -64,6 +64,8 @@ struct Listed {
     name: String,
     kind: EntryKind,
     bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bundle_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -86,7 +88,9 @@ pub fn scan(path: &Path, within: &str) -> Result<Scan> {
         browse(&disk.root, within)?
     };
     Ok(Scan {
-        mount_name: default_mount_name(&disk.root).map(str::to_owned),
+        mount_name: default_mount_name(&disk.root)
+            .filter(|name| crate::name_policy::validate_component(name).is_ok())
+            .map(str::to_owned),
         root: disk.root,
         status,
         entries,
@@ -113,6 +117,11 @@ fn browse(root: &Path, within: &str) -> Result<(Status, Vec<Listed>)> {
                 name: name.to_owned(),
                 kind: entry.kind,
                 bytes: entry.bytes,
+                bundle_error: entry
+                    .kind
+                    .bundle_name(name)
+                    .err()
+                    .map(|error| error.to_string()),
             })
         })
         .collect::<Result<_>>()?;
@@ -146,15 +155,7 @@ pub fn prepare(path: &Path, mount_name: Option<&str>, bundle: &[String]) -> Resu
     let mount = mount_name
         .or_else(|| default_mount_name(&disk.root))
         .ok_or_else(|| invalid("请指定服务端的一级挂载目录名"))
-        .and_then(|mount| {
-            if paths::name(mount)? == mount {
-                Ok(mount)
-            } else {
-                Err(invalid(
-                    "服务端挂载名须采用 NFC，或用 --mount-name 指定实际挂载名",
-                ))
-            }
-        })
+        .and_then(paths::name)
         .or_else(|error| {
             disk.require_fresh()?;
             Err(error)
@@ -240,10 +241,18 @@ impl Disk {
         let system = root.join(SYSTEM);
         let work = system.join(WORK);
         for directory in [&system, &work] {
-            if paths::exists(directory)?
-                && paths::kind(&fs::symlink_metadata(directory)?) != EntryKind::Directory
-            {
-                return Err(invalid(format!("这里应是普通目录 {}", directory.display())));
+            if paths::exists(directory)? {
+                let name = directory
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(|| invalid("系统目录名称无效"))?;
+                let parent = directory
+                    .parent()
+                    .ok_or_else(|| invalid("系统目录缺少父目录"))?;
+                paths::exact_child(parent, name, name)?;
+                if paths::kind(&fs::symlink_metadata(directory)?) != EntryKind::Directory {
+                    return Err(invalid(format!("这里应是普通目录 {}", directory.display())));
+                }
             }
         }
         Ok(Self { root, system, work })
@@ -328,9 +337,7 @@ impl Disk {
 
 #[cfg(feature = "full")]
 fn check_names(root: &Path, expected: &[String]) -> Result<()> {
-    let mut names = fs::read_dir(root)?
-        .map(|entry| entry.map(|entry| entry.file_name()))
-        .collect::<std::io::Result<BTreeSet<_>>>()?;
+    let mut names = paths::spellings(root)?;
     names.remove(OsStr::new(SYSTEM));
     if names.len() == expected.len() && expected.iter().all(|name| names.contains(OsStr::new(name)))
     {

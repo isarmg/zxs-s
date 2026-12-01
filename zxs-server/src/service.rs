@@ -22,7 +22,7 @@ use crate::{
         Blake3Hash, Change, Commit, Container, ContainerId, ContainerPage, Detail, Error, FileName,
         Filter, FolderPath, NewContainer, NewVersion, Patch, RecycleFilter, RecycleId, RecycleInfo,
         RecyclePage, Recycled, Restore, Result, SessionToken, TxId, Version, VersionNum, invalid,
-        normalize_tags,
+        sort_tags,
     },
     store::{
         Config, StageGuard, Store,
@@ -154,14 +154,19 @@ impl State {
         require_folder: bool,
     ) -> Result<()> {
         self.store.paths.data_disk(target.0)?;
-        self.db.check_container(
+        let missing = self.db.check_container(
             target,
             previous.map(|container| &container.id),
             require_folder,
         )?;
+        if require_folder {
+            self.store.require_folder_on_disk(target.0)?;
+        }
         if previous.is_none_or(|container| (&container.folder, &container.name) != target) {
-            self.store
-                .require_vacant_path(&target.0.child(target.1.as_str())?)?;
+            self.store.require_vacant_target(
+                &target.0.child(target.1.as_str())?,
+                missing.as_ref(),
+            )?;
         }
         Ok(())
     }

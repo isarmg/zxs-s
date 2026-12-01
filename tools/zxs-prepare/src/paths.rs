@@ -2,6 +2,7 @@
 use std::io::BufReader;
 use std::{
     borrow::Cow,
+    collections::BTreeSet,
     ffi::OsString,
     fs::{self, File, Metadata},
     io::{self, Write},
@@ -9,11 +10,11 @@ use std::{
 };
 
 use serde::Serialize;
-use unicode_normalization::UnicodeNormalization;
 
 use crate::{Result, invalid};
 
 pub const SYSTEM: &str = ".zxs";
+pub const MANIFEST: &str = ".zxsignore";
 #[cfg(feature = "full")]
 pub const BUFFER: usize = 4 * 1024 * 1024;
 
@@ -23,6 +24,30 @@ pub enum EntryKind {
     Directory,
     File,
     Unsupported,
+}
+
+impl EntryKind {
+    pub fn bundle_name(self, original: &str) -> Result<String> {
+        name(original)?;
+        match self {
+            Self::Unsupported => Err(invalid("不支持符号链接或特殊文件")),
+            Self::File if original == MANIFEST => {
+                Err(invalid("清单文件可保留为单文件容器，无法作为独立的 ZIP 成员"))
+            }
+            Self::Directory
+                if original
+                    .rsplit_once('.')
+                    .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("zip")) =>
+            {
+                Ok(original.to_owned())
+            }
+            _ => {
+                let packed = format!("{original}.zip");
+                name(&packed)?;
+                Ok(packed)
+            }
+        }
+    }
 }
 
 pub struct Entry {
@@ -36,7 +61,7 @@ impl Entry {
     pub fn utf8_name(&self) -> Result<&str> {
         self.name
             .to_str()
-            .ok_or_else(|| invalid(format!("目录含非 UTF-8 名称 {}", self.path.display())))
+            .ok_or_else(|| invalid(format!("invalid_name: 目录含非 UTF-8 名称 {}", self.path.display())))
     }
 }
 
@@ -78,6 +103,12 @@ pub fn entries(directory: &Path, skip_system: bool) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
+pub fn spellings(directory: &Path) -> io::Result<BTreeSet<OsString>> {
+    fs::read_dir(directory)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect()
+}
+
 pub fn path_error(path: &Path, error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{} · {error}", path.display()))
 }
@@ -100,43 +131,10 @@ pub fn kind(metadata: &Metadata) -> EntryKind {
     }
 }
 
-pub fn name(raw: &str) -> Result<String> {
-    let value: String = raw.nfc().collect();
-    if (1..=255).contains(&value.len())
-        && !value.ends_with(['.', ' '])
-        && !value.eq_ignore_ascii_case(SYSTEM)
-        && !value.chars().any(|c| {
-            c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
-        })
-        && !device_name(&value)
-    {
-        Ok(value)
-    } else {
-        Err(invalid(format!("名称无法在 zxs-s 中使用 {raw:?}")))
-    }
-}
-
-fn device_name(value: &str) -> bool {
-    let base = value
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches(' ')
-        .to_ascii_uppercase();
-    matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || base
-            .strip_prefix("COM")
-            .or_else(|| base.strip_prefix("LPT"))
-            .is_some_and(|number| {
-                matches!(
-                    number,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            })
-}
-
-pub fn key(name: &str) -> String {
-    name.to_lowercase().nfc().collect()
+pub fn name(raw: &str) -> Result<&str> {
+    crate::name_policy::validate_component(raw)
+        .map_err(|error| invalid(format!("{error} · {raw:?}")))?;
+    Ok(raw)
 }
 
 pub fn child(parent: &str, name: &str) -> String {
@@ -172,15 +170,30 @@ pub fn within(root: &Path, relative: &str) -> Result<PathBuf> {
     if !relative.is_empty() {
         for part in relative.split('/') {
             name(part)?;
-            path.push(part);
-            let metadata =
-                fs::symlink_metadata(&path).map_err(|error| path_error(&path, &error))?;
+            let entry = exact_child(&path, part, relative)?;
+            path = entry.path();
+            let metadata = entry
+                .metadata()
+                .map_err(|error| path_error(&path, &error))?;
             if kind(&metadata) != EntryKind::Directory {
                 return Err(invalid(format!("无法进入目录 {}", path.display())));
             }
         }
     }
     Ok(path)
+}
+
+pub fn exact_child(directory: &Path, name: &str, relative: &str) -> Result<fs::DirEntry> {
+    let path_error = |error| path_error(directory, &error);
+    for entry in fs::read_dir(directory).map_err(path_error)? {
+        let entry = entry.map_err(path_error)?;
+        if entry.file_name() == name {
+            return Ok(entry);
+        }
+    }
+    Err(invalid(format!(
+        "找不到所选项目 {relative}，请使用磁盘上的准确路径拼写"
+    )))
 }
 
 pub fn exists(path: &Path) -> Result<bool> {

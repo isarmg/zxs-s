@@ -5,7 +5,7 @@ use rusqlite::{Connection, StatementStatus, params};
 use crate::{
     domain::{
         Blake3Hash, Change, Container, ContainerId, Error, FileName, Filter, FolderPath, Result,
-        VersionNum,
+        TagName, VersionNum,
     },
     test_support::TestDir,
 };
@@ -39,7 +39,7 @@ fn rename_does_not_rewrite_unchanged_tags() -> Result<()> {
         id: ContainerId::parse("a".repeat(32))?,
         folder: FolderPath::parse("/disk/work")?,
         name: FileName::parse("old.txt")?,
-        tags: vec!["first".into(), "second".into()],
+        tags: vec![TagName::parse("first")?, TagName::parse("second")?],
         latest_version: VersionNum::FIRST,
         latest_blake3: Some(Blake3Hash::parse("a".repeat(64))?),
         created_at: 1,
@@ -87,7 +87,8 @@ fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<
         },
         true,
     )?;
-    let alias = FolderPath::parse("/disk/Work/report.TXT")?;
+    let alias = FolderPath::parse("/disk/Work/Report.txt")?;
+    let distinct = FolderPath::parse("/disk/Work/report.TXT")?;
     let expected = "the path is occupied by a container: /disk/Work/Report.txt";
     assert!(matches!(super::paths::container_slot(&tx, &alias, None),
         Err(Error::Conflict(message)) if message == expected));
@@ -98,14 +99,12 @@ fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<
         Err(Error::Conflict(message)) if message == "a container occupies ancestor /disk/Work/Report.txt")
     );
     super::paths::container_slot(&tx, &alias, Some(&id))?;
+    super::paths::container_slot(&tx, &distinct, None)?;
 
     let renamed = FolderPath::parse("/disk/work")?;
-    assert!(matches!(super::paths::folder_target(&tx, &renamed, None),
-        Err(Error::Conflict(message)) if message == "folder already exists as /disk/Work"));
-    assert!(
-        matches!(super::paths::container_slot(&tx, &renamed, Some(&id)),
-        Err(Error::Conflict(message)) if message == "the path is occupied by folder /disk/Work")
-    );
+    assert!(matches!(super::paths::require_folder(&tx, &renamed), Err(Error::Missing(_))));
+    super::paths::folder_target(&tx, &renamed, None)?;
+    super::paths::container_slot(&tx, &renamed, Some(&id))?;
     super::paths::folder_target(&tx, &renamed, Some(&folder))?;
     Ok(())
 }
@@ -189,7 +188,7 @@ fn tagged_pages_use_the_tag_index_for_sparse_filters() -> Result<()> {
     )?;
     for (tag, expected) in [("absent", 0), ("rare", 20), ("album", 90), ("common", 101)] {
         let filter = Filter {
-            tag: Some(tag.into()),
+            tag: Some(TagName::parse(tag)?),
             ..Filter::default()
         };
         let mut listing = connection.prepare(container_listing(&connection, &filter, 100)?)?;
@@ -217,7 +216,7 @@ fn tagged_pages_use_the_tag_index_for_sparse_filters() -> Result<()> {
         ("over-budget", None, usize::MAX, LIST_CONTAINERS),
     ] {
         let filter = Filter {
-            tag: Some(tag.into()),
+            tag: Some(TagName::parse(tag)?),
             folder: folder.map(FolderPath::parse).transpose()?,
             ..Filter::default()
         };

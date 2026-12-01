@@ -2,12 +2,17 @@ use std::fmt::{Display, Formatter};
 use std::num::NonZeroU32;
 
 use serde::{Deserialize, Deserializer, Serialize};
-use unicode_normalization::{UnicodeNormalization, is_nfc};
+use crate::name_policy::{validate_component, validate_tag};
 
 use super::{Result, invalid};
 
 macro_rules! text_type {
     ($name:ident, $validate:expr, $message:literal) => {
+        text_type!($name, |value: &str| ($validate)(value)
+            .then_some(())
+            .ok_or_else(|| invalid($message)));
+    };
+    ($name:ident, $validate:expr) => {
         #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
         #[serde(transparent)]
         pub struct $name(String);
@@ -17,12 +22,9 @@ macro_rules! text_type {
             ///
             /// Returns an error if the supplied text does not match the required format.
             pub fn parse(value: impl Into<String>) -> Result<Self> {
-                let value = normalized(value.into());
-                if ($validate)(&value) {
-                    Ok(Self(value))
-                } else {
-                    Err(invalid($message))
-                }
+                let value = value.into();
+                ($validate)(&value)?;
+                Ok(Self(value))
             }
 
             #[must_use]
@@ -59,48 +61,24 @@ fn hex(value: &str, length: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-pub(super) fn normalized(value: String) -> String {
-    if is_nfc(&value) {
-        value
-    } else {
-        value.nfc().collect()
+pub(crate) fn validate_tags<'a>(tags: impl IntoIterator<Item = &'a String>) -> Result<()> {
+    tags.into_iter()
+        .try_for_each(|tag| validate_tag(tag).map_err(|error| invalid(error.to_string())))
+}
+
+pub(super) fn component(value: &str) -> Result<()> {
+    validate_component(value).map_err(|error| invalid(error.to_string()))
+}
+
+fn folder(value: &str) -> Result<()> {
+    if value == "/" {
+        return Ok(());
     }
-}
-
-pub(super) fn component(value: &str) -> bool {
-    (1..=255).contains(&value.len())
-        && !value.ends_with(['.', ' '])
-        && !value.eq_ignore_ascii_case(".zxs")
-        && !value.chars().any(|c| {
-            c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
-        })
-        && !device_name(value)
-}
-
-fn device_name(value: &str) -> bool {
-    let base = value
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim_end_matches(' ')
-        .to_ascii_uppercase();
-    matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ["COM", "LPT"].iter().any(|prefix| {
-            base.strip_prefix(prefix).is_some_and(|n| {
-                matches!(
-                    n,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            })
-        })
-}
-
-fn folder(value: &str) -> bool {
-    value == "/"
-        || (value.len() <= 1024
-            && value
-                .strip_prefix('/')
-                .is_some_and(|tail| tail.split('/').all(component)))
+    let tail = value
+        .strip_prefix('/')
+        .filter(|_| value.len() <= 1024)
+        .ok_or_else(|| invalid("invalid_name: invalid folder path or length"))?;
+    tail.split('/').try_for_each(component)
 }
 
 text_type!(ContainerId, |v| hex(v, 32), "invalid container ID");
@@ -121,9 +99,9 @@ text_type!(TxId, |v| hex(v, 32), "invalid temporary transaction ID");
 text_type!(RecycleId, |v| hex(v, 32), "invalid recycle ID");
 text_type!(Blake3Hash, |v| hex(v, 64), "invalid BLAKE3 hash");
 text_type!(SessionToken, |v| hex(v, 64), "invalid session token");
-text_type!(FolderPath, folder, "invalid folder path");
-text_type!(FileName, component, "invalid file name");
-text_type!(DiskName, component, "invalid disk name");
+text_type!(FolderPath, folder);
+text_type!(FileName, component);
+text_type!(DiskName, component);
 
 impl FolderPath {
     /// Joins this folder with a validated child name.
@@ -171,20 +149,7 @@ impl FolderPath {
 impl FileName {
     #[must_use]
     pub fn key(&self) -> String {
-        file_name_key(&self.0)
-    }
-}
-
-pub(crate) fn file_name_key(name: &str) -> String {
-    if name.is_ascii() {
-        name.to_ascii_lowercase()
-    } else {
-        let lowercase = if is_nfc(name) {
-            name.to_lowercase()
-        } else {
-            name.nfc().collect::<String>().to_lowercase()
-        };
-        normalized(lowercase)
+        self.0.clone()
     }
 }
 
@@ -226,15 +191,38 @@ impl std::str::FromStr for VersionNum {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileName, FolderPath, Result};
+    use super::{DiskName, FileName, FolderPath, Result, validate_tags};
 
     #[test]
-    fn folder_child_preserves_root_and_normalized_names() -> Result<()> {
-        let name = FileName::parse("Cafe\u{301}")?;
-        assert_eq!(FolderPath::root().child(&name)?.as_str(), "/Café");
+    fn names_preserve_allowed_cjk_and_ascii_bytes() -> Result<()> {
+        let name = "資料(一)-かな・カレーVersion.txt";
+        assert_eq!(FileName::parse(name)?.as_str(), name);
+        assert_eq!(DiskName::parse(name)?.as_str(), name);
         assert_eq!(
-            FolderPath::parse("/Re\u{301}sumes")?.child(&name)?.as_str(),
-            "/Résumes/Café"
+            FolderPath::parse(format!("/disk/{name}"))?.as_str(),
+            format!("/disk/{name}")
+        );
+        validate_tags(&[format!(" {name} ")])?;
+        for invalid in ["か\u{3099}", "图😀", "Café", "Москва", "name\u{00a0}", "ＡＢＣ"] {
+            assert!(FileName::parse(invalid).is_err(), "{invalid}");
+            assert!(DiskName::parse(invalid).is_err(), "{invalid}");
+            assert!(
+                FolderPath::parse(format!("/disk/{invalid}")).is_err(),
+                "{invalid}"
+            );
+            assert!(validate_tags(&[invalid.to_owned()]).is_err(), "{invalid}");
+        }
+        assert!(validate_tags(&["含/分隔符".into()]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn folder_child_preserves_root_and_raw_names() -> Result<()> {
+        let name = FileName::parse("が")?;
+        assert_eq!(FolderPath::root().child(&name)?.as_str(), "/が");
+        assert_eq!(
+            FolderPath::parse("/Documents")?.child(&name)?.as_str(),
+            "/Documents/が"
         );
         Ok(())
     }

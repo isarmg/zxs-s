@@ -20,6 +20,25 @@ pub struct Tree {
 }
 
 impl Store {
+    pub fn require_folder_on_disk(&self, folder: &FolderPath) -> Result<()> {
+        let path = self.paths.folder(folder);
+        let disk_root = folder.parent().is_some_and(|parent| parent.as_str() == "/");
+        match fs::symlink_metadata(&path) {
+            Ok(metadata)
+                if metadata.is_dir() && (disk_root || !entry_exists(&Layout::metadata(&path))?) =>
+            {
+                Ok(())
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Err(Error::Missing("folder not found on disk"))
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotADirectory => Err(error.into()),
+            _ => Err(Error::Conflict(format!(
+                "path is not a folder on disk: {folder}"
+            ))),
+        }
+    }
+
     pub fn check_empty_folder(&self, folder: &FolderPath) -> Result<()> {
         let path = self.paths.folder(folder);
         match fs::read_dir(path).and_then(|mut entries| entries.next().transpose()) {

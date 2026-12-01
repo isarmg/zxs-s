@@ -7,7 +7,9 @@ use std::{future::Future, sync::Arc};
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, Request, State as AxState},
+    extract::{
+        DefaultBodyLimit, Path, Query, Request, State as AxState, rejection::QueryRejection,
+    },
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -24,6 +26,30 @@ use crate::{
 };
 
 type Shared = Arc<State>;
+type QueryInput<T> = std::result::Result<Query<T>, QueryRejection>;
+
+fn checked_query<T>(input: QueryInput<T>) -> Result<T> {
+    input.map(|Query(value)| value)
+        .map_err(|error| input_error(&error, error.body_text()))
+}
+
+fn input_error(error: &dyn std::error::Error, fallback: String) -> Error {
+    let mut cause = Some(error);
+    while let Some(error) = cause {
+        let message = error.to_string();
+        if message.starts_with("invalid_name: ") {
+            return Error::InvalidName(message);
+        }
+        if let Some((field, detail)) = message.split_once(": ")
+            && field.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_.[]".contains(&byte))
+            && detail.starts_with("invalid_name: ")
+        {
+            return Error::InvalidName(detail.to_owned());
+        }
+        cause = error.source();
+    }
+    invalid(fallback)
+}
 
 pub fn router(state: Shared) -> Router {
     let protected = Router::new()
@@ -107,8 +133,9 @@ async fn blocking_change<T: Send + 'static>(
 
 async fn list(
     AxState(state): AxState<Shared>,
-    Query(filter): Query<Filter>,
+    filter: QueryInput<Filter>,
 ) -> Result<Json<ContainerPage>> {
+    let filter = checked_query(filter)?;
     blocking(move || state.list(&filter)).await.map(Json)
 }
 
@@ -132,6 +159,7 @@ impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let (status, code) = match &self {
             Self::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid_request"),
+            Self::InvalidName(_) => (StatusCode::BAD_REQUEST, "invalid_name"),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
             Self::Missing(_) => (StatusCode::NOT_FOUND, "not_found"),
             Self::Conflict(_) => (StatusCode::CONFLICT, "conflict"),

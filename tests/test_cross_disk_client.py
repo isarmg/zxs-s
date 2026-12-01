@@ -1,11 +1,10 @@
 """Preserve local data and use only definitive move receipts to change identity."""
 
 import json
-import sqlite3
 import subprocess
 
 from behavior_support import ServerCase
-from smoke import CLIENT, proxy_requests
+from smoke import CLIENT, open_database, proxy_requests
 from workspace_selection import ui
 
 
@@ -130,13 +129,13 @@ class CrossDiskClient(ServerCase):
         pending = dict(path="disk1/report.txt", container_id=old, version=1, endpoint=t.endpoint,
                        kind="file", payload_hash=original["version"]["blake3"])
         record = json.dumps(pending)
-        with sqlite3.connect(t.b / ".zxs/workspace.sqlite") as db:
+        with open_database(t.b / ".zxs/workspace.sqlite") as db:
             db.execute("INSERT INTO interrupted_checkout VALUES (?, ?, ?)",
                        (old, pending["path"], record))
         moved, warning = self.patch(old, "--folder", "/disk2")
         self.assertNotEqual(moved["container_id"], old)
         self.assertIn("原检出未迁移", warning)
-        with sqlite3.connect(t.b / ".zxs/workspace.sqlite") as db:
+        with open_database(t.b / ".zxs/workspace.sqlite") as db:
             self.assertEqual(db.execute("SELECT id,data FROM interrupted_checkout").fetchall(),
                              [(old, record)])
             self.assertEqual(db.execute("SELECT json_extract(data, '$.container_id') FROM tracks").fetchall(),

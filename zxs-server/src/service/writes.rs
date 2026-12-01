@@ -36,7 +36,7 @@ pub(super) struct FrozenFolder<'a> {
 
 impl Writes {
     pub(super) fn admit(self: &Arc<Self>, id: &TxId, paths: &[&FolderPath]) -> Result<WritePermit> {
-        let paths: Vec<_> = paths.iter().map(|path| path.key()).collect();
+        let paths: Vec<_> = paths.iter().map(|path| path.as_str().to_owned()).collect();
         let mut state = self.state.lock().map_err(|_| Error::Recovery)?;
         if let Some((folder, operation)) = state
             .frozen
@@ -62,7 +62,7 @@ impl Writes {
         folder: &FolderPath,
         operation: FolderOperation,
     ) -> Result<FrozenFolder<'_>> {
-        let key = folder.key();
+        let key = folder.as_str().to_owned();
         let mut state = self.state.lock().map_err(|_| Error::Recovery)?;
         if operation == FolderOperation::Prune && state.frozen.get(&key) == Some(&operation) {
             return Err(Error::Conflict("container history is being pruned".into()));

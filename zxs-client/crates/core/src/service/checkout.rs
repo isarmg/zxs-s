@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     domain::{ContentHashes, FileState, InterruptedCheckout, Revision},
-    store::layout::{TempDir, kind, mount_boundary, parent},
+    store::layout::{TempDir, kind, mount_boundary, parent, preflight_creation},
     transport::DownloadVersion,
     zip_bundle::{self, Bundle, Checkout},
 };
@@ -64,13 +64,12 @@ impl Workspace {
         let mut interrupted = self.db.interrupted_checkout(&request.id)?;
         let detail = match remote.detail(&request.id) {
             Err(error @ Error::Remote { status: 404, .. }) => {
-                if let Some(track) = self
-                    .db
-                    .track_for_container(&request.id)?
-                    .filter(|track| track.endpoint == remote.endpoint())
-                {
+                let track = self.db.track_for_container(&request.id)?;
+                if let Some(track) = track.filter(|track| track.endpoint == remote.endpoint()) {
                     return Err(self.mark_missing(&track.path)?);
                 }
+                self.db
+                    .mark_checkout_missing(&request.id, remote.endpoint())?;
                 return Err(error);
             }
             result => result?,
@@ -116,8 +115,10 @@ impl Workspace {
             saved_kind.map_or(selection.inspect_zip, |kind| kind == EntryKind::Directory);
         let local = self.checkout_destination(&request, &selection)?;
         self.require_outside_bundle(local.parent().as_ref())?;
+        let path = self.layout.path(&local)?;
+        preflight_creation(&path)?;
         let staged = if inspect_zip {
-            let stage = self.checkout_stage(&self.layout.path(&local)?, true)?;
+            let stage = self.checkout_stage(&path, true)?;
             let payload = stage.child("payload");
             remote.download_version(&request.id, version, &payload)?;
             Some((stage, Bundle::open(&payload)?))

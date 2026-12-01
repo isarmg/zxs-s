@@ -53,7 +53,7 @@ pub fn decode<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     let bytes = URL_SAFE_NO_PAD.decode(value).map_err(|_| invalid())?;
     serde_json::from_slice(&bytes)
         .map(Some)
-        .map_err(|error| D::Error::custom(super::Error::Json(error)))
+        .map_err(D::Error::custom)
 }
 
 fn encode(value: &impl Serialize) -> Result<String> {
@@ -101,7 +101,7 @@ mod tests {
         let error = serde_json::from_value::<RecycleFilter>(json!({"cursor": unknown}))
             .err()
             .ok_or_else(|| crate::domain::invalid("unexpectedly read an unknown field"))?;
-        assert!(error.to_string().contains("JSON: unknown field"));
+        assert!(error.to_string().contains("unknown field"));
         Ok(())
     }
 }

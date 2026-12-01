@@ -4,7 +4,7 @@ use tokio::sync::mpsc::Receiver;
 
 use super::{
     Blake3Hash, Change, Commit, Container, ContainerId, Error, NewContainer, NewVersion, Result,
-    StageGuard, State, TxId, Version, VersionNum, new_container_id, new_tx_id, normalize_tags, now,
+    StageGuard, State, TxId, Version, VersionNum, new_container_id, new_tx_id, sort_tags, now,
     writes::WritePermit,
 };
 
@@ -92,7 +92,7 @@ impl State {
             id: new_container_id()?,
             folder: params.folder,
             name: params.name,
-            tags: normalize_tags(params.tags),
+            tags: sort_tags(params.tags),
             latest_version: VersionNum::FIRST,
             latest_blake3: None,
             created_at,

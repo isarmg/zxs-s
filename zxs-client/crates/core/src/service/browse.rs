@@ -8,8 +8,8 @@ use serde::Serialize;
 
 use super::{EntryKind, FileState, LocalPath, Result, Status, Workspace, inspect, invalid, kind};
 use crate::{
-    domain::{ContainerId, InterruptedCheckout, file_name_key},
-    store::layout::{IGNORE_FILE, WORKSPACE_DIR, if_present},
+    domain::{ContainerId, InterruptedCheckout},
+    store::layout::{IGNORE_FILE, WORKSPACE_DIR, exact_entry, if_present},
 };
 
 mod bundle;
@@ -43,8 +43,7 @@ pub struct WorkspaceStatus {
 pub(super) struct DirectoryScan {
     pub(super) status: WorkspaceStatus,
     pub(super) empty_directories: Vec<LocalPath>,
-    pub(super) name_conflicts: HashSet<(LocalPath, String)>,
-    pub(super) invalid_names: Vec<String>,
+    pub(super) invalid_names: Vec<(String, String)>,
 }
 
 #[derive(Serialize)]
@@ -80,7 +79,6 @@ pub(super) struct DirectoryEntry {
 pub struct WorkspaceSearch {
     pub(super) entries: Vec<DirectoryEntry>,
     pub(super) truncated: bool,
-    pub(super) name_conflicts: bool,
 }
 
 impl Workspace {
@@ -93,16 +91,15 @@ impl Workspace {
             .map(|scan| scan.status)
     }
 
-    /// Finds local regular files by a case-insensitive substring of the file name.
+    /// Finds local regular files by an exact substring of the file name.
     /// # Errors
     /// Returns an error if a workspace directory cannot be read.
     pub fn search_files(root: &Path, query: &str) -> Result<WorkspaceSearch> {
         let root = root.canonicalize()?;
-        let query = file_name_key(query.trim());
         let directory = LocalPath::parse(".")?;
         let mut page = WorkspaceSearch::default();
         page.truncated =
-            !query.is_empty() && scan::search_files(&root, &directory, &query, &mut page)?;
+            !query.is_empty() && scan::search_files(&root, &directory, query, &mut page)?;
         page.entries
             .sort_unstable_by(|left, right| left.path.cmp(&right.path));
         Ok(page)
@@ -132,19 +129,20 @@ impl Workspace {
         let mut scanner = Scan::new(
             &self.layout,
             (&parents, &tracked),
-            &entries,
             &mut links,
             purpose,
         );
         let truncated = scanner.scan(directory)?;
-        scanner.attach_aliases(&mut entries);
         warnings.extend(scanner.invalid_locations);
         entries.extend(scanner.entries);
         entries.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+        let mut invalid_names: Vec<_> = scanner.invalid_names.into_iter()
+            .map(|(path, reason)| (bundle::relative_display(&self.layout.root, &path), reason))
+            .collect();
+        invalid_names.sort_unstable();
         Ok(DirectoryScan {
             empty_directories: scanner.directories,
-            name_conflicts: scanner.name_conflicts,
-            invalid_names: self.display_paths(&scanner.invalid_names),
+            invalid_names,
             status: WorkspaceStatus {
                 entries,
                 bundle_warnings: warnings.into_iter().collect(),
@@ -160,7 +158,6 @@ impl Workspace {
     pub fn browse_at(root: &Path, folder: &Path) -> Result<WorkspacePage> {
         let layout = super::Layout::new(root)?;
         if kind(&layout.system)? == Some(EntryKind::Directory)
-            && !layout.system.join("case-move").try_exists()?
             && let Some(db) = super::Db::read_only(&super::Layout::index_at(&layout.root))?
         {
             let reader = Self {
@@ -180,7 +177,6 @@ impl Workspace {
     pub fn browse(&self, folder: &Path) -> Result<WorkspacePage> {
         let directory = self.layout.local(folder)?;
         let path = self.layout.path(&directory)?;
-        self.layout.require_unique_path(&path)?;
         let checkouts = self.db.all_checkouts()?;
         if let Some(root) = self.bundle_root(&directory, &checkouts)?
             && let Some(children) = read_directory(&path)?
@@ -213,17 +209,15 @@ impl Workspace {
                 || path.parent().is_some_and(|parent| parent.key() == key)
         };
         let tracks = self.db.child_tracks(directory)?;
-        let (mut tracked_status, mut links, mut warnings) =
+        let (tracked_status, mut links, mut warnings) =
             inspect::status(self, &tracks, checkouts, (directory, false))?;
         let mut scan = Scan::new(
             &self.layout,
             (&parents, &tracked),
-            &tracked_status,
             &mut links,
             ScanPurpose::Browse,
         );
         scan.scan(directory)?;
-        scan.attach_aliases(&mut tracked_status);
         for child in scan.directories {
             let can_submit = child.depth() > 1
                 || read_directory(&self.layout.path(&child)?)?
@@ -261,10 +255,12 @@ impl Workspace {
     }
 
     fn entry(&self, status: Status) -> Result<WorkspaceEntry> {
-        let local_kind = kind(&self.layout.path(&status.path)?)?;
-        let can_submit = !status.remote_missing
-            && !matches!(status.state, FileState::Clean)
-            && status.spelling_aliases.is_empty();
+        let local_kind = if matches!(status.state, FileState::Missing) {
+            None
+        } else {
+            kind(&self.layout.path(&status.path)?)?
+        };
+        let can_submit = !status.remote_missing && !matches!(status.state, FileState::Clean);
         Ok(WorkspaceEntry {
             status,
             local_kind,
@@ -306,8 +302,9 @@ fn tracked_paths<'a>(
 }
 
 pub(super) fn has_manifest(directory: &Path) -> Result<bool> {
-    let metadata = if_present(fs::symlink_metadata(directory.join(IGNORE_FILE)))?;
-    Ok(metadata.is_some_and(|metadata| metadata.is_file()))
+    let path = directory.join(IGNORE_FILE);
+    let metadata = if_present(fs::symlink_metadata(&path))?;
+    Ok(metadata.is_some_and(|metadata| metadata.is_file()) && exact_entry(&path)?)
 }
 
 fn read_directory(path: &Path) -> Result<Option<fs::ReadDir>> {
@@ -354,6 +351,5 @@ pub(super) fn untracked(path: LocalPath, bundle: bool) -> Status {
         remote_missing: false,
         restored_from: None,
         backup: None,
-        spelling_aliases: Vec::new(),
     }
 }

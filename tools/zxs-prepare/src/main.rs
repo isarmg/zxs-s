@@ -3,6 +3,7 @@ mod build;
 #[cfg(feature = "full")]
 mod bundle;
 mod disk;
+mod name_policy;
 mod paths;
 #[cfg(feature = "full")]
 mod web;

@@ -11,7 +11,7 @@ export function onSessionRejected(recover) {
 
 export function setTarget(current, keepNotice = false) {
   if (target?.key === current) return false;
-  target = { key: current, recoveredFrom: keepNotice ? target : null };
+  target = { key: current, recoveredFrom: keepNotice ? target : null, tagSaves: new Map() };
   closeDialog();
   $("transfers").replaceChildren();
   if (!keepNotice || $("notice").hasAttribute("data-error")) show("");
@@ -36,9 +36,8 @@ export async function post(route, data, transfer = null, expectedTarget = null) 
 }
 
 const changesFilePath = patch => Boolean(patch.name || patch.folder);
-const folderKey = path => path.normalize("NFC").toLowerCase().normalize("NFC");
 const showsFileFolders = (app, ...folders) => folders.includes(app.state.folder) ||
-  Boolean($("search").value.trim() || $("filters").elements.tag.value);
+  Boolean($("search").value || $("filters").elements.tag.value);
 const transferLabels = {
   checkout: "检出", commit: "提交", commit_directory: "提交目录", sync: "同步",
   move_folder: "移动目录", restore: "还原", patch: "更新文件",
@@ -138,7 +137,7 @@ export function syncDelete(app, entry, expected = entry.version) {
 }
 
 export function untrack(app, entry) {
-  dialog("解除追踪", [create("p", "解除追踪后，工作区会保留「" + entry.path + "」的本地内容。")], {
+  dialog("解除追踪", [create("p", "解除「" + entry.path + "」的追踪后，本地文件和备份会保留。")], {
     label: "解除追踪", submit: async () => {
       if (await update(app, "untrack", { path: entry.path, id: entry.container_id })) show("已解除追踪。");
     },
@@ -223,18 +222,16 @@ export function edit(app, container, bundle) {
     const patch = { name: form.get("name"), folder: form.get("folder") };
     for (const [field, value] of Object.entries(patch)) if (value === container[field]) delete patch[field];
     if (!Object.keys(patch).length) return;
+    if (bundle && patch.name && !isZipName(patch.name)) throw new Error("目录包名称须以 .zip 结尾");
     const result = await update(app, "patch", { id: container.container_id, patch }, saved => {
       const { view, folder } = app.state;
       if (view === "workspace") return true;
       if (view !== "files") return false;
-      if ($("search").value.trim() || $("filters").elements.tag.value) return true;
-      const current = folderKey(folder), destination = folderKey(saved.container.folder);
-      return current === folderKey(container.folder) || current === destination ||
-        (patch.folder && destination.startsWith(current + "/"));
+      const destination = saved.container.folder;
+      return showsFileFolders(app, container.folder, destination) ||
+        (patch.folder && destination.startsWith(folder + "/"));
     });
-    const name = result?.container.name;
-    const savedAs = patch.name && patch.name !== name ? name : null;
-    return showPathUpdate(result, isOpen, { savedAs });
+    return showPathUpdate(result, isOpen);
   } });
 }
 
@@ -245,16 +242,14 @@ function pathFields(name, folder, directoryLabel = "目录路径") {
   ];
 }
 
-function showPathUpdate(result, isOpen, { savedAs } = {}) {
+function showPathUpdate(result, isOpen) {
   if (!result) return;
-  const saved = savedAs ? `服务器已保存为「${savedAs}」。` : "";
-  if (!result.issues.length) show(saved || "已保存。");
+  if (!result.issues.length) show("已保存。");
   else if (isOpen()) {
     const messages = result.issues.map(issue => create("p", issue.path + " — " + issue.reason));
-    if (saved) messages.unshift(create("p", saved));
     dialog("服务器已保存，本地镜像有待处理项", messages, { dismiss: "关闭" });
   } else {
-    show(saved ? saved + "本地镜像有待处理项。" : "服务器已保存，本地镜像有待处理项。");
+    show("服务器已保存，本地镜像有待处理项。");
   }
   return recoverAfterReport(result);
 }
@@ -285,22 +280,23 @@ export function pruneHistory(app, id, versions) {
 }
 
 export function editTags(app, container) {
-  const needsCheckbox = tag => !tag || /[,，\r\n]/.test(tag) || tag.trim() !== tag;
-  const exact = container.tags.filter(needsCheckbox);
   dialog("编辑标签", [
     create("p", container.folder + "/" + container.name, "meta"),
-    field("tags", "标签，用逗号分隔", { value: container.tags.filter(tag => !needsCheckbox(tag)).join(", ") }),
-    ...exact.map((tag, index) => field("keep_tag", tag || "空标签", { type: "checkbox", value: index, checked: true })),
+    field("tags", "标签，用逗号分隔", { value: container.tags.filter(Boolean).join(",") }),
+    ...(container.tags.includes("") ? [field("keep_empty", "空标签", { type: "checkbox", checked: true })] : []),
   ], { label: "保存", submit: async form => {
-    const tags = form.get("tags").split(/[,，]/).map(tag => tag.trim()).filter(Boolean);
-    tags.push(...form.getAll("keep_tag").map(index => exact[index]));
-    const unique = new Set(tags);
-    if (unique.size === container.tags.length && container.tags.every(tag => unique.has(tag))) return;
-    await update(app, "patch", { id: container.container_id, patch: { tags } }, ({ container: saved }) => {
+    const tags = new Set(form.get("tags").split(/[,，]/).filter(Boolean));
+    if (form.has("keep_empty")) tags.add("");
+    if (tags.size === container.tags.length && container.tags.every(tag => tags.has(tag))) return;
+    const id = container.container_id, saves = target.tagSaves, save = Symbol();
+    saves.set(id, save);
+    await update(app, "patch", { id, patch: { tags: [...tags] } }, ({ container: saved }) => {
       if (app.state.view !== "files") return false;
       const tag = $("filters").elements.tag.value;
-      if (tag && !saved.tags.includes(tag)) app.dropFileRow(saved.container_id);
+      if (saves.get(id) === save) app.updateFileTags(saved, !tag || saved.tags.includes(tag));
       return showsFileFolders(app, container.folder, saved.folder);
+    }).finally(() => {
+      if (saves.get(id) === save) saves.delete(id);
     });
   } });
 }
@@ -319,7 +315,8 @@ export function recycleFile(app, container) {
 export function restoreEntry(app, entry, bundle) {
   dialog("还原文件", pathFields(entry.container.name, "", "目标目录"), { label: "还原", submit: async form => {
     const name = form.get("name");
-    const patch = { name: bundle && !isZipName(name) ? name + ".zip" : name, folder: form.get("folder") };
+    if (bundle && !isZipName(name)) throw new Error("目录包名称须以 .zip 结尾");
+    const patch = { name, folder: form.get("folder") };
     if (await update(app, "restore", { id: entry.recycle.recycle_id, patch })) show("文件已还原。");
   } });
 }
@@ -379,9 +376,8 @@ async function commit(app, request, isOpen) {
       const { view, folder } = app.state;
       if (view === "workspace") return true;
       if (view !== "files" || receipt?.outcome !== "committed") return false;
-      if ($("search").value.trim() || $("filters").elements.tag.value) return true;
-      const current = folderKey(folder), destination = folderKey(receipt.data.container.folder);
-      return current === destination || destination.startsWith(current + "/");
+      const destination = receipt.data.container.folder;
+      return showsFileFolders(app, destination) || destination.startsWith(folder + "/");
     });
     if (!result) return;
     if (result.outcome === "pulled") {

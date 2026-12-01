@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::FIND_VERSIONS;
 use crate::domain::{
-    Blake3Hash, Container, ContainerId, Detail, Error, FileName, FolderPath, Result, Version,
+    Blake3Hash, Container, ContainerId, Detail, Error, FileName, FolderPath, Result, TagName, Version,
     VersionNum,
 };
 
@@ -116,7 +116,7 @@ fn location(row: &Row<'_>) -> Result<(FolderPath, FileName)> {
 pub(super) fn container_row(row: &Row<'_>) -> Result<Container> {
     let (folder, name) = location(row)?;
     let hash = Blake3Hash::parse(row.get::<_, String>(2)?)?;
-    let metadata: IndexedContainer<ContainerId, Vec<String>> = decode_json(row, 3)?;
+    let metadata: IndexedContainer<ContainerId, Vec<TagName>> = decode_json(row, 3)?;
     Ok(Container {
         id: metadata.id,
         folder,

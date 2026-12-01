@@ -102,59 +102,58 @@ fn workspace_listing_keeps_missing_tracked_paths_reachable() -> Result<()> {
 }
 
 #[test]
-fn workspace_search_does_not_redirect_canonically_equivalent_entries() -> Result<()> {
+fn workspace_search_skips_paths_with_combining_marks() -> Result<()> {
     let temporary = TempDir::create(&std::env::temp_dir())?;
     let root = temporary.child("workspace");
     fs::create_dir(&root)?;
-    let duplicate = root.join("Cafe\u{301}.txt");
+    let duplicate = root.join("か\u{3099}.txt");
     fs::write(&duplicate, b"separate local file")?;
-    let canonical = root.join("Café.txt");
+    let canonical = root.join("が.txt");
     if canonical.exists() {
         return Ok(()); // This filesystem cannot keep the two spellings as distinct names.
     }
     fs::write(&canonical, b"canonical file")?;
-    fs::create_dir(root.join("Café"))?;
-    fs::create_dir(root.join("Cafe\u{301}"))?;
+    fs::create_dir(root.join("が"))?;
+    fs::create_dir(root.join("か\u{3099}"))?;
     fs::write(
-        root.join("Cafe\u{301}/Café-only-here.txt"),
-        b"hidden by the alias",
+        root.join("か\u{3099}/が-only-here.txt"),
+        b"invalid parent spelling",
     )?;
 
-    let page = Workspace::search_files(&root, "café")?;
+    let page = Workspace::search_files(&root, "が")?;
     let paths: Vec<_> = page
         .entries
         .iter()
         .map(|entry| entry.path.as_str())
         .collect();
-    assert_eq!(paths, ["Café.txt"]);
-    assert!(page.name_conflicts);
+    assert_eq!(paths, ["が.txt"]);
     Ok(())
 }
 
 #[test]
-fn workspace_search_finds_regular_files_by_normalized_basename() -> Result<()> {
+fn workspace_search_matches_only_exact_substrings() -> Result<()> {
     let temporary = TempDir::create(&std::env::temp_dir())?;
     let root = temporary.child("workspace");
-    fs::create_dir_all(root.join("Café/.zxs"))?;
+    fs::create_dir_all(root.join("資料/.zxs"))?;
     fs::create_dir_all(root.join("docs/project.zip"))?;
-    let clean = root.join("docs/Cafe\u{301}.TXT");
+    let clean = root.join("docs/Project.TXT");
     fs::write(&clean, b"first")?;
-    fs::write(root.join("Café/no-match.txt"), b"")?;
-    fs::write(root.join("Café/.zxs/Café-hidden.txt"), b"")?;
+    fs::write(root.join("資料/no-match.txt"), b"")?;
+    fs::write(root.join("資料/.zxs/Project-hidden.txt"), b"")?;
     fs::write(root.join("docs/project.zip/.zxsignore"), b"*.local\n")?;
     fs::write(
-        root.join("docs/project.zip/CAFÉ.local"),
+        root.join("docs/project.zip/PROJECT.local"),
         b"private local contents",
     )?;
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&clean, root.join("Café-link.txt"))?;
+    std::os::unix::fs::symlink(&clean, root.join("Project-link.txt"))?;
 
     let workspace = Workspace::open(&root)?;
     workspace.db.save_track(
-        &fixture_track("docs/Café.TXT", Snapshot::File(stamp(&clean)?))?,
+        &fixture_track("docs/Project.TXT", Snapshot::File(stamp(&clean)?))?,
         None,
     )?;
-    let matches = Workspace::search_files(&root, "  CAFE\u{301} ")?;
+    let matches = Workspace::search_files(&root, "Project")?;
     let entries: Vec<_> = matches
         .entries
         .iter()
@@ -162,14 +161,11 @@ fn workspace_search_finds_regular_files_by_normalized_basename() -> Result<()> {
         .collect();
     assert_eq!(
         entries,
-        [
-            ("docs/Café.TXT", EntryKind::File),
-            ("docs/project.zip/CAFÉ.local", EntryKind::File)
-        ]
+        [("docs/Project.TXT", EntryKind::File)]
     );
     assert!(!matches.truncated);
     assert_eq!(
-        fs::read(Workspace::local_path(&root, Path::new("docs/Café.TXT"))?)?,
+        fs::read(Workspace::local_path(&root, Path::new("docs/Project.TXT"))?)?,
         b"first"
     );
     assert!(
@@ -314,6 +310,7 @@ fn interrupted_bundle_checkout_can_list_partial_local_contents() -> Result<()> {
     workspace.db.start_checkout(&InterruptedCheckout {
         path: path.clone(),
         kind: EntryKind::Directory,
+        remote_missing: false,
         container_id: ContainerId::parse("c".repeat(32))?,
         version: VersionNum::new(2)?,
         endpoint: "http://127.0.0.1".into(),
@@ -420,7 +417,7 @@ fn recorded_snapshot_keeps_new_local_edits_dirty() -> Result<()> {
 }
 
 #[test]
-fn case_only_parent_moves_require_the_new_directory_spelling() -> Result<()> {
+fn lookup_rejects_aliases_that_the_filesystem_resolves() -> Result<()> {
     let temporary = TempDir::create(&std::env::temp_dir())?;
     let root = temporary.child("workspace");
     let old_folder = root.join("disk1/docs");
@@ -429,16 +426,19 @@ fn case_only_parent_moves_require_the_new_directory_spelling() -> Result<()> {
     fs::write(old_folder.join("note"), b"tracked")?;
     fs::write(old_folder.join("local"), b"private")?;
     let workspace = Workspace::open(&root)?;
-    let old = LocalPath::parse("disk1/docs/note")?;
     let revised = LocalPath::parse("disk1/Docs/note")?;
-    assert!(workspace.layout.mirror_destination(&old, &revised).is_err());
+    if new_folder.exists() {
+        assert!(workspace.layout.path(&revised).is_err());
+    } else {
+        assert!(!workspace.layout.path(&revised)?.exists());
+    }
     assert_eq!(fs::read(old_folder.join("local"))?, b"private");
     assert_eq!(fs::read(old_folder.join("note"))?, b"tracked");
 
     let transit = root.join("disk1/temporary");
     fs::rename(&old_folder, &transit)?;
     fs::rename(transit, &new_folder)?;
-    let resolved = workspace.layout.mirror_destination(&old, &revised)?;
+    let resolved = workspace.layout.path(&revised)?;
     assert_eq!(fs::read(&resolved)?, b"tracked");
     assert_eq!(
         resolved.parent(),
@@ -448,7 +448,7 @@ fn case_only_parent_moves_require_the_new_directory_spelling() -> Result<()> {
 }
 
 #[test]
-fn tracked_paths_detect_case_insensitive_overlap() -> Result<()> {
+fn tracked_paths_reserve_only_exact_spellings() -> Result<()> {
     let temporary = TempDir::create(&std::env::temp_dir())?;
     let root = temporary.child("workspace");
     let folder = root.join("disk1/Docs");
@@ -461,7 +461,7 @@ fn tracked_paths_detect_case_insensitive_overlap() -> Result<()> {
     assert!(
         workspace
             .check_local_target(&LocalPath::parse("disk1/docs")?, None)
-            .is_err()
+            .is_ok()
     );
     assert!(
         workspace
@@ -485,7 +485,7 @@ fn ignored_bundle_files_do_not_prevent_moving_the_directory() -> Result<()> {
     let bundle = root.join("disk1/project.zip");
     fs::create_dir_all(&bundle)?;
     fs::write(bundle.join(".zxsignore"), b"*.local\n")?;
-    let filename = "Cafe\u{301}.txt";
+    let filename = "が.txt";
     let member = bundle.join(filename);
     fs::write(&member, b"tracked")?;
     let modified = fs::metadata(&member)?.modified()?;
@@ -528,26 +528,6 @@ fn ignored_bundle_files_do_not_prevent_moving_the_directory() -> Result<()> {
         fs::read(root.join("disk1/renamed.zip/draft.local"))?,
         b"local data"
     );
-    Ok(())
-}
-
-#[test]
-fn interrupted_case_rename_restores_the_original_path() -> Result<()> {
-    let temporary = TempDir::create(&std::env::temp_dir())?;
-    let root = temporary.child("workspace");
-    fs::create_dir_all(root.join("disk1"))?;
-    let workspace = Workspace::open(&root)?;
-    let stage = root.join(".zxs/case-move");
-    fs::create_dir(&stage)?;
-    fs::write(
-        stage.join("source.json"),
-        br#"{"source":"disk1/Original.txt"}"#,
-    )?;
-    fs::write(stage.join("payload"), b"local data")?;
-    drop(workspace);
-    let _workspace = Workspace::open(&root)?;
-    assert_eq!(fs::read(root.join("disk1/Original.txt"))?, b"local data");
-    assert!(!stage.exists());
     Ok(())
 }
 

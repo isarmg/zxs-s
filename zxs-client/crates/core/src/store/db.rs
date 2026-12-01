@@ -10,7 +10,7 @@ use crate::domain::{
     ContainerId, InterruptedCheckout, LocalPath, Result, Track, VersionNum, invalid,
 };
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const SCHEMA: &str = "
 CREATE TABLE tracks(key TEXT PRIMARY KEY, data TEXT NOT NULL) STRICT;
 CREATE UNIQUE INDEX tracks_container ON tracks(json_extract(data, '$.container_id'));
@@ -115,8 +115,8 @@ impl Db {
             params![id.as_str(), endpoint],
         )?;
         tx.execute(
-            "UPDATE interrupted_checkout SET data=json_set(data,'$.endpoint',?2)
-             WHERE id=?1 AND json_extract(data,'$.endpoint')<>?2",
+            "UPDATE interrupted_checkout SET data=json_remove(json_set(data,'$.endpoint',?2),'$.remote_missing')
+             WHERE id=?1 AND (json_extract(data,'$.endpoint')<>?2 OR json_extract(data,'$.remote_missing'))",
             params![id.as_str(), endpoint],
         )?;
         tx.commit()?;
@@ -242,14 +242,17 @@ impl Db {
     }
 
     pub fn all_checkouts(&self) -> Result<Vec<InterruptedCheckout>> {
-        self.all("SELECT data FROM interrupted_checkout ORDER BY key", [])
+        let sql = "SELECT json_set(c.data,'$.remote_missing',json(iif(c.data->>'remote_missing' OR t.data->>'remote_missing','true','false')))
+                   FROM interrupted_checkout c LEFT JOIN tracks t ON json_extract(t.data,'$.container_id')=c.id ORDER BY c.key";
+        self.all(sql, [])
     }
 
-    pub fn remote_missing_checkouts(&self) -> Result<BTreeSet<ContainerId>> {
-        let sql = "SELECT json_quote(c.id) FROM interrupted_checkout c
-                   WHERE EXISTS (SELECT 1 FROM tracks WHERE json_extract(data,'$.container_id')=c.id
-                                 AND json_extract(data,'$.remote_missing'))";
-        Ok(self.all(sql, [])?.into_iter().collect())
+    pub fn mark_checkout_missing(&self, id: &ContainerId, endpoint: &str) -> Result<()> {
+        let sql =
+            "UPDATE interrupted_checkout SET data=json_set(data,'$.remote_missing',json('true'))
+                   WHERE id=?1 AND json_extract(data,'$.endpoint')=?2";
+        self.0.execute(sql, params![id.as_str(), endpoint])?;
+        Ok(())
     }
 
     pub fn start_checkout(&self, checkout: &InterruptedCheckout) -> Result<()> {
@@ -292,10 +295,10 @@ impl Db {
         Ok(())
     }
 
-    pub fn recorded_paths(&self, path: &LocalPath) -> Result<Vec<LocalPath>> {
+    pub fn recorded_paths(&self, path: &LocalPath) -> Result<Vec<(LocalPath, ContainerId)>> {
         self.all(
-            "SELECT json_quote(json_extract(data,'$.path')) FROM tracks WHERE key=?1
-             UNION SELECT json_quote(json_extract(data,'$.path')) FROM interrupted_checkout WHERE key=?1",
+            "SELECT json_array(json_extract(data,'$.path'),json_extract(data,'$.container_id')) FROM tracks WHERE key=?1
+             UNION SELECT json_array(json_extract(data,'$.path'),id) FROM interrupted_checkout WHERE key=?1",
             [path.key()],
         )
     }
@@ -326,9 +329,28 @@ fn json(data: &impl Serialize) -> Result<String> {
 mod tests {
     use super::{Db, OpenFlags, SCHEMA, SCHEMA_VERSION, open_index};
     use crate::{
-        domain::{Error, Result},
+        domain::{Error, InterruptedCheckout, Result},
         store::layout::TempDir,
     };
+
+    #[test]
+    fn interrupted_availability_defaults_to_live_and_clears_when_rebound() -> Result<()> {
+        let temporary = TempDir::create(&std::env::temp_dir().canonicalize()?)?;
+        let index = Db::open(&temporary.child("workspace.sqlite"))?;
+        let endpoint = "http://127.0.0.1:7738";
+        let checkout: InterruptedCheckout = serde_json::from_value(serde_json::json!({
+            "path": "disk1/report.txt", "container_id": "a".repeat(32),
+            "version": 1, "endpoint": endpoint, "kind": "file"
+        }))?;
+        assert!(!checkout.remote_missing);
+        index.start_checkout(&checkout)?;
+        assert!(!index.all_checkouts()?[0].remote_missing);
+        index.mark_checkout_missing(&checkout.container_id, endpoint)?;
+        assert!(index.all_checkouts()?[0].remote_missing);
+        index.bind_container(&checkout.container_id, endpoint)?;
+        assert!(!index.all_checkouts()?[0].remote_missing);
+        Ok(())
+    }
 
     #[test]
     fn an_uncommitted_initial_schema_is_not_an_incompatible_index() -> Result<()> {
@@ -352,6 +374,19 @@ mod tests {
         let index = temporary.child("workspace.sqlite");
         let writer = open_index(&index, OpenFlags::default())?;
         writer.execute_batch("CREATE TABLE previous(value TEXT);")?;
+
+        assert!(matches!(Db::read_only(&index), Err(Error::Invalid(_))));
+        assert!(matches!(Db::open(&index), Err(Error::Invalid(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn an_index_with_old_folded_keys_is_rejected() -> Result<()> {
+        let temporary = TempDir::create(&std::env::temp_dir().canonicalize()?)?;
+        let index = temporary.child("workspace.sqlite");
+        let writer = open_index(&index, OpenFlags::default())?;
+        writer.execute_batch(SCHEMA)?;
+        writer.pragma_update(None, "user_version", 1)?;
 
         assert!(matches!(Db::read_only(&index), Err(Error::Invalid(_))));
         assert!(matches!(Db::open(&index), Err(Error::Invalid(_))));

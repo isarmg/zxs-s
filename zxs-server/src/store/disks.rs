@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeSet, HashSet},
-    fs,
+    ffi::OsStr,
+    fs, io,
     io::ErrorKind,
 };
 
@@ -48,9 +49,20 @@ impl Store {
     ) -> Result<Vec<RegisteredDisk>> {
         let mut online = Vec::new();
         let mut names = BTreeSet::new();
+        let physical = match fs::read_dir(self.paths.root(kind)) {
+            Ok(entries) => entries
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<io::Result<HashSet<_>>>()?,
+            Err(error) if error.kind() == ErrorKind::NotFound => HashSet::new(),
+            Err(error) => return Err(error.into()),
+        };
         for disk in disks {
-            if !names.insert(disk.name.key()) || !ids.insert(disk.disk_id.clone()) {
+            if !names.insert(disk.name.as_str()) || !ids.insert(disk.disk_id.clone()) {
                 return Err(invalid(format!("duplicate disk {}", disk.name)));
+            }
+            if !physical.contains(OsStr::new(disk.name.as_str())) {
+                tracing::warn!(?kind, disk = %disk.name, "disk is offline");
+                continue;
             }
             match self.check_disk(kind, disk) {
                 Ok(()) => online.push(disk.clone()),
@@ -138,10 +150,7 @@ impl Store {
             };
             let name =
                 DiskName::parse(raw_name.ok_or_else(|| invalid("disk name must be UTF-8"))?)?;
-            if disks.iter().any(|disk| disk.name.key() == name.key()) {
-                return Err(invalid(format!("conflicting disk name {name}")));
-            }
-            if self.paths.disk_root(kind, &name) != path || marker.kind != kind {
+            if marker.kind != kind {
                 return Err(invalid(format!(
                     "invalid disk name or purpose for {}",
                     path.display()
@@ -152,7 +161,7 @@ impl Store {
                 name,
             });
         }
-        disks.sort_by_key(|disk| disk.name.key());
+        disks.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(disks)
     }
 

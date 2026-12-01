@@ -64,7 +64,7 @@ function fileIcon(kind) {
 }
 
 const versionLabel = number => number ? create("span", "v" + number, "badge") : "";
-function tagList(tags) {
+export function tagList(tags) {
   const limit = 2;
   const node = create("div", null, "tag-pills");
   node.title = tags.join(", ");
@@ -73,7 +73,7 @@ function tagList(tags) {
   return node;
 }
 
-function row(view, { key, name, kind, subtitle, busyKey, tooltip }, cells, open) {
+function row(view, { key, name, kind, subtitle, busyKey }, cells, open) {
   const tr = create("tr");
   tr.dataset.rowKey = key;
   const label = action(name, open, { variant: "file-link", busyKey });
@@ -81,8 +81,8 @@ function row(view, { key, name, kind, subtitle, busyKey, tooltip }, cells, open)
   title.append(create("span", name, "ellipsis"));
   if (subtitle) title.append(create("span", subtitle, "meta ellipsis"));
   label.replaceChildren(fileIcon(kind), title);
-  label.title = tooltip ?? (subtitle ? `${subtitle}/${name}` : name);
-  label.setAttribute("aria-label", tooltip ?? name);
+  label.title = subtitle ? `${subtitle}/${name}` : name;
+  label.setAttribute("aria-label", name);
   tr.addEventListener("click", event => {
     if (!event.target.closest("button")) label.click();
   });
@@ -91,11 +91,8 @@ function row(view, { key, name, kind, subtitle, busyKey, tooltip }, cells, open)
     const [, field] = views[view].columns[index + 1];
     const td = tr.insertCell();
     td.className = columnClass(field);
-    if (typeof cell === "string") {
-      const text = create("span", cell, "ellipsis");
-      text.title = cell;
-      td.append(text);
-    } else { td.append(cell); }
+    if (!cell) continue;
+    td.append(typeof cell === "string" ? Object.assign(create("span", cell, "ellipsis"), { title: cell }) : cell);
   }
   return tr;
 }
@@ -143,8 +140,7 @@ function workspaceRows(app, items) {
   return items.map(entry => {
     const directory = entry.local_kind === "directory";
     const group = directory && !entry.bundle && !entry.container_id;
-    const aliases = entry.spelling_aliases?.join("、");
-    const status = aliases ? "本地名称拼写不符" : entry.remote_missing ? "远端当前不可用" : labels[entry.state];
+    const status = entry.remote_missing ? "远端当前不可用" : labels[entry.state];
     let badge = "";
     if (!group && status && (entry.state !== "untracked" || entry.can_submit)) {
       badge = create("span", status, "badge");
@@ -159,15 +155,12 @@ function workspaceRows(app, items) {
     const job = checkoutKey
       ? () => checkout(app, entry.container_id, { version, to: interrupted ? entry.path : null })
       : group ? () => submitDirectory(app, entry.path) : () => submitLocal(app, entry.path, entry.container_id);
-    const control = aliases ? "" : workspaceActions(app, entry, job, checkoutKey, group);
+    const control = workspaceActions(app, entry, job, checkoutKey, group);
     const name = entry.path === "." ? "工作区根目录" : entry.path.split("/").at(-1);
     const kind = entry.bundle ? "bundle" : directory ? "folder" : fileKind(name);
-    const busyKey = needsCheckout && !aliases && !entry.remote_missing ? checkoutKey : undefined;
-    const file = { key: entry.path, name, kind, busyKey, subtitle: aliases,
-      tooltip: aliases ? `${name} · 本地实际路径：${aliases}` : undefined };
-    const open = aliases ? () => show(`请将「${aliases}」改回「${entry.path}」后再提交。`)
-      : entry.remote_missing && !entry.local_kind
-        ? (entry.state === "interrupted" ? () => show("远端当前不可用。") : () => untrack(app, entry))
+    const busyKey = needsCheckout && !entry.remote_missing ? checkoutKey : undefined;
+    const file = { key: entry.path, name, kind, busyKey };
+    const open = entry.remote_missing && !entry.local_kind ? () => untrack(app, entry)
       : directory ? () => app.select("workspace", entry.path)
       : needsCheckout ? (app.state.server ? job : () => show("请先连接服务器再检出。"))
       : () => openLocal(entry.path);
@@ -189,14 +182,14 @@ function localRows(app, entries, search) {
 }
 
 function workspaceActions(app, entry, job, checkoutKey, group) {
-  if (!app.state.server && !entry.remote_missing) return "";
-  const recheck = () => action("重新检出", job, { busyKey: checkoutKey });
-  if (entry.state === "interrupted") return entry.remote_missing ? "" : recheck();
-  if (entry.remote_missing) return action("解除追踪", () => untrack(app, entry));
-  if (!entry.can_submit) return "";
-  if (entry.state !== "missing") return action(group ? "提交目录" : "提交", job, { busyKey: operationKey(group ? "directory" : "commit", entry.path) });
+  const interrupted = entry.state === "interrupted";
+  const release = () => action("解除追踪", () => untrack(app, entry));
+  if (entry.remote_missing || (interrupted && !app.state.server)) return release();
+  if (!app.state.server || (!interrupted && !entry.can_submit)) return "";
+  if (!checkoutKey) return action(group ? "提交目录" : "提交", job, { busyKey: operationKey(group ? "directory" : "commit", entry.path) });
   const controls = create("div", null, "workspace-actions");
-  controls.append(recheck(), action("同步删除", () => syncDelete(app, entry), { variant: "ghost danger" }));
+  controls.append(action("重新检出", job, { busyKey: checkoutKey }),
+    interrupted ? release() : action("同步删除", () => syncDelete(app, entry), { variant: "ghost danger" }));
   return controls;
 }
 
@@ -220,7 +213,6 @@ export function renderList(app, page, append) {
   if (view === "workspace") {
     const warning = $("bundle-warning");
     const messages = [];
-    if (localSearch && page.name_conflicts) messages.push("已跳过 Unicode 写法冲突的本地名称。请在文件管理器中改名后重试。");
     if (localSearch && page.truncated) messages.push("仅显示部分匹配结果，请缩小搜索范围。");
     if (layout === "workspace") {
       const paths = new Set([...page.bundle_warnings, ...app.state.bundleWarnings]);
@@ -229,7 +221,7 @@ export function renderList(app, page, append) {
         const reason = path.includes("/") ? "目录下已有文件容器。" : "目录包须在数据盘的子目录内创建。";
         messages.push("已忽略 " + name + " 中的 .zxsignore。" + reason);
       }
-      if (app.state.server && page.entries.some(entry => entry.state === "missing" && !entry.spelling_aliases?.length && !entry.bundle && !entry.remote_missing)) {
+      if (app.state.server && page.entries.some(entry => entry.state === "missing" && !entry.bundle && !entry.remote_missing)) {
         messages.push("本地缺失的文件可能已删除或移走。可重新检出，或确认将原容器移入回收站。");
       }
     }

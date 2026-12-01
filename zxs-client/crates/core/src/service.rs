@@ -95,7 +95,7 @@ impl Workspace {
             .is_some_and(|track| track.endpoint != endpoint || track.remote_missing)
             || checkout
                 .as_ref()
-                .is_some_and(|checkout| checkout.endpoint != endpoint)
+                .is_some_and(|checkout| checkout.endpoint != endpoint || checkout.remote_missing)
         {
             self.db.bind_container(&container.container_id, endpoint)?;
             if let Some(track) = track {
@@ -104,6 +104,7 @@ impl Workspace {
             }
             if let Some(checkout) = checkout {
                 checkout.endpoint = endpoint.into();
+                checkout.remote_missing = false;
             }
         }
         Ok(())

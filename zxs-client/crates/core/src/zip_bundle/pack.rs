@@ -14,7 +14,10 @@ use super::{
 };
 use crate::{
     domain::{BUFFER, Blake3Hash, Error, METADATA_LIMIT, MemberHashes, Result, Stamp, invalid},
-    store::{digest, layout::IGNORE_FILE},
+    store::{
+        digest,
+        layout::{ExactPaths, IGNORE_FILE},
+    },
 };
 
 const SMALL: u64 = BUFFER as u64;
@@ -49,6 +52,15 @@ pub fn pack(
         .is_some_and(|stamp| stamp.size > METADATA_LIMIT as u64)
     {
         return Err(changed(&manifest.1));
+    }
+    let mut source_paths = ExactPaths::default();
+    for (member, source) in members {
+        check_source(source, member.path.depth())?;
+        for ancestor in source.ancestors().take(member.path.depth()) {
+            if !source_paths.contains(ancestor)? {
+                return Err(changed(ancestor));
+            }
+        }
     }
     let output = OpenOptions::new()
         .create_new(true)

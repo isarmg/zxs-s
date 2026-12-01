@@ -14,7 +14,10 @@ use super::{
     Layout, RecycleManifest, Store, copy_tree, mkdir, remove_tree_if_present, require_container,
     sync,
 };
-use crate::store::{DiskKind, fs_ops::write_staged_json};
+use crate::store::{
+    DiskKind,
+    fs_ops::{rename_noreplace, write_staged_json},
+};
 
 impl Store {
     pub fn prepare_archive(&self, tx: &TxId, entry: &Recycled, expected: &Detail) -> Result<()> {
@@ -119,7 +122,7 @@ impl Store {
             if parents.insert((dst.clone(), src)) && !publish {
                 mkdir(&dst)?;
             }
-            fs::rename(from, to)?;
+            rename_noreplace(&from, &to)?;
         }
         for (dst, src) in &parents {
             sync(dst)?;

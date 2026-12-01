@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     DiskKind, Layout, Store,
     fs_ops::{
-        atomic_json, entries, mkdir, read_json, remove_empty_folder, remove_file,
+        atomic_json, entries, mkdir, mkdir_new, read_json, remove_empty_folder, remove_file,
         remove_tree_if_present, rename, rename_into, sync, write_staged_json,
     },
 };
@@ -196,7 +196,7 @@ impl Store {
             }
             Change::PurgeAll { entries } => return self.move_recycle_batches(tx, entries, false),
             Change::CreateFolder { folder } => {
-                mkdir(&self.paths.folder(folder))?;
+                mkdir_new(&self.paths.folder(folder))?;
             }
             Change::MoveFolder {
                 from,
@@ -250,7 +250,7 @@ impl Store {
         mkdir(&retired)?;
         for number in first.get()..retained.get() {
             let n = VersionNum::new(number)?;
-            rename(&Layout::version(&path, n), &Layout::version(&retired, n))?;
+            rename_into(&Layout::version(&path, n), &Layout::version(&retired, n))?;
         }
         Ok(retired)
     }
@@ -264,7 +264,7 @@ impl Store {
         if commit.version.number == VersionNum::FIRST {
             let tree = stage.join("tree");
             mkdir(&tree)?;
-            rename(&version, &Layout::version(&tree, VersionNum::FIRST))?;
+            rename_into(&version, &Layout::version(&tree, VersionNum::FIRST))?;
             self.install_pointer(&tree, c)?;
             rename_into(&tree, &path)
         } else {
@@ -272,7 +272,7 @@ impl Store {
             if commit.version.number != old.latest_version.next()? {
                 return Err(Error::Recovery);
             }
-            rename(&version, &Layout::version(&path, commit.version.number))?;
+            rename_into(&version, &Layout::version(&path, commit.version.number))?;
             self.install_pointer(&path, c)
         }
     }

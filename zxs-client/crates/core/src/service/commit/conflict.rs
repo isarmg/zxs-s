@@ -77,7 +77,7 @@ impl Workspace {
             if current.latest_blake3 != version.blake3
                 || matches!(target, Target::New(_))
                     && (current.folder != container.folder
-                        || current.name.key() != container.name.key())
+                        || current.name != container.name)
             {
                 return Err(Error::CommitConflict(
                     "远端文件已更新或移动，请重新提交".into(),

@@ -3,7 +3,7 @@ use crate::{domain::FolderMove, store::Layout};
 use super::{
     Change, Container, ContainerId, ContainerPage, Detail, Error, File, Filter, Patch,
     RecycleFilter, RecycleId, RecycleInfo, RecyclePage, Recycled, Restore, Result, State, Store,
-    Version, VersionNum, hex, new_tx_id, normalize_tags, now, random, uploads::check_expected,
+    Version, VersionNum, hex, new_tx_id, sort_tags, now, random, uploads::check_expected,
 };
 
 impl State {
@@ -48,7 +48,7 @@ impl State {
             let mut container = previous.clone();
             container.folder = patch.folder.unwrap_or(container.folder);
             container.name = patch.name.unwrap_or(container.name);
-            container.tags = patch.tags.map_or(container.tags, normalize_tags);
+            container.tags = patch.tags.map_or(container.tags, sort_tags);
             self.available((&container.folder, &container.name), Some(&previous), false)?;
             let movement = FolderMove {
                 from: previous.folder.child(previous.name.as_str())?,

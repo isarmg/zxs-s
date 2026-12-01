@@ -21,7 +21,11 @@ pub(super) fn recover(store: &Store, db: &Db, rebuild: bool, indexed: bool) -> R
             rustix::fs::syncfs(File::open(root)?).map_err(io::Error::from)?;
         }
     }
-    let online = serde_json::to_string(&(&store.paths.data_disks, &store.paths.recycle_disks))?;
+    let online = serde_json::to_string(&(
+        "raw-names-v1",
+        &store.paths.data_disks,
+        &store.paths.recycle_disks,
+    ))?;
     if rebuild || dirty.is_some() || !db.online_matches(&online)? {
         super::maintenance::rebuild(
             store,

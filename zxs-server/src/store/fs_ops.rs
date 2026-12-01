@@ -4,12 +4,13 @@ use std::net::SocketAddr;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{DiskKind, Layout, RegisteredDisk};
 use crate::domain::{
     Container, ContainerMeta, Detail, DiskName, Error, FileName, METADATA_LIMIT, Result, TxId,
-    Version, VersionNum, invalid, normalize_tags,
+    Version, VersionNum, invalid, sort_tags,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -121,7 +122,7 @@ impl Store {
             super::integrity::read_versions(path, &meta)?
         };
         let mut container = Container::at(folder, name, meta);
-        container.tags = normalize_tags(container.tags);
+        container.tags = sort_tags(container.tags);
         container.latest_blake3 = versions.last().map(|version| version.blake3.clone());
         Ok(Detail {
             container,
@@ -159,7 +160,7 @@ pub(super) fn read_version_files(
                 return Err(Error::IncompleteHistory(dir));
             }
             mkdir(spool)?;
-            rename(&dir, &Layout::version(spool, number))?;
+            rename_into(&dir, &Layout::version(spool, number))?;
             continue;
         }
         let version = validate_version(&dir, number)
@@ -315,6 +316,13 @@ pub fn mkdir(path: &Path) -> Result<()> {
     }
 }
 
+pub(super) fn mkdir_new(path: &Path) -> Result<()> {
+    let parent = parent(path)?;
+    mkdir(parent)?;
+    fs::create_dir(path).map_err(target_io_error)?;
+    sync(parent)
+}
+
 pub fn sync(path: &Path) -> Result<()> {
     File::open(path)?.sync_all().map_err(Into::into)
 }
@@ -326,11 +334,29 @@ pub fn sync_parent(path: &Path) -> Result<()> {
 // Make missing destination ancestors durable before publishing the renamed entry.
 pub(super) fn rename_into(from: &Path, to: &Path) -> Result<()> {
     mkdir(parent(to)?)?;
-    rename(from, to)
+    rename_noreplace(from, to)?;
+    sync_renamed(from, to)
+}
+
+pub(super) fn rename_noreplace(from: &Path, to: &Path) -> Result<()> {
+    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)
+        .map_err(|error| target_io_error(error.into()))
+}
+
+fn target_io_error(error: io::Error) -> Error {
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        Error::Conflict("target already exists on disk".into())
+    } else {
+        error.into()
+    }
 }
 
 pub fn rename(from: &Path, to: &Path) -> Result<()> {
     fs::rename(from, to)?;
+    sync_renamed(from, to)
+}
+
+fn sync_renamed(from: &Path, to: &Path) -> Result<()> {
     sync_parent(to)?;
     if from.parent() != to.parent() {
         sync_parent(from)?;
