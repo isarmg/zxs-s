@@ -197,9 +197,8 @@ pub struct StageGuard {
 impl StageGuard {
     fn create(path: PathBuf) -> Result<Self> {
         fs::create_dir(&path)?;
-        let guard = Self { path };
-        sync_parent(&guard.path)?;
-        Ok(guard)
+        // Recovery discards unpublished stages. Publication syncs the final directory entries.
+        Ok(Self { path })
     }
 
     pub fn payload(&self, name: &FileName) -> PathBuf {

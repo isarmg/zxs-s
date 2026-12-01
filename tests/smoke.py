@@ -234,7 +234,7 @@ def session_and_versions(t):
         t.cli(t.c, "login", endpoint)
         result = t.cli(t.c, "commit", "pull.txt", "--on-conflict", "pull")
     t.cli(t.c, "login", t.endpoint)
-    assert history_reads == [f"/containers/{cid}"]
+    assert history_reads == []
     assert result["outcome"] == "pulled"
     assert Path(result["data"]["backup"]).read_text() == "save this edit"
     assert (t.c / "pull.txt").read_text() == "version three"

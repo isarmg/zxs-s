@@ -770,6 +770,34 @@ class WorkspaceBehavior(ServerCase):
             self.assertEqual((Path(restored["backup"]) / "obsolete.txt").read_text(), "v1 obsolete")
             self.assertEqual(private.read_text(), "ignored local content")
 
+    def test_latest_checkout_reads_only_the_container_summary(self):
+        t = self.zxs
+        cid = self.create("/disk1", "report.txt", b"first")["container"]["container_id"]
+        self.append(cid, 1, b"second")
+        requests = []
+
+        def trace(request, _response, _body):
+            if request.command == "GET" and request.path.startswith("/containers"):
+                requests.append(request.path)
+            return True
+
+        summary, detail = f"/containers?ids={cid}", f"/containers/{cid}"
+        with proxy_requests(t.port, trace) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            checked = self.checkout(cid)
+            local = t.b / checked["local"]
+            self.assertEqual(local.read_bytes(), b"second")
+            self.assertEqual(requests, [summary, f"{detail}/versions/2/payload"])
+
+            requests.clear()
+            self.checkout(cid)
+            self.assertEqual(requests, [summary])
+
+            requests.clear()
+            restored = self.checkout(cid, t.b, "--version", 1)
+            self.assertEqual((local.read_bytes(), restored["restored_from"]), (b"first", 1))
+            self.assertEqual(requests, [detail, f"{detail}/versions/1/payload"])
+
     def test_sync_preserves_files_deleted_while_downloading(self):
         t = self.zxs
         pending = {}
