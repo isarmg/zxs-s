@@ -326,17 +326,18 @@ def directory_and_sync(t):
         assert folder_posts == [201, 201], folder_posts
 
     t.cli(t.a, "login", t.endpoint)
-    collision = t.a / "disk1/mixed-names"
-    collision.mkdir()
-    for name in ("Note.txt", "note.txt", "separate.txt"):
-        (collision / name).write_text(name)
+    mixed = t.a / "disk1/mixed-names"
+    mixed.mkdir()
+    names = {"Note.txt", "note.txt", "separate.txt"}
+    for name in sorted(names):
+        (mixed / name).write_text(name)
     with ui(t.a, t.config) as action:
         report = action("commit_directory", directory="disk1/mixed-names")
-    assert report["committed"] == 1, report
-    assert {issue["path"] for issue in report["issues"]} == {
-        "disk1/mixed-names/Note.txt", "disk1/mixed-names/note.txt",
-    }, report
-    assert [item["name"] for item in t.cli(t.a, "ls", "/disk1/mixed-names")["containers"]] == ["separate.txt"]
+    assert report["committed"] == len(names) and not report["issues"], report
+    containers = t.cli(t.a, "ls", "/disk1/mixed-names")["containers"]
+    assert {item["name"] for item in containers} == names
+    for item in containers:
+        assert t.http("GET", f"/containers/{item['container_id']}/versions/1/payload", 200)[0] == item["name"].encode()
 
     local = t.b / "disk1" / path.name
     local.write_bytes(b"unsaved local file")

@@ -215,7 +215,12 @@ class WorkspaceBehavior(ServerCase):
                 self.assertEqual(commit["name"], name)
         self.assertEqual(self.listing(folder="/disk1/abc")["containers"], [ordinary])
 
-        t.http("POST", "/folders", 201, {"folder": "/disk1/occupied.ZIP"})
+        t.http("POST", "/folders", 201, {"folder": "/disk1/distinct.ZIP"})
+        local = t.a / "disk1/distinct"
+        local.mkdir()
+        self.assertEqual(t.cli(t.a, "init-bundle", local), "disk1/distinct.zip")
+
+        t.http("POST", "/folders", 201, {"folder": "/disk1/occupied.zip"})
         local = t.a / "disk1/occupied"
         local.mkdir()
         self.assertIn("已被占用", self.failure(t.a, "init-bundle", local))
@@ -1873,7 +1878,7 @@ class WorkspaceBehavior(ServerCase):
         row, = t.cli(t.b, "status")["entries"]
         self.assertEqual((row["container_id"], row["state"]), (cid, "clean"))
 
-    @skipUnless(os.name == "posix", "requires POSIX directory permissions")
+    @skipUnless(tracing_available(), "requires strace to interrupt publication after backing up the manifest")
     def test_same_name_bundle_retry_uses_the_saved_rules_until_installation(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
@@ -1882,27 +1887,36 @@ class WorkspaceBehavior(ServerCase):
             with self.subTest(unignore=unignore):
                 name = f"interrupted-rules-{unignore}.zip"
                 rules = (b"*.local\n" if unignore else original_rules) + b"# updated rules\n"
-                members = {"!readonly/keep.txt": "existing", "!readonly/new.txt": "new", "report.txt": "remote"}
+                members = {"docs/keep.txt": "existing", "docs/new.txt": "new", "report.txt": "remote"}
                 if unignore:
                     members["private.txt"] = "published"
                 cid = self.create("/disk1", name, bundle_bytes(rules, members))["container"]["container_id"]
                 root = t.b / "disk1" / name
-                blocked = root / "!readonly"
-                blocked.mkdir(parents=True)
-                (blocked / "keep.txt").write_bytes(b"existing")
+                directory = root / "docs"
+                directory.mkdir(parents=True)
+                (directory / "keep.txt").write_bytes(b"existing")
                 manifest = root / ".zxsignore"
                 manifest.write_bytes(original_rules)
                 (root / "report.txt").write_bytes(b"original draft")
                 private_always = root / "kept.local"
                 private_always.write_bytes(b"ignored in both versions")
 
-                blocked.chmod(0o555)
-                try:
-                    if os.access(blocked, os.W_OK):
-                        self.skipTest("can write to a read-only directory")
-                    t.cli(t.b, "commit", root, "--on-conflict", "pull", expected=3)
-                finally:
-                    blocked.chmod(0o755)
+                # Stop after the old manifest has moved, before installation of the new one.
+                command = ["strace", "--kill-on-exit", "-qq", "-e", "trace=renameat2",
+                           "-e", "inject=renameat2:delay_exit=20s", "-P", manifest,
+                           "-o", t.root / "manifest-rename.log",
+                           CLIENT, "--workspace", t.b, "commit", root, "--on-conflict", "pull"]
+                with subprocess.Popen(command, env=t.env, stderr=subprocess.PIPE) as process:
+                    try:
+                        deadline = monotonic() + 15
+                        while manifest.exists():
+                            if process.poll() is not None:
+                                self.fail(process.stderr.read().decode())
+                            self.assertLess(monotonic(), deadline, "manifest was not backed up")
+                            sleep(.01)
+                    finally:
+                        process.kill()
+                        process.wait()
                 self.assertFalse(manifest.exists())
                 def state():
                     return next(row for row in t.cli(t.b, "status")["entries"] if row["container_id"] == cid)
@@ -1925,7 +1939,7 @@ class WorkspaceBehavior(ServerCase):
                     self.assertTrue(draft.is_file())
                     self.assertFalse(manifest.exists())
                     self.assertFalse((backup / draft.name).exists())
-                    self.assertFalse((blocked / "new.txt").exists())
+                    self.assertFalse((directory / "new.txt").exists())
                     preserved = protected.rename(t.root / "saved-private.txt")
 
                 recovered = t.cli(t.b, "checkout", cid, "--backup")
@@ -1940,7 +1954,7 @@ class WorkspaceBehavior(ServerCase):
                     self.assertEqual(protected.read_bytes(), b"published")
                 self.assertEqual(private_always.read_bytes(), b"ignored in both versions")
                 self.assertEqual(manifest.read_bytes(), rules)
-                self.assertEqual((blocked / "new.txt").read_bytes(), b"new")
+                self.assertEqual((directory / "new.txt").read_bytes(), b"new")
                 self.assertEqual(state()["state"], "clean")
 
     def test_sync_updates_clean_file_and_retains_other_local_edit(self):

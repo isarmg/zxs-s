@@ -203,7 +203,7 @@ def session_and_versions(t):
     assert original.read_bytes() == b"abc" and stat.S_IMODE(original.stat().st_mode) == 0o444
     headers = upload_headers(params, version["blake3"])
     t.http("POST", "/containers", 409, b"abc", headers)
-    preflight = t.partial({**params, "name": "DEMO.txt"}, 100_000_000)
+    preflight = t.partial(params, 100_000_000)
     try:
         assert preflight.getresponse().status == 409
     finally:
@@ -770,7 +770,9 @@ def folder_lifecycle(t):
     t.cli(t.a, "rmdir", "/disk1/Tree/Empty/Deeper")
     assert (tree / "Empty").is_dir()
     t.cli(t.a, "mkdir", "/disk1/Tree/Nested")
-    t.cli(t.a, "mkdir", "/disk1/tree/conflict", expected=3)
+    t.cli(t.a, "mkdir", "/disk1/tree/Sibling")
+    t.cli(t.a, "mv-folder", "/disk1/Tree", "/disk1/tree", expected=3)
+    t.cli(t.a, "rmdir", "/disk1/tree", "--recursive")
     for name in ("beta.txt", "Alpha.txt", "v000001", "Zulu.txt"):
         source = t.a / name
         source.write_text(name)
@@ -826,7 +828,7 @@ def folder_lifecycle(t):
         cursor = page["next_cursor"]
         if cursor is None:
             break
-    assert names == ["Alpha.txt", "beta.txt", "v000001", "Zulu.txt"]
+    assert names == ["Alpha.txt", "Zulu.txt", "beta.txt", "v000001"]
     t.cli(t.a, "rmdir", "/disk2/Moved/Library", expected=3)
     t.cli(t.a, "rmdir", "/disk2/Moved/Library", "--recursive")
     assert not (t.data / "disk2/Moved/Library").exists()
@@ -1144,7 +1146,8 @@ def main():
             for name in ("empty.txt", "PHOTO.JPG"):
                 t.cli(imported, "commit", f"disk1/导入/{name}")
             assert (t.data / "disk1/导入/Enclosed/Empty").is_dir()
-            photo = t.cli(t.a, "ls", "/disk1/导入", "--q", "photo")["containers"][0]
+            assert t.cli(t.a, "ls", "/disk1/导入", "--q", "photo")["containers"] == []
+            photo, = t.cli(t.a, "ls", "/disk1/导入", "--q", "PHOTO")["containers"]
             photo_path = t.path(photo) / "v000001/PHOTO.JPG"
             assert photo_path.read_bytes() == b"image"
             cid = payload_and_recycle(t, cid)

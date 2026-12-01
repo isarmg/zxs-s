@@ -4538,7 +4538,7 @@ test("batch completion runs a queued workspace search only once", { timeout: 30_
     await page.getByText("已提交 1 项。", { exact: true }).waitFor();
     await button(match).waitFor();
     await page.waitForFunction(() => !document.getElementById("table").hasAttribute("aria-busy"));
-    assert.deepEqual(requests("search_workspace"), [{ action: "search_workspace", query: "localplan" }]);
+    assert.deepEqual(requests("search_workspace"), [{ action: "search_workspace", query: "LocalPlan" }]);
     assert.equal(await search.inputValue(), "LocalPlan");
     assert.equal(await page.locator("#crumbs [aria-current=location]").textContent(), "资料");
   } finally {
