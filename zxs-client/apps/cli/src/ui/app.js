@@ -114,13 +114,12 @@ async function load(append = false, version = getDialogVersion(), { background =
     const selected = containers?.find(item => item.container_id === state.selectedFile?.container_id);
     if (state.selectedFile && !fileRow(state.selectedFile.container_id)) closeDetail();
     else if (selected && selected.latest_version !== state.selectedFile.latest_version) {
-      await detail(selected.container_id, false, true);
+      closeDetail(false, selected);
+      await detail(selected.container_id, false, true, version, { background });
     } else renderSelection(selected);
     return true;
   } catch (error) {
-    if (!current() || error.status === 401) {
-      return;
-    }
+    if (!current() || error.status === 401) return;
     if (version !== null) report(error.message, version);
     const invalidFolder = error.status === 404 || (error.code === "remote_conflict" && !append && !q && !tag);
     if (invalidFolder && state.view === "files" && state.folder !== "/") {
@@ -264,11 +263,11 @@ function loadView(view, folder, cursor, q, tag) {
 }
 
 async function detail(id, focus = false, fromList = false, version = getDialogVersion(), { background = false } = {}) {
-  if (fromList || (state.selectedFile && state.selectedFile.container_id !== id)) closeDetail();
+  if (state.selectedFile && state.selectedFile.container_id !== id) closeDetail();
   const request = ++state.detailRequest;
   const currentRow = () => request === state.detailRequest && state.view === "files" ? fileRow(id) : undefined;
   const data = await api("detail", { id }, getTarget(), { recoverAfterCurrentDialog: background }).catch(error => {
-    if (!fromList && error.status !== 404 && currentRow()) throw error;
+    if (error.status !== 404 && currentRow()) throw error;
   });
   const title = currentRow()?.querySelector(".file-link").title;
   if (!title) return;
@@ -281,12 +280,12 @@ async function detail(id, focus = false, fromList = false, version = getDialogVe
   if (focus) $("details").focus({ preventScroll: true });
 }
 
-function closeDetail(restoreFocus = false) {
+function closeDetail(restoreFocus = false, selection = null) {
   const id = state.selectedFile?.container_id;
   ++state.detailRequest;
   $("details").hidden = true;
   $("detail-content").replaceChildren();
-  renderSelection(null);
+  renderSelection(selection);
   if (restoreFocus && id) fileRow(id)?.querySelector(".file-link").focus({ preventScroll: true });
 }
 

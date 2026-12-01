@@ -1085,6 +1085,51 @@ test("refresh updates the selected version and closes details for moved or recyc
   assert.ok(await page.getByRole("dialog").isHidden());
 });
 
+test("refresh preserves the selected file when loading its new history temporarily fails", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance } = fixture;
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const name = "原件.txt";
+  const button = name => page.getByRole("button", { name, exact: true });
+  const file = page.locator("#rows").getByRole("button", { name, exact: true });
+  const row = page.getByRole("row").filter({ has: button(name) });
+  const history = fileDetails(page, name);
+  const current = history.locator(".version[data-current=true]");
+  const dialog = page.getByRole("dialog");
+  const message = "fixture current history temporarily unavailable";
+  const refresh = button("刷新");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await file.click();
+  await current.getByText("v1", { exact: true }).waitFor();
+
+  await fixture.updateOriginal("new published version");
+  let rejectDetail = true;
+  await page.route("**/api", route => {
+    if (!rejectDetail || route.request().postDataJSON().action !== "detail") return route.continue();
+    rejectDetail = false;
+    return route.fulfill({ status: 502, json: { message } });
+  });
+
+  await refresh.click();
+  await row.getByText("v2", { exact: true }).waitFor();
+  await page.waitForFunction(() => !document.getElementById("refresh").disabled);
+  assert.equal(rejectDetail, false);
+  assert.equal(await file.getAttribute("aria-current"), "true");
+  assert.ok(await page.locator("#details").isHidden(), "do not leave stale version actions available");
+  await dialog.getByRole("alert").getByText(message).waitFor();
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+
+  await refresh.click();
+  await current.getByText("v2", { exact: true }).waitFor();
+  assert.equal(await file.getAttribute("aria-current"), "true");
+  assert.equal(await page.locator("#crumbs [aria-current=location]").textContent(), "资料");
+  assert.ok(await dialog.isHidden());
+});
+
 test("opening a stale file row refreshes the listing after a move or recycle", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
