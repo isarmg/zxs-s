@@ -5978,9 +5978,12 @@ test("a move before the confirmed upload arrives asks again without retrying the
 async function checkFirstCommitConfirmation(t, { choice, change, batch = false }) {
   const serverRequests = [];
   const fixture = await startFixture(t, {
-    observeServer: request => serverRequests.push({
-      route: request.method + " " + request.url.split("?")[0], params: uploadParams(request),
-    }),
+    observeServer(request) {
+      const url = new URL(request.url, "http://localhost");
+      const ids = url.searchParams.get("ids");
+      const path = ids ? url.pathname + "?ids=" + ids : url.pathname;
+      serverRequests.push({ route: request.method + " " + path, params: uploadParams(request) });
+    },
   });
   const { browser, entrance, folder, mirror, source, data } = fixture;
   const list = async () => (await fixture.cliAsync(mirror, "ls", "/" + folder)).containers;
@@ -6058,7 +6061,7 @@ async function checkFirstCommitConfirmation(t, { choice, change, batch = false }
     assert.equal(await readFile(result.data.backup, "utf8"), draft);
     assert.equal(await readFile(local, "utf8"), "published content");
     assert.equal((await list())[0].latest_version, 1);
-    assert.deepEqual(requests, ["GET /containers", "GET /containers/" + file.container_id,
+    assert.deepEqual(requests, ["GET /containers", "GET /containers?ids=" + file.container_id,
       "GET /containers/" + file.container_id + "/versions/1/payload"]);
   } else if (choice === "append") {
     assert.equal(result.data.container.container_id, file.container_id);
