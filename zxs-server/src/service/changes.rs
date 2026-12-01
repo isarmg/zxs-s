@@ -3,10 +3,23 @@ use crate::{domain::FolderMove, store::Layout};
 use super::{
     Change, Container, ContainerId, ContainerPage, Detail, Error, File, Filter, Patch,
     RecycleFilter, RecycleId, RecycleInfo, RecyclePage, Recycled, Restore, Result, State, Store,
-    Version, VersionNum, hex, new_tx_id, now, random, sort_tags, uploads::check_expected,
+    Version, VersionNum, hex, invalid, new_tx_id, now, random, sort_tags, uploads::check_expected,
 };
 
 impl State {
+    fn check_snapshot(&self, previous: &Container, message: &str) -> Result<()> {
+        let current = self.container(&previous.id)?;
+        if current.folder != previous.folder || current.name != previous.name {
+            Err(Error::PathChanged(message.into()))
+        } else if current.latest_version != previous.latest_version {
+            Err(Error::VersionChanged(message.into()))
+        } else if current != *previous {
+            Err(Error::Conflict(message.into()))
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn list(&self, filter: &Filter) -> Result<ContainerPage> {
         self.healthy()?;
         self.db.containers(filter)
@@ -37,21 +50,29 @@ impl State {
     }
 
     pub fn patch(&self, id: &ContainerId, patch: Patch) -> Result<Container> {
-        if patch.tags.is_some() && (patch.name.is_some() || patch.folder.is_some()) {
-            return Err(super::invalid(
-                "rename and tag changes are separate operations",
-            ));
+        let moving = patch.name.is_some() || patch.folder.is_some();
+        if moving && patch.tags.is_some() {
+            return Err(invalid("rename and tag changes are separate operations"));
+        }
+        if moving != patch.expected_path.is_some() {
+            return Err(invalid("expected_path must accompany a path change"));
         }
         let tx_id = new_tx_id()?;
         let (previous, mut container, movement, write) = self.read_publication(|| {
             let previous = self.container(id)?;
+            let from = previous.folder.child(previous.name.as_str())?;
+            if patch.expected_path.is_some_and(|expected| expected != from) {
+                return Err(Error::PathChanged(format!(
+                    "container path changed to {from}"
+                )));
+            }
             let mut container = previous.clone();
             container.folder = patch.folder.unwrap_or(container.folder);
             container.name = patch.name.unwrap_or(container.name);
             container.tags = patch.tags.map_or(container.tags, sort_tags);
             self.available((&container.folder, &container.name), Some(&previous), false)?;
             let movement = FolderMove {
-                from: previous.folder.child(previous.name.as_str())?,
+                from,
                 to: container.folder.child(container.name.as_str())?,
             };
             let write = self.writes.admit(&tx_id, &[&movement.from, &movement.to])?;
@@ -70,11 +91,7 @@ impl State {
             Store::prepare_copy(copied, &self.indexed_history(&previous)?, &container.id)
         });
         self.publish(write, || {
-            if self.container(id)? != previous {
-                return Err(Error::Conflict(
-                    "container changed during move preparation".into(),
-                ));
-            }
+            self.check_snapshot(&previous, "container changed during move preparation")?;
             prepared?;
             self.available((&container.folder, &container.name), Some(&previous), false)?;
             let change = Change::Patch {
@@ -113,11 +130,7 @@ impl State {
         let _stage = self.store.stage_recycle(&entry.recycle_disk, &tx_id)?;
         let prepared = self.store.prepare_archive(&tx_id, &entry, &history);
         self.publish(write, || {
-            if self.container(id)? != *container {
-                return Err(Error::Conflict(
-                    "container changed during recycle preparation".into(),
-                ));
-            }
+            self.check_snapshot(container, "container changed during recycle preparation")?;
             prepared?;
             let change = Change::Recycle {
                 source: container.folder.clone(),

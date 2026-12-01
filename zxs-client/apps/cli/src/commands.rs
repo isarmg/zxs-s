@@ -67,12 +67,19 @@ pub(crate) enum Command {
     Detail {
         id: ContainerId,
     },
+    #[command(group(clap::ArgGroup::new("path_edit").args(["folder", "name"]).multiple(true)))]
     Patch {
         id: ContainerId,
         #[arg(long)]
         folder: Option<FolderPath>,
         #[arg(long)]
         name: Option<FileName>,
+        #[arg(
+            long,
+            requires = "path_edit",
+            help = "Full path observed before the move or rename"
+        )]
+        expected_path: Option<FolderPath>,
         #[arg(long, value_delimiter = ',', conflicts_with_all = ["folder", "name"])]
         tags: Option<Vec<String>>,
         #[arg(long, conflicts_with_all = ["tags", "folder", "name"])]

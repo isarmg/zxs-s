@@ -101,8 +101,9 @@ test("retrying folder deletion shows its receipt when refreshing the list fails"
 
   const refused = operation("delete_folder", 409);
   await confirm.click();
-  await refused;
-  await dialog.getByRole("alert").getByText(/folder is not empty/).waitFor();
+  assert.equal((await (await refused).json()).reason, "folder_not_empty");
+  await dialog.getByRole("alert").getByText(/递归/).waitFor();
+  assert.equal(await dialog.getByRole("checkbox").isChecked(), false);
   assert.deepEqual(fixture.cli(mirror, "recycle", "ls").entries, []);
   await dialog.getByRole("checkbox").check();
 
@@ -160,6 +161,39 @@ test("a stale workspace deletion asks again before recycling the newer version",
   assert.deepEqual([tracked.path, tracked.state, tracked.version], [folder + "/" + name, "missing", 1]);
 });
 
+test("unclassified deletion conflicts preserve the server message and do not request a newer version", { timeout: 30_000 }, async t => {
+  const requests = [];
+  let reason;
+  const fixture = await startFixture(t, { observeServer(request, response) {
+    if (!request.url.startsWith("/containers")) return;
+    requests.push([request.method, request.url]);
+    if (request.method === "DELETE") {
+      response.writeHead(409, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ code: "conflict", reason, message: "fixture conflict " + (reason ?? "unclassified") }));
+    }
+  } });
+  const { browser, entrance, folder, mirror } = fixture;
+  const { containers: [file] } = await fixture.cliAsync(mirror, "ls", "/" + folder);
+  await fixture.cliAsync(mirror, "checkout", file.container_id);
+  await rm(join(mirror, folder, file.name));
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href);
+  await button("工作区").click();
+  await button("disk0").click();
+  await button("资料").click();
+  await button("同步删除").click();
+  for (reason of [undefined, "unknown_conflict"]) {
+    requests.length = 0;
+    await dialog.getByRole("button", { name: "移入回收站", exact: true }).click();
+    await dialog.getByRole("alert").getByText("HTTP 409: fixture conflict " + (reason ?? "unclassified"), { exact: true }).waitFor();
+    assert.ok(await dialog.getByText(/回收服务器上的 v1/).isVisible());
+    assert.deepEqual(requests, [["DELETE", "/containers/" + file.container_id + "?expected_version=1"]]);
+  }
+});
+
 test("sync deletion reports a file restored locally while confirmation is open", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror } = fixture;
@@ -175,7 +209,7 @@ test("sync deletion reports a file restored locally while confirmation is open",
   const dialog = page.getByRole("dialog");
   const details = [];
   page.on("request", request => {
-    if (request.url().endsWith("/api") && request.postDataJSON().action === "detail") details.push(request);
+    if (request.url().endsWith("/api") && ["summary", "detail"].includes(request.postDataJSON().action)) details.push(request);
   });
   await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
   await button("工作区").click();

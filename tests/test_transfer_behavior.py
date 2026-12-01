@@ -157,7 +157,8 @@ class TransferBehavior(ServerCase):
                     nonlocal moved
                     if not moved and request.command == "GET" and request.path == f"/containers?ids={cid}":
                         self.assertEqual(reply.status, 200)
-                        t.http("PATCH", remote, 200, {"folder": "/disk1/Moved", "name": name.upper()})
+                        t.http("PATCH", remote, 200,
+                               {"expected_path": f"/disk1/{name}", "folder": "/disk1/Moved", "name": name.upper()})
                         moved = True
                     return True
 

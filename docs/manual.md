@@ -31,7 +31,7 @@
 | `init-bundle [本地目录]` | 在已登记数据盘下将目录初始化为 ZIP 目录包：缺少 `.zip` 后缀时原地补齐并写入 `.zxsignore`（已有 `.zip`/`.ZIP` 保留原拼写），返回改名后的工作区相对路径。禁止在已有目录包内嵌套创建，忽略与独立追踪项重叠的手工 `.zxsignore`。 |
 | `sync-delete <本地路径> [--expected-version <N>]` / `untrack <本地路径>` | `sync-delete` 带版本保护将本地已删追踪项对应的远端容器移入回收站；`untrack` 仅解除本机追踪记录（如远端已删时保留本地原文件）。 |
 | `mkdir <目录>` / `mv-folder <原> <新>` / `rmdir <目录> [--recursive]` | 创建空目录、移动目录树（仅同盘时自动跟随干净的本地追踪项；跨盘保留原件，已有工作区索引时提示同步目标目录）、删除空目录（加 `--recursive` 将子树内所有容器移入回收站）。 |
-| `detail <id>` / `patch <id>` | `detail` 查看容器详情与历史版本；`patch` 用 `--folder`、`--name` 改路径，或用 `--tags`、`--clear-tags` 改标签；两类选项分开提交。 |
+| `detail <id>` / `patch <id>` | `detail` 查看容器详情与历史版本；`patch` 用 `--folder`、`--name` 改路径，或用 `--tags`、`--clear-tags` 改标签。脚本可加 `--expected-path <完整原路径>`，将移动或改名限定在此前确认的位置。 |
 | `recycle ls [--cursor <游标>] [--limit <条数>]` / `recycle move <id>` / `restore <回收ID> --folder <目录> [--name <名>]` / `recycle purge <回收ID \| --all>` | 查看在线回收盘记录、将容器移入回收站、还原到指定在线数据盘目录（分配新容器 ID，保留本地旧追踪项），或彻底清理单条/全部在线回收记录。 |
 
 文件详情有两版或以上时，可在桌面网页选择「裁剪历史」，可指定最早保留版本或保留最近几版。确认前会列出实际删除和保留的范围；服务器版本发生变化时，刷新后重新确认。裁剪只删除服务器旧版本，本地文件和未提交修改不受影响。
@@ -54,7 +54,7 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 - **启动与接盘**：读取已登记盘的 `.zxs/disk.toml`。在线盘集合未变、索引完整且上次发布已结束时，直接使用索引；盘集合变化或索引丢失时重建。用 `sync-disks` 登记已准备的新盘；有新盘时先重建在线盘索引，再保存登记。停服期间手工更改过盘内文件，须先运行 `rebuild-index`。
 - **移动与回收**：同盘改名只改路径，容器 ID 和更新时间不变。跨盘先校验并发布完整目标，再移开源；跨盘目标和还原的容器使用新 ID，历史与标签保留。回收项有独立 ID。断电留下两份完整副本时两份都保留。
 - **异常恢复**：发布前将所涉磁盘 ID 写入 `<DATA_DIR>/.zxs/inflight/dirty`。磁盘同步及索引提交后清除标记。若标记仍在，先接回列出的原盘，再启动；服务端按正式目录重建索引、移走已裁剪的旧版并清理暂存，不重放旧操作。追加版本已正式落盘但指针未更新时，校验连续版本的元数据、大小和权限后推进指针；缺号、缺失或不完整会报错。全量正文哈希检查请用 `verify`。
-- **版本升级**：先服务端，后客户端。v0.1.17 恢复了 v0.1.16 之前的 HTTP 协议。从 v0.1.16 升级时请一并更新所有客户端，自建客户端请按下方接口表调用。此次协议恢复沿用 v0.1.16 的磁盘和工作区格式。若 `.zxs/inflight/` 中留有旧版未完成记录（`*.json` 或 `*.items`），先用旧版运行 `rebuild-index` 并正常停服。新版不会处理这些记录，请勿手动删除。跨布局升级还须确认容器、版本和回收批次元数据均为各自目录下的 `.zxs` JSON 文件。
+- **版本升级**：升级到 v0.2.0 时，先停服更新服务端，并一并更新所有客户端。v0.2.0 沿用 v0.1.17 的磁盘和工作区格式。自建客户端修改容器路径时须传入确认过的原路径，并能处理下表列出的冲突响应。若 `.zxs/inflight/` 中留有旧版未完成记录（`*.json` 或 `*.items`），先用旧版运行 `rebuild-index` 并正常停服。新版不会处理这些记录，请勿手动删除。跨布局升级还须确认容器、版本和回收批次元数据均为各自目录下的 `.zxs` JSON 文件。
 
 ---
 
@@ -80,6 +80,8 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 
 ## 四、HTTP/1.1 通信契约速查
 
+服务端在发布时核对写入条件，客户端负责根据回执更新工作区。 [服务端操作流程图](server-flow.png)
+
 服务端使用明文 HTTP，只部署在可信局域网内，或通过 VPN 访问。除 `POST /sessions` 外，所有请求均通过 `Authorization: Bearer <token>` 鉴权（禁止 URL 传参）。服务端仅在进程内存中保存令牌摘要；重启后客户端收到 `401` 会使用本机保存的口令自动重登续接，仅在执行 `reset-password` 或主动登出后需重新输入口令。
 
 流式上传请求体为 `application/octet-stream`，必带 `Content-Length`（支持 `0` 字节空文件）与 `Zxs-Params`（无填充 Base64URL 编码的 UTF-8 JSON），可选附带 `Zxs-Blake3` 声明正文哈希，支持 `Expect: 100-continue` 预检。桌面客户端发送完正文后，最多等 5 分钟接收发布回执的响应头。上传成功但响应丢失时，客户端重试核对远端最新 `latest_blake3`，内容一致直接认领。
@@ -90,13 +92,32 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 | `DELETE /sessions/current` | 销毁当前内存会话 → `204`。 |
 | `POST /containers` | 上传首版。`Zxs-Params` 包含 `folder`、`name`，可选 `tags` 和 `require_folder`。`require_folder` 默认为 `false`，设为 `true` 时在受理和发布时都要求目标目录存在且拼写一致。成功返回 `201` 和 `{container, version}`。 |
 | `POST /containers/{id}/versions` | 追加新版。`Zxs-Params` 包含 `expected_version`，可选 `expected_path`。桌面客户端发送已确认的完整路径，文件移动或改名时返回 `409`。成功返回 `201` 和 `{container, version}`。 |
-| `PATCH /containers/{id}` | JSON 传 `folder`、`name` 改路径，或传 `tags` 改标签。两类字段混用返 `400`。成功返回容器摘要；同盘保留原 ID，跨盘返回新 ID。 |
+| `PATCH /containers/{id}` | 移动或改名时传 `folder`、`name` 中的一项或两项，并必填 `expected_path`（已确认的完整原路径，含文件名）。修改标签时只传 `tags`，空数组清空标签。路径修改缺少原路径、标签请求携带原路径或混用两类修改，均返回 `400`。成功返回容器摘要，同盘保留原 ID，跨盘返回新 ID。 |
 | `POST /containers/{id}/prune` | JSON 必填 `first_retained_version`、`expected_latest_version`、`expected_first_retained_version`，均为正整数。只删除首保留版之前的版本，必留最新版。成功或最新版未变且已到同一边界返 `204`；请求边界无效返 `400`，容器不存在返 `404`，预期与当前历史不符返 `409`。 |
-| `GET /containers` | 支持 `folder`、`recursive`、`tag`、`q`、`cursor`、`limit` 分页查询（含 `latest_blake3`）；或单独传逗号分隔 `ids` 批量查询最多 100 项。 |
-| `GET /containers/{id}` | 返回 `container` 与升序排列的 `versions` 列表（含每版 `size` 与 `blake3`）。 |
+| `GET /containers` | 支持 `folder`、`recursive`、`tag`、`q`、`cursor`、`limit` 分页查询（含 `latest_blake3`）；或单独传逗号分隔 `ids` 查询最多 100 项。普通最新版检出用 `?ids=<id>` 取得单个摘要，按 `latest_version` 下载并核对 `latest_blake3`。 |
+| `GET /containers/{id}` | 返回 `container` 与升序排列的 `versions` 列表（含每版 `size` 与 `blake3`）。查看历史、指定版本检出和恢复中断检出使用此接口选取并核对版本。 |
 | `GET` \| `HEAD /containers/{id}/versions/{version}/payload` | `HEAD` 返回完整原件的头部，忽略 `Range`；`GET` 支持单区间（非法区间返 `416`）。成功响应为 `application/octet-stream` 并附强 BLAKE3 `ETag`；`If-Range` 不匹配时返回完整原件。 |
 | `DELETE /containers/{id}` | 移入回收站（可选 `expected_version`）→ 返回 `{recycle, recycle_disk, container}`。 |
 | `GET /recycle` | 支持 `cursor`、`limit`，返回当前在线回收盘上的 `entries` 与 `next_cursor`。 |
 | `POST /recycle/{id}/restore` | JSON 必填 `folder`、可选 `name` → 返回还原后的容器摘要，分配新容器 ID，保留历史与标签。 |
 | `DELETE /recycle/{id}` \| `DELETE /recycle` | 彻底删除单条回收记录，或清空当前所有在线回收盘。 |
-| `GET` \| `POST` \| `PATCH` \| `DELETE /folders` | `GET ?folder=<路径>[&recursive=true]` 列目录（`/` 列在线数据盘）；`POST {folder}` 创建；`PATCH {from,to}` 移动（跨盘时子树内各容器分配新 ID）；`DELETE ?folder=<路径>[&recursive=true]` 删除空目录或递归回收子树。 |
+| `GET` \| `POST` \| `PATCH` \| `DELETE /folders` | `GET ?folder=<路径>[&recursive=true]` 列目录（`/` 列在线数据盘）；`POST {folder}` 创建；`PATCH {from,to}` 移动（跨盘时子树内各容器分配新 ID）；`DELETE ?folder=<路径>[&recursive=true]` 删除空目录或递归回收子树。跨盘整树移动先复制、校验并发布目标，递归回收先发布全部回收项，再移除源树。 |
+
+**处理写入冲突**
+
+例如，用户看到容器位于 `/disk1/资料/初稿.txt`，希望将其更名为 `定稿.txt`。自建客户端向 `PATCH /containers/{id}` 发送以下 JSON，`expected_path` 取自用户确认时看到的摘要。
+
+```json
+{"name":"定稿.txt","expected_path":"/disk1/资料/初稿.txt"}
+```
+
+命令行可执行 `zxs-cli patch <id> --name 定稿.txt --expected-path /disk1/资料/初稿.txt`。省略 `--expected-path` 时，CLI 在本次路径修改前按 ID 读取摘要，自动填入当时的完整原路径。桌面网页使用打开编辑对话框时所选行的路径。如果其他客户端随后移动了文件，刷新列表并核对新位置后再提交。仅改标签时直接发送标签集合。
+
+HTTP `409` 的 JSON 响应包含 `code` 与 `message`，部分冲突另含 `reason`。客户端可以按下表处理。缺少 `reason` 或遇到未知值时，按通用冲突显示 `message`。
+
+| `reason` | 客户端处理 |
+| --- | --- |
+| `path_changed` | 重新读取容器位置并请用户确认新位置，再决定是否提交修改。 |
+| `version_changed` | 重新读取最新版号或历史范围，让用户核对追加、回收或裁剪的依据。 |
+| `target_occupied` | 刷新目标目录，提示另选位置或名称。 |
+| `folder_not_empty` | 展示目录内容。用户确认回收整棵子树后，才发送带 `recursive=true` 的删除请求。 |

@@ -121,7 +121,7 @@ fn strict_upload_will_not_recreate_an_indexed_directory_missing_from_disk() -> R
     fs::write(&physical, b"existing entry")?;
     assert!(matches!(
         state.begin_upload(&intent, headers()),
-        Err(Error::Conflict(_))
+        Err(Error::TargetOccupied(_))
     ));
     assert_eq!(fs::read(&physical)?, b"existing entry");
     fs::remove_file(&physical)?;
@@ -131,7 +131,7 @@ fn strict_upload_will_not_recreate_an_indexed_directory_missing_from_disk() -> R
     fs::write(parent, b"non-directory ancestor")?;
     assert!(matches!(
         state.begin_upload(&intent, headers()),
-        Err(Error::Conflict(_))
+        Err(Error::TargetOccupied(_))
     ));
     assert_eq!(fs::read(parent)?, b"non-directory ancestor");
     fs::remove_file(parent)?;
@@ -377,6 +377,7 @@ fn path_only_tags_only_and_compare_and_prune_are_distinct_changes() -> Result<()
     fixture(&store, &c, 4)?;
     let state = boot(&store, false)?;
     let mixed = Patch {
+        expected_path: None,
         folder: None,
         name: Some(FileName::parse("new")?),
         tags: Some(vec![TagName::parse("tag")?]),
@@ -385,6 +386,7 @@ fn path_only_tags_only_and_compare_and_prune_are_distinct_changes() -> Result<()
     let renamed = state.patch(
         &c.id,
         Patch {
+            expected_path: Some(c.folder.child(c.name.as_str())?),
             folder: None,
             name: Some(FileName::parse("renamed")?),
             tags: None,
@@ -401,7 +403,7 @@ fn path_only_tags_only_and_compare_and_prune_are_distinct_changes() -> Result<()
     };
     assert!(matches!(
         state.prune(&c.id, p(3, 1, 3)?),
-        Err(Error::Conflict(_))
+        Err(Error::VersionChanged(_))
     ));
     assert!(matches!(
         state.prune(&c.id, p(5, 1, 4)?),
@@ -411,7 +413,7 @@ fn path_only_tags_only_and_compare_and_prune_are_distinct_changes() -> Result<()
     state.prune(&c.id, p(3, 1, 4)?)?;
     assert!(matches!(
         state.prune(&c.id, p(4, 1, 4)?),
-        Err(Error::Conflict(_))
+        Err(Error::VersionChanged(_))
     ));
     state.prune(&c.id, p(4, 3, 4)?)?;
     assert_eq!(state.detail(&c.id)?.versions.len(), 1);

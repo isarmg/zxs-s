@@ -41,6 +41,9 @@ enum Action {
     Detail {
         id: ContainerId,
     },
+    Summary {
+        id: ContainerId,
+    },
     Prune {
         id: ContainerId,
         prune: Prune,
@@ -237,6 +240,7 @@ fn with_remote(remote: &Remote, root: &Path, action: Action) -> Result<Value> {
         }
         Action::List { filter } => serialize(Catalog::open(remote, root)?.list(&filter)?),
         Action::Detail { id } => serialize(remote.detail(&id)?),
+        Action::Summary { id } => serialize(remote.summary(&id)?),
         Action::Prune { id, prune } => serialize(remote.prune(&id, &prune)?),
         Action::RecycleList { filter } => serialize(Catalog::open(remote, root)?.recycle(&filter)?),
         _ => Err(invalid("unsupported UI action")),

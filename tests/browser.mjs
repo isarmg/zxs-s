@@ -1302,6 +1302,51 @@ test("stale file recycle refreshes the Files list and keeps the original warning
 test("stale file rename refreshes the Files list and keeps the user's draft", { timeout: 30_000 },
   t => checkStaleFilesMutation(t, true));
 
+test("rename uses the path shown when the dialog opened and CLI only looks up an omitted path", { timeout: 30_000 }, async t => {
+  const traffic = [];
+  const fixture = await startFixture(t, { observeServer(request) {
+    if (request.url.startsWith("/containers")) traffic.push(request.method + " " + request.url);
+  } });
+  const { browser, entrance, folder, mirror } = fixture;
+  const { containers: [file] } = await fixture.cliAsync(mirror, "ls", "/" + folder);
+  const id = file.container_id, oldPath = file.folder + "/" + file.name;
+  const change = (...args) => fixture.cliAsync(mirror, "patch", id, ...args);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href);
+  await button("disk0").click();
+  await button("资料").click();
+  await button("移动或重命名文件").click();
+  const draft = "待保存.txt", newer = "其他人已改名.txt";
+  const name = dialog.getByRole("textbox", { name: "名称" });
+  await name.fill(draft);
+
+  const patch = "PATCH /containers/" + id;
+  traffic.length = 0;
+  await change("--name", newer);
+  assert.deepEqual(traffic.splice(0), ["GET /containers?ids=" + id, patch]);
+  const reply = page.waitForResponse(result => result.url().endsWith("/api") && result.request().postDataJSON().action === "patch");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  const rejected = await reply;
+  assert.equal(rejected.status(), 409);
+  assert.deepEqual(rejected.request().postDataJSON().patch, { name: draft, expected_path: oldPath });
+  assert.equal((await rejected.json()).reason, "path_changed");
+  await dialog.getByRole("alert").getByText(/刷新/).waitFor();
+  assert.equal(await name.inputValue(), draft);
+  assert.deepEqual(traffic.splice(0), [patch]);
+
+  await assert.rejects(change("--name", draft, "--expected-path", oldPath), { code: 3, stderr: /刷新/ });
+  assert.deepEqual(traffic.splice(0), [patch]);
+  const tagged = await change("--tags", "归档");
+  assert.deepEqual([tagged.name, tagged.tags], [newer, ["归档"]]);
+  assert.deepEqual(traffic.splice(0), [patch]);
+  const renamed = await change("--name", draft, "--expected-path", file.folder + "/" + newer);
+  assert.equal(renamed.name, draft);
+  assert.deepEqual(traffic.splice(0), [patch]);
+});
+
 async function checkDismissedRename(t, scenario) {
   const fixture = await startFixture(t);
   const { browser, entrance, endpoint, folder, source } = fixture;
@@ -1331,7 +1376,11 @@ async function checkDismissedRename(t, scenario) {
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
     const { status, body } = await response;
     assert.equal(status, stale ? 404 : 409);
-    if (!stale) assert.equal(body.code, "remote_conflict");
+    if (!stale) {
+      assert.equal(body.code, "remote_conflict");
+      assert.equal(body.reason, "target_occupied");
+      assert.match(body.message, /名称|改名/);
+    }
     if (scenario === "dialog") await page.keyboard.press("Escape");
     else await dialog.getByRole("button", { name: "关闭", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
@@ -1630,7 +1679,8 @@ test("a stale rename after a third-party cross-disk move preserves both copies",
   assert.equal((await rejected).status(), 404);
   await dialog.getByRole("alert").getByText(/container not found/).waitFor();
   assert.equal(await nameField.inputValue(), name);
-  assert.deepEqual(requests("patch"), [{ action: "patch", id: file.container_id, patch: { name } }]);
+  assert.deepEqual(requests("patch"), [{ action: "patch", id: file.container_id,
+    patch: { name, expected_path: file.folder + "/" + file.name } }]);
   assert.deepEqual(fixture.list("/" + folder), []);
   const [current] = fixture.list(destination);
   assert.deepEqual([current.container_id, current.name, current.latest_version], [moved.container_id, file.name, 1]);
@@ -2048,7 +2098,7 @@ test("a delayed file rename keeps the selected file and pagination in another di
     assert.ok(await history.isVisible());
     assert.equal(await row("b.txt").getAttribute("aria-current"), "true");
     assert.equal(requests("list").length, lists);
-    assert.deepEqual(requests("patch").map(request => request.patch), [{ name: renamed }]);
+    assert.deepEqual(requests("patch").map(request => request.patch), [{ name: renamed, expected_path: file.folder + "/" + file.name }]);
     await more.click();
     await row("c.txt").waitFor();
     assert.ok(await history.isVisible());
@@ -2171,7 +2221,7 @@ async function checkFileRenameReceipt(t, switchWorkspace) {
       assert.equal(await dialog.getByRole("textbox", { name: "服务器地址" }).inputValue(), endpoint);
       await page.locator("#notice").getByText("已保存。", { exact: true }).waitFor();
     }
-    assert.deepEqual(requests("patch").map(request => request.patch), [{ name: renamed }]);
+    assert.deepEqual(requests("patch").map(request => request.patch), [{ name: renamed, expected_path: file.folder + "/" + file.name }]);
   } finally {
     release();
     await page.unrouteAll({ behavior: "wait" });
@@ -4207,7 +4257,8 @@ test("IME confirmation and cancellation keys keep the rename dialog draft", { ti
   await name.press("Enter");
   await dialog.waitFor({ state: "hidden" });
   await button("正常保存.txt").waitFor();
-  assert.deepEqual(requests("patch"), [{ action: "patch", id: file.container_id, patch: { name: "正常保存.txt" } }]);
+  assert.deepEqual(requests("patch"), [{ action: "patch", id: file.container_id,
+    patch: { name: "正常保存.txt", expected_path: file.folder + "/" + file.name } }]);
   assert.equal(fixture.list("/" + folder)[0].name, "正常保存.txt");
 });
 
@@ -5974,7 +6025,10 @@ test("a move before the confirmed upload arrives asks again without retrying the
 async function checkFirstCommitConfirmation(t, { choice, change, batch = false }) {
   const serverRequests = [];
   const fixture = await startFixture(t, {
-    observeServer: request => serverRequests.push(request.method + " " + request.url.split("?")[0]),
+    observeServer(request) {
+      const url = new URL(request.url, "http://localhost");
+      serverRequests.push(request.method + " " + (url.searchParams.has("ids") ? request.url : url.pathname));
+    },
   });
   const { browser, entrance, folder, mirror, source, data } = fixture;
   const list = async () => (await fixture.cliAsync(mirror, "ls", "/" + folder)).containers;
@@ -6050,7 +6104,7 @@ async function checkFirstCommitConfirmation(t, { choice, change, batch = false }
     assert.equal(await readFile(result.data.backup, "utf8"), draft);
     assert.equal(await readFile(local, "utf8"), "published content");
     assert.equal((await list())[0].latest_version, 1);
-    assert.deepEqual(requests, ["GET /containers", "GET /containers/" + file.container_id,
+    assert.deepEqual(requests, ["GET /containers", "GET /containers?ids=" + file.container_id,
       "GET /containers/" + file.container_id + "/versions/1/payload"]);
   } else if (choice === "append") {
     assert.equal(result.data.container.container_id, file.container_id);
@@ -6355,14 +6409,15 @@ async function checkLateDeletionRetry(t, openNewForm) {
   const finish = await watchDialogSubmit(page);
   const deletion = page.waitForResponse(result =>
     result.url().endsWith("/api") && result.request().postDataJSON().action === "sync_delete");
-  const { response, release } = await holdApiResponse(page, request => request.action === "detail");
+  const { response, release } = await holdApiResponse(page, request => request.action === "summary");
   const formPath = dialog.getByRole("textbox", { name: "工作区目录" });
   const draft = join(root, "尚未保存的草稿");
   try {
     await dialog.getByRole("button", { name: "移入回收站", exact: true }).click();
     const failed = await deletion;
     assert.equal(failed.status(), 409);
-    const { message } = await failed.json();
+    const { message, reason } = await failed.json();
+    assert.equal(reason, "version_changed");
     assert.equal(await response, 200);
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
@@ -6529,6 +6584,13 @@ test("prune history distinguishes a switched workspace from a changed remote his
   assert.equal(fixture.list("/" + fixture.folder)[0].latest_version, 2);
 
   const current = await preparePruneDialog(fixture, second, fixture.entrance.origin);
+  const genericConflict = route => route.request().postDataJSON().action === "prune"
+    ? route.fulfill({ status: 409, json: { code: "remote_conflict", message: "fixture policy conflict" } })
+    : route.continue();
+  await second.route("**/api", genericConflict);
+  await current.button("永久删除").click();
+  await current.dialog.getByRole("alert").getByText("fixture policy conflict", { exact: true }).waitFor();
+  await second.unroute("**/api", genericConflict);
   await fixture.updateOriginal("another client published a version");
   await current.button("永久删除").click();
   await current.dialog.getByRole("alert").getByText(/服务器上的历史已变化/).waitFor();

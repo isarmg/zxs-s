@@ -91,12 +91,12 @@ fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<
     let distinct = FolderPath::parse("/disk/Work/report.TXT")?;
     let expected = "the path is occupied by a container: /disk/Work/Report.txt";
     assert!(matches!(super::paths::container_slot(&tx, &alias, None),
-        Err(Error::Conflict(message)) if message == expected));
+        Err(Error::TargetOccupied(message)) if message == expected));
     assert!(matches!(super::paths::folder_target(&tx, &alias, None),
-        Err(Error::Conflict(message)) if message == expected));
+        Err(Error::TargetOccupied(message)) if message == expected));
     assert!(
         matches!(super::paths::folder_target(&tx, &alias.child("child")?, None),
-        Err(Error::Conflict(message)) if message == "a container occupies ancestor /disk/Work/Report.txt")
+        Err(Error::TargetOccupied(message)) if message == "a container occupies ancestor /disk/Work/Report.txt")
     );
     super::paths::container_slot(&tx, &alias, Some(&id))?;
     super::paths::container_slot(&tx, &distinct, None)?;

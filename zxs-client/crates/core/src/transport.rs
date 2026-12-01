@@ -17,9 +17,9 @@ use ureq::{
 };
 
 use crate::domain::{
-    Blake3Hash, Commit, Container, ContainerId, ContainerPage, Detail, Error, Filter, Folder,
-    FolderMove, FolderPage, FolderPath, METADATA_LIMIT, NewContainer, NewVersion, Patch,
-    RecycleFilter, RecycleId, RecyclePage, Recycled, Restore, Result, Session, SessionToken,
+    Blake3Hash, Commit, ConflictReason, Container, ContainerId, ContainerPage, Detail, Error,
+    Filter, Folder, FolderMove, FolderPage, FolderPath, METADATA_LIMIT, NewContainer, NewVersion,
+    Patch, RecycleFilter, RecycleId, RecyclePage, Recycled, Restore, Result, Session, SessionToken,
     Version, VersionNum, invalid, validate_tags,
 };
 
@@ -104,6 +104,14 @@ impl Remote {
         for chunk in ids.chunks(MAX_IDS) {
             let query = query(&[("ids", Some(&chunk.join(",")))]);
             let page: ContainerPage = self.get(&format!("/containers{query}"))?;
+            if page.next_cursor.is_some()
+                || page
+                    .containers
+                    .iter()
+                    .any(|entry| !chunk.contains(&entry.container_id.as_str()))
+            {
+                return Err(invalid("服务器返回了不符合查询条件的文件清单"));
+            }
             containers.extend(
                 page.containers
                     .into_iter()
@@ -188,28 +196,40 @@ fn checked(response: Response<Body>) -> Result<Response<Body>> {
 }
 
 fn remote_error(response: Response<Body>) -> Error {
-    let (status, message) = response_failure(response);
-    Error::Remote { status, message }
+    let (status, message, reason) = response_failure(response);
+    match (status, reason) {
+        (409, Some(reason)) => Error::RemoteConflict { reason, message },
+        _ => Error::Remote { status, message },
+    }
 }
 
-fn response_failure(response: Response<Body>) -> (u16, String) {
+fn response_failure(response: Response<Body>) -> (u16, String, Option<ConflictReason>) {
     #[derive(serde::Deserialize)]
     struct RemoteMessage {
         message: String,
+        reason: Option<String>,
     }
     let status = response.status();
     let fallback = status.canonical_reason().unwrap_or("request failed");
     let mut bytes = Vec::new();
-    let message = response
+    let failure = response
         .into_body()
         .into_reader()
         .take(METADATA_LIMIT as u64 + 1)
         .read_to_end(&mut bytes)
         .ok()
         .filter(|&length| length <= METADATA_LIMIT)
-        .and_then(|_| serde_json::from_slice::<RemoteMessage>(&bytes).ok())
-        .map_or_else(|| fallback.to_owned(), |body| body.message);
-    (status.as_u16(), message)
+        .and_then(|_| serde_json::from_slice::<RemoteMessage>(&bytes).ok());
+    let (message, reason) = failure.map_or_else(
+        || (fallback.to_owned(), None),
+        |body| {
+            (
+                body.message,
+                body.reason.as_deref().and_then(ConflictReason::from_wire),
+            )
+        },
+    );
+    (status.as_u16(), message, reason)
 }
 
 fn decode<T: DeserializeOwned>(response: Response<Body>) -> Result<T> {
@@ -242,4 +262,46 @@ fn folder_url(parent: &FolderPath, recursive: bool) -> String {
         ("recursive", recursive.then_some("true")),
     ]);
     format!("/folders{query}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Body, ConflictReason, Error, Response, remote_error};
+
+    #[test]
+    fn remote_conflict_reasons_preserve_the_server_message_and_status() -> crate::Result<()> {
+        for (status, wire, expected) in [
+            (409, "path_changed", Some(ConflictReason::PathChanged)),
+            (409, "version_changed", Some(ConflictReason::VersionChanged)),
+            (409, "target_occupied", Some(ConflictReason::TargetOccupied)),
+            (
+                409,
+                "folder_not_empty",
+                Some(ConflictReason::FolderNotEmpty),
+            ),
+            (409, "future_reason", None),
+            (409, "", None),
+            (400, "version_changed", None),
+        ] {
+            let mut json = serde_json::json!({"code":"conflict", "message":"original detail"});
+            if !wire.is_empty() {
+                json["reason"] = wire.into();
+            }
+            let response = Response::builder()
+                .status(status)
+                .body(Body::builder().data(serde_json::to_vec(&json)?))
+                .map_err(|err| crate::invalid(err.to_string()))?;
+            let error = remote_error(response);
+            assert_eq!(
+                (error.status(), error.conflict_reason()),
+                (status, expected)
+            );
+            assert!(error.to_string().contains("original detail"));
+            match expected {
+                Some(reason) => assert!(error.to_string().contains(&reason.to_string())),
+                None => assert!(matches!(error, Error::Remote { .. })),
+            }
+        }
+        Ok(())
+    }
 }

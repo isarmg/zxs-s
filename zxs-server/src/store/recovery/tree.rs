@@ -33,7 +33,7 @@ impl Store {
                 Err(Error::Missing("folder not found on disk"))
             }
             Err(error) if error.kind() != io::ErrorKind::NotADirectory => Err(error.into()),
-            _ => Err(Error::Conflict(format!(
+            _ => Err(Error::TargetOccupied(format!(
                 "path is not a folder on disk: {folder}"
             ))),
         }
@@ -42,7 +42,7 @@ impl Store {
     pub fn check_empty_folder(&self, folder: &FolderPath) -> Result<()> {
         let path = self.paths.folder(folder);
         match fs::read_dir(path).and_then(|mut entries| entries.next().transpose()) {
-            Ok(Some(_)) => Err(Error::Conflict("the folder is not empty".into())),
+            Ok(Some(_)) => Err(Error::FolderNotEmpty),
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
             _ => Ok(()),
         }

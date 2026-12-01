@@ -42,28 +42,25 @@ impl State {
     ) -> Result<Box<Upload>> {
         let tx_id = new_tx_id()?;
         let (container, base, write) = self.read_publication(|| {
-            let (container, base, expected_path) = match intent {
-                UploadIntent::Create(params) => {
-                    let container = self.prepare_new(params.clone())?;
-                    (container, Base::Create(params.require_folder), None)
-                }
+            let (container, base) = match intent {
+                UploadIntent::Create(params) => (
+                    self.prepare_new(params.clone())?,
+                    Base::Create(params.require_folder),
+                ),
                 UploadIntent::Append(id, params) => {
-                    let container = self.container(id)?;
-                    check_expected(container.latest_version, params.expected_version)?;
-                    (
-                        container,
-                        Base::Append(params.expected_version),
-                        params.expected_path.as_ref(),
-                    )
+                    (self.container(id)?, Base::Append(params.expected_version))
                 }
             };
             let path = container.folder.child(container.name.as_str())?;
-            if let Some(expected) = expected_path
-                && expected != &path
-            {
-                return Err(Error::Conflict(format!(
-                    "container moved or was renamed before upload from {expected} to {path}"
-                )));
+            if let UploadIntent::Append(_, params) = intent {
+                if let Some(expected) = &params.expected_path
+                    && expected != &path
+                {
+                    return Err(Error::PathChanged(format!(
+                        "container moved or was renamed before upload from {expected} to {path}"
+                    )));
+                }
+                check_expected(container.latest_version, params.expected_version)?;
             }
             let write = self.writes.admit(&tx_id, &[&path])?;
             Ok((container, base, write))
@@ -131,12 +128,12 @@ impl State {
             }
             Base::Append(expected) => {
                 let current = self.container(&container.id)?;
-                check_expected(current.latest_version, *expected)?;
                 if current.name != container.name || current.folder != container.folder {
-                    return Err(Error::Conflict(
+                    return Err(Error::PathChanged(
                         "container moved or was renamed during upload".into(),
                     ));
                 }
+                check_expected(current.latest_version, *expected)?;
                 Ok(current)
             }
         }
@@ -145,7 +142,7 @@ impl State {
 
 pub(super) fn check_expected(latest: VersionNum, expected: VersionNum) -> Result<()> {
     if latest != expected {
-        return Err(Error::Conflict(format!(
+        return Err(Error::VersionChanged(format!(
             "expected version {expected}, latest is {latest}"
         )));
     }

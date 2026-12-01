@@ -15,12 +15,14 @@
 
 | 平台 | 说明 | 直达链接 |
 | --- | --- | --- |
-| Windows 11 x64 | 桌面客户端安装包（含 `zxs-cli` 与网页界面） | [下载 MSI](https://github.com/isarmg/zxs-s/releases/download/v0.1.17/zxs-s-Windows-x64.msi) |
-| macOS 15+ (ARM64) | 桌面客户端（`zxs-cli` 与网页界面） | [zxs-cli-0.1.17-aarch64-apple-darwin.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.1.17/zxs-cli-0.1.17-aarch64-apple-darwin.tar.gz) |
-| Linux x86_64（桌面） | 桌面客户端（Linux 6.6+） | [zxs-cli-0.1.17-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.1.17/zxs-cli-0.1.17-x86_64-unknown-linux-gnu.tar.gz) |
-| Linux x86_64（服务端） | 存储服务 `zxs` | [zxs-server-0.1.17-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.1.17/zxs-server-0.1.17-x86_64-unknown-linux-gnu.tar.gz) |
+| Windows 11 x64 | 桌面客户端安装包（含 `zxs-cli` 与网页界面） | [下载 MSI](https://github.com/isarmg/zxs-s/releases/download/v0.2.0/zxs-s-Windows-x64.msi) |
+| macOS 15+ (ARM64) | 桌面客户端（`zxs-cli` 与网页界面） | [zxs-cli-0.2.0-aarch64-apple-darwin.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.2.0/zxs-cli-0.2.0-aarch64-apple-darwin.tar.gz) |
+| Linux x86_64（桌面） | 桌面客户端（Linux 6.6+） | [zxs-cli-0.2.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.2.0/zxs-cli-0.2.0-x86_64-unknown-linux-gnu.tar.gz) |
+| Linux x86_64（服务端） | 存储服务 `zxs` | [zxs-server-0.2.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.2.0/zxs-server-0.2.0-x86_64-unknown-linux-gnu.tar.gz) |
 
-上表提供 `v0.1.17` 的固定下载链接。磁盘准备工具有 Linux x86_64、Windows x64 和 macOS ARM64 免安装包。 [所有版本](https://github.com/isarmg/zxs-s/releases) · [v0.1.17 校验清单](https://github.com/isarmg/zxs-s/releases/download/v0.1.17/SHA256SUMS) · [下载磁盘准备工具](https://github.com/isarmg/zxs-s/releases/tag/prepare-v0.1.7)
+上表提供 `v0.2.0` 的固定下载链接。磁盘准备工具有 Linux x86_64、Windows x64 和 macOS ARM64 免安装包。 [所有版本](https://github.com/isarmg/zxs-s/releases) · [v0.2.0 校验清单](https://github.com/isarmg/zxs-s/releases/download/v0.2.0/SHA256SUMS) · [下载磁盘准备工具](https://github.com/isarmg/zxs-s/releases/tag/prepare-v0.1.7)
+
+升级到 v0.2.0 时请一并更新服务端和桌面客户端。自建客户端移动或重命名文件时须携带用户确认的完整原路径。 [升级说明与 HTTP 契约][manual]
 
 ## 快速开始
 
@@ -92,11 +94,13 @@ zxs serve --data-dir /srv/zxs/data
 
 | 文档 | 内容 |
 | --- | --- |
+| [服务端操作流程图][server-flow] | 从客户端请求到服务端校验、磁盘发布和回执的流程 |
 | [docs/manual.md][manual] | CLI 完整命令、本机配置路径、服务端离线运维、源码构建、发行校验与 HTTP 接口表 |
 | [tools/zxs-prepare/README.md][prepare] | 空盘初始化、存量数据盘转换与挂载说明 |
 | [zxs-design-document.md][design] | 架构边界、多盘事务恢复、冲突处理与设计指标 |
 | [tests/README.md][tests] | 单元、集成、桌面与浏览器测试说明 |
 
+[server-flow]: https://github.com/isarmg/zxs-s/blob/v0.2.0/docs/server-flow.png
 [manual]: https://github.com/isarmg/zxs-s/blob/main/docs/manual.md
 [prepare]: https://github.com/isarmg/zxs-s/blob/main/tools/zxs-prepare/README.md
 [design]: https://github.com/isarmg/zxs-s/blob/main/zxs-design-document.md

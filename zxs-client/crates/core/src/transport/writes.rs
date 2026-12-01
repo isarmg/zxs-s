@@ -139,6 +139,10 @@ impl Remote {
     ///
     /// Returns an error if the update is rejected or its outcome cannot be confirmed.
     pub fn patch(&self, id: &ContainerId, patch: &Patch) -> Result<Container> {
+        let path_edit = patch.folder.is_some() || patch.name.is_some();
+        if path_edit != patch.expected_path.is_some() || (path_edit && patch.tags.is_some()) {
+            return Err(invalid("移动或改名须提供原完整路径，标签须单独更新"));
+        }
         validate_tags(patch.tags.iter().flatten())?;
         let container = self
             .send_change(Method::PATCH, &format!("/containers/{id}"), Some(patch))

@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
     Blake3Hash, ContainerCursor, ContainerId, DiskName, FileName, FolderPath, RecycleCursor,
@@ -112,12 +112,18 @@ pub struct NewVersion {
     pub expected_path: Option<FolderPath>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Patch {
+    #[serde(default, deserialize_with = "expected_path")]
+    pub expected_path: Option<FolderPath>,
     pub folder: Option<FolderPath>,
     pub name: Option<FileName>,
     pub tags: Option<Vec<TagName>>,
+}
+
+fn expected_path<'de, D: Deserializer<'de>>(input: D) -> Result<Option<FolderPath>, D::Error> {
+    FolderPath::deserialize(input).map(Some)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

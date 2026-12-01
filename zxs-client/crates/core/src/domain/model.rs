@@ -28,6 +28,16 @@ pub struct Version {
 }
 
 impl Version {
+    pub(crate) fn from_history(versions: Vec<Self>, number: VersionNum) -> super::Result<Self> {
+        versions
+            .into_iter()
+            .find(|version| version.version == number)
+            .ok_or_else(|| super::Error::Remote {
+                status: 404,
+                message: format!("version {number} not found"),
+            })
+    }
+
     #[must_use]
     pub fn preview_name<'a>(&'a self, container: &'a Container) -> &'a FileName {
         let current = (self.version == container.latest_version).then_some(&container.name);
@@ -56,14 +66,7 @@ impl Detail {
     /// Returns an error if the version does not exist in this history.
     pub fn select_version(self, number: Option<VersionNum>) -> super::Result<(Container, Version)> {
         let number = number.unwrap_or(self.container.latest_version);
-        let version = self
-            .versions
-            .into_iter()
-            .find(|version| version.version == number)
-            .ok_or_else(|| super::Error::Remote {
-                status: 404,
-                message: format!("version {number} not found"),
-            })?;
+        let version = Version::from_history(self.versions, number)?;
         Ok((self.container, version))
     }
 }
@@ -89,6 +92,8 @@ pub struct NewVersion {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Patch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_path: Option<FolderPath>,
     pub folder: Option<FolderPath>,
     pub name: Option<FileName>,
     pub tags: Option<Vec<String>>,

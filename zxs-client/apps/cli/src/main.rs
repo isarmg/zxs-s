@@ -127,12 +127,25 @@ fn execute_remote(root: &Path, remote: &Remote, command: Command) -> Result<()> 
             id,
             folder,
             name,
+            expected_path,
             tags,
             clear_tags,
         } => {
             let tags = if clear_tags { Some(Vec::new()) } else { tags };
-            let (updated, report) =
-                Workspace::patch_file(root, remote, &id, &Patch { folder, name, tags })?;
+            let expected_path = match expected_path {
+                None if folder.is_some() || name.is_some() => {
+                    let current = remote.summary(&id)?;
+                    Some(current.folder.child(&current.name)?)
+                }
+                supplied => supplied,
+            };
+            let patch = Patch {
+                folder,
+                name,
+                expected_path,
+                tags,
+            };
+            let (updated, report) = Workspace::patch_file(root, remote, &id, &patch)?;
             warn_sync_issues(&report);
             emit(updated)
         }

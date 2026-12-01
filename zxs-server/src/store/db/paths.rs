@@ -4,13 +4,13 @@ use super::{Db, FOLDER_OCCUPIED, LONGEST_PATH, rows};
 use crate::domain::{ContainerId, Error, FileName, FolderPath, Result};
 
 const MOVE_FOLDERS: &str = "UPDATE folders SET
-    path=?3||substr(path,length(?2)+1),path_key=?4||substr(path_key,length(?1)+1),
-    parent_key=CASE WHEN path_key=?1 THEN ?7 ELSE ?4||substr(parent_key,length(?1)+1) END
-    WHERE path_key=?1 OR (path_key>=?5 AND path_key<?6)";
+    path=?2||substr(path,length(?1)+1),path_key=?2||substr(path_key,length(?1)+1),
+    parent_key=CASE WHEN path_key=?1 THEN ?5 ELSE ?2||substr(parent_key,length(?1)+1) END
+    WHERE path_key=?1 OR (path_key>=?3 AND path_key<?4)";
 const MOVE_CONTAINERS: &str = "UPDATE containers SET
-    folder=?3||substr(folder,length(?2)+1),folder_key=?4||substr(folder_key,length(?1)+1),
-    path_key=?4||substr(path_key,length(?1)+1)
-    WHERE folder_key=?1 OR (folder_key>=?5 AND folder_key<?6)";
+    folder=?2||substr(folder,length(?1)+1),folder_key=?2||substr(folder_key,length(?1)+1),
+    path_key=?2||substr(path_key,length(?1)+1)
+    WHERE folder_key=?1 OR (folder_key>=?3 AND folder_key<?4)";
 
 impl Db {
     pub fn require_folder(&self, path: &FolderPath) -> Result<()> {
@@ -75,7 +75,7 @@ impl Db {
             .prepare_cached(FOLDER_OCCUPIED)?
             .query_row(params![key, start, end], |row| row.get::<_, bool>(0))?;
         if occupied {
-            return Err(Error::Conflict("the folder is not empty".into()));
+            return Err(Error::FolderNotEmpty);
         }
         Ok(())
     }
@@ -92,8 +92,8 @@ pub(super) fn container_slot(
     except: Option<&ContainerId>,
 ) -> Result<()> {
     match occupant(conn, path, (None, except))? {
-        Some((true, spelling)) => Err(conflict("the path is occupied by folder", &spelling)),
-        Some((false, spelling)) => Err(conflict("the path is occupied by a container:", &spelling)),
+        Some(true) => Err(conflict("the path is occupied by folder", path)),
+        Some(false) => Err(conflict("the path is occupied by a container:", path)),
         None => Ok(()),
     }
 }
@@ -105,8 +105,8 @@ pub(super) fn folder_target(
 ) -> Result<Option<FolderPath>> {
     let missing = ancestors(conn, path.parent())?;
     match occupant(conn, path, (except, None))? {
-        Some((true, spelling)) => Err(conflict("folder already exists as", &spelling)),
-        Some((false, spelling)) => Err(conflict("the path is occupied by a container:", &spelling)),
+        Some(true) => Err(conflict("folder already exists as", path)),
+        Some(false) => Err(conflict("the path is occupied by a container:", path)),
         None => Ok(missing),
     }
 }
@@ -115,15 +115,15 @@ fn occupant(
     conn: &Connection,
     path: &FolderPath,
     (folder, container): (Option<&FolderPath>, Option<&ContainerId>),
-) -> Result<Option<(bool, String)>> {
-    let sql = "SELECT 1,path FROM folders WHERE path_key=?1 AND path IS NOT ?2
-               UNION ALL SELECT 0,folder||'/'||name FROM containers WHERE path_key=?1 AND id IS NOT ?3";
+) -> Result<Option<bool>> {
+    let sql = "SELECT 1 FROM folders WHERE path_key=?1 AND path IS NOT ?2
+               UNION ALL SELECT 0 FROM containers WHERE path_key=?1 AND id IS NOT ?3";
     let parameters = params![
         path.as_str(),
         folder.map(FolderPath::as_str),
         container.map(ContainerId::as_str)
     ];
-    rows::one(conn, sql, parameters, |row| Ok((row.get(0)?, row.get(1)?)))
+    rows::one(conn, sql, parameters, |row| Ok(row.get(0)?))
 }
 
 pub(super) fn require_folder(conn: &Connection, path: &FolderPath) -> Result<()> {
@@ -160,17 +160,9 @@ pub(super) fn move_folder(tx: &Transaction<'_>, from: &FolderPath, to: &FolderPa
     put_ancestors(tx, &parent)?;
     let key = from.as_str();
     let (start, end) = descendants(key);
-    let parameters = params![
-        key,
-        from.as_str(),
-        to.as_str(),
-        to.as_str(),
-        start,
-        end,
-        parent.as_str()
-    ];
+    let parameters = params![key, to.as_str(), start, end, parent.as_str()];
     tx.execute(MOVE_FOLDERS, parameters)?;
-    tx.execute(MOVE_CONTAINERS, &parameters[..6])?;
+    tx.execute(MOVE_CONTAINERS, &parameters[..4])?;
     Ok(())
 }
 
@@ -178,9 +170,9 @@ fn ancestors(conn: &Connection, mut current: Option<FolderPath>) -> Result<Optio
     let mut missing = None;
     while let Some(folder) = current {
         match occupant(conn, &folder, (None, None))? {
-            Some((true, _)) => return Ok(missing),
-            Some((false, spelling)) => {
-                return Err(conflict("a container occupies ancestor", &spelling));
+            Some(true) => return Ok(missing),
+            Some(false) => {
+                return Err(conflict("a container occupies ancestor", &folder));
             }
             None => {
                 current = folder.parent();
@@ -191,12 +183,12 @@ fn ancestors(conn: &Connection, mut current: Option<FolderPath>) -> Result<Optio
     Ok(missing)
 }
 
-fn folder_exists(conn: &Connection, folder: &FolderPath) -> Result<bool> {
+pub(super) fn folder_exists(conn: &Connection, folder: &FolderPath) -> Result<bool> {
     Ok(conn
         .prepare_cached("SELECT EXISTS(SELECT 1 FROM folders WHERE path_key=?1)")?
         .query_row([folder.as_str()], |row| row.get(0))?)
 }
 
-fn conflict(message: &str, spelling: &str) -> Error {
-    Error::Conflict(format!("{message} {spelling}"))
+fn conflict(message: &str, path: &FolderPath) -> Error {
+    Error::TargetOccupied(format!("{message} {path}"))
 }

@@ -6,7 +6,9 @@ use std::path::Path;
 
 use rayon::prelude::*;
 
-use super::{Change, ContainerId, Result, State, Store, invalid, new_tx_id};
+use super::{
+    Change, ContainerId, Error, Result, State, Store, invalid, new_tx_id, writes::FolderOperation,
+};
 
 impl State {
     pub fn prune(&self, id: &ContainerId, request: crate::domain::Prune) -> Result<()> {
@@ -17,36 +19,28 @@ impl State {
         let tx = new_tx_id()?;
         let before = self.read_publication(|| self.container(id))?;
         let path = before.folder.child(before.name.as_str())?;
-        let lock = self
-            .writes
-            .freeze(&path, super::writes::FolderOperation::Prune)?;
+        let lock = self.writes.freeze(&path, FolderOperation::Prune)?;
         self.publish(lock, || {
             let c = self.container(id)?;
-            if c.folder != before.folder
-                || c.name != before.name
-                || c.latest_version != request.expected_latest
-            {
-                return Err(super::Error::Conflict(
-                    "container changed before prune".into(),
-                ));
+            let changed = "container changed before prune";
+            if c.folder != before.folder || c.name != before.name {
+                return Err(Error::PathChanged(changed.into()));
+            }
+            if c.latest_version != request.expected_latest {
+                return Err(Error::VersionChanged(changed.into()));
             }
             let current = self.store.retained(&c)?;
             if current == first {
                 return Ok(((), Vec::new()));
             }
             if current != request.expected_first {
-                return Err(super::Error::Conflict("retained boundary changed".into()));
+                return Err(Error::VersionChanged("retained boundary changed".into()));
             }
-            Ok((
-                (),
-                self.transact(
-                    &tx,
-                    &Change::Prune {
-                        container: c,
-                        first_retained_version: first,
-                    },
-                )?,
-            ))
+            let change = Change::Prune {
+                container: c,
+                first_retained_version: first,
+            };
+            Ok(((), self.transact(&tx, &change)?))
         })
     }
 }

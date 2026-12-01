@@ -160,7 +160,15 @@ async fn recycle(
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
+        let reason = match &self {
+            Self::PathChanged(_) => Some("path_changed"),
+            Self::VersionChanged(_) => Some("version_changed"),
+            Self::TargetOccupied(_) => Some("target_occupied"),
+            Self::FolderNotEmpty => Some("folder_not_empty"),
+            _ => None,
+        };
         let (status, code) = match &self {
+            _ if reason.is_some() => (StatusCode::CONFLICT, "conflict"),
             Self::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid_request"),
             Self::InvalidName(_) => (StatusCode::BAD_REQUEST, "invalid_name"),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
@@ -183,8 +191,11 @@ impl IntoResponse for Error {
             (Self::Io(_), _) => "storage is full".into(),
             _ => self.to_string(),
         };
-        let mut response =
-            (status, Json(json!({ "code": code, "message": message }))).into_response();
+        let mut body = json!({"code": code, "message": message});
+        if let Some(reason) = reason {
+            body["reason"] = reason.into();
+        }
+        let mut response = (status, Json(body)).into_response();
         if status == StatusCode::UNAUTHORIZED {
             response.headers_mut().insert(
                 header::WWW_AUTHENTICATE,

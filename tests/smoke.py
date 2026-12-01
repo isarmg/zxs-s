@@ -223,18 +223,18 @@ def session_and_versions(t):
     assert copy["container"]["container_id"] != cid
 
     (t.c / "pull.txt").write_text("save this edit")
-    history_reads = []
+    metadata_reads = []
 
     def trace(request, _response, _data):
-        if request.command == "GET" and request.path == f"/containers/{cid}":
-            history_reads.append(request.path)
+        if request.command == "GET" and request.path in (f"/containers/{cid}", f"/containers?ids={cid}"):
+            metadata_reads.append(request.path)
         return True
 
     with proxy_requests(t.port, trace) as endpoint:
         t.cli(t.c, "login", endpoint)
         result = t.cli(t.c, "commit", "pull.txt", "--on-conflict", "pull")
     t.cli(t.c, "login", t.endpoint)
-    assert history_reads == [f"/containers/{cid}"]
+    assert metadata_reads and set(metadata_reads) == {f"/containers?ids={cid}"}, metadata_reads
     assert result["outcome"] == "pulled"
     assert Path(result["data"]["backup"]).read_text() == "save this edit"
     assert (t.c / "pull.txt").read_text() == "version three"

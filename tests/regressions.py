@@ -375,7 +375,8 @@ def scoped_remote_edits(t):
     local = parent / "original.txt"
     local.write_text("kept in place")
     cid = t.cli(t.a, "commit", local)["data"]["container"]["container_id"]
-    moved, _ = t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk2", "name": "moved.txt"})
+    moved, _ = t.http("PATCH", f"/containers/{cid}", 200,
+           {"expected_path": "/disk1/scope/original.txt", "folder": "/disk2", "name": "moved.txt"})
     assert moved["container_id"] != cid
     t.http("GET", f"/containers/{cid}", 404)
     t.cli(t.a, "mv-folder", "/disk1/scope", "/disk1/renamed-scope")
@@ -443,7 +444,7 @@ def storage_integrity(t):
         path.chmod(0o444)
 
     rewrite(payload, b"damaged!")
-    t.http("PATCH", f"/containers/{cid}", 500, {"folder": "/disk2"})
+    t.http("PATCH", f"/containers/{cid}", 500, {"expected_path": f"{folder}/{name}", "folder": "/disk2"})
     t.http("PATCH", "/folders", 500, {"from": folder, "to": "/disk2/integrity"})
     assert payload.is_file()
     assert not (t.data / "disk2" / name).exists()
@@ -487,7 +488,7 @@ def missing_history(t):
     original = t.path(entry) / "v000001"
     hidden = t.root / "v1"
     original.rename(hidden)
-    t.http("PATCH", f"/containers/{cid}", 500, {"folder": "/disk2"})
+    t.http("PATCH", f"/containers/{cid}", 500, {"expected_path": f"{folder}/{name}", "folder": "/disk2"})
     t.http("PATCH", "/folders", 500, {"from": folder, "to": "/disk2/history"})
     t.http("DELETE", f"/containers/{cid}", 500)
     t.stop()
@@ -615,7 +616,8 @@ def frozen_folder_move(t):
         t.http("POST", f"/containers/{cid}/versions", 423, b"late",
                headers=upload_headers({"expected_version": 1}))
         t.http("PATCH", f"/containers/{cid}", 423, {"tags": ["late"]})
-        t.http("PATCH", f"/containers/{other}", 423, {"folder": source})
+        t.http("PATCH", f"/containers/{other}", 423,
+               {"expected_path": f"{sibling}/unrelated.txt", "folder": source})
         t.http("DELETE", f"/containers/{cid}", 423)
         t.http("POST", f"/recycle/{rid}/restore", 423, {"folder": source})
         t.http("PATCH", "/folders", 423, {"from": source, "to": source})

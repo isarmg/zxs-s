@@ -9,7 +9,7 @@ from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
 from threading import Thread
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile, ZipInfo
 
 
@@ -73,9 +73,13 @@ class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("Authorization") != f"Bearer {TOKEN}":
             return self.reply(401)
-        path = urlsplit(self.path).path
+        self.server.reads.append(self.path)
+        request = urlsplit(self.path)
+        path = request.path
         if path == "/containers":
-            return self.reply(200, {"containers": [self.server.container], "next_cursor": None})
+            ids = parse_qs(request.query).get("ids")
+            matches = ids is None or self.server.container["container_id"] in ids[0].split(",")
+            return self.reply(200, {"containers": [self.server.container] if matches else [], "next_cursor": None})
         if path == "/folders":
             return self.reply(200, {"folders": [{"folder": "/disk0"}, {"folder": FOLDER}]})
         route = f"/containers/{self.server.container['container_id']}"
@@ -94,6 +98,7 @@ def main():
     binary = Path(os.environ["ZXS_CLIENT_BIN"]).resolve()
     with TemporaryDirectory(prefix="zxs-platform-history-") as path, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.writes = []
+        server.reads = []
         server.capture_upload = False
         server.container, server.versions, server.payloads = CONTAINER, VERSIONS, PAYLOADS
         worker = Thread(target=server.serve_forever, daemon=True)
@@ -112,12 +117,16 @@ def main():
                 return json.loads(result.stdout) if result.stdout else None
 
             cli("login", f"http://127.0.0.1:{server.server_port}")
+            server.reads.clear()
             cli("checkout", ID)
+            assert server.reads == [f"/containers?ids={ID}", f"/containers/{ID}/versions/2/payload"], server.reads
             assert target.read_bytes() == PAYLOADS[1]
             target.write_bytes(b"unsaved local edit")
             cli("checkout", ID, "--version", "1", expected=3)
             assert target.read_bytes() == b"unsaved local edit"
+            server.reads.clear()
             restored = cli("checkout", ID, "--version", "1", "--backup")
+            assert server.reads == [f"/containers/{ID}", f"/containers/{ID}/versions/1/payload"], server.reads
             assert target.read_bytes() == PAYLOADS[0]
             assert Path(restored["backup"]).read_bytes() == b"unsaved local edit"
             assert restored["restored_from"] == 1

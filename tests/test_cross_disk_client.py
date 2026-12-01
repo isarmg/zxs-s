@@ -27,6 +27,23 @@ class CrossDiskClient(ServerCase):
         local = t.cli(workspace, "checkout", cid)["local"]
         return original, cid, workspace / local
 
+    def test_two_clients_cannot_apply_a_stale_same_disk_path_edit(self):
+        t = self.zxs
+        original, cid, local = self.check_out(t.a, "plan.txt", b"draft")
+        selected, = t.cli(t.a, "ls", "/disk1")["containers"]
+        observed = f"{selected['folder']}/{selected['name']}"
+        self.assertEqual(selected["container_id"], cid)
+
+        moved = t.cli(t.b, "patch", cid, "--folder", "/disk1/Review")
+        self.assertEqual((moved["container_id"], moved["name"]), (cid, "plan.txt"))
+        for name in ("published.txt", "plan.txt"):
+            with self.subTest(name=name):
+                t.cli(t.a, "patch", cid, "--name", name, "--expected-path", observed, expected=3)
+        self.assertEqual(self.detail(cid), {"container": moved, "versions": [original["version"]]})
+        self.assertEqual(local.read_bytes(), b"draft")
+        self.assertEqual((t.path(moved) / "v000001/plan.txt").read_bytes(), b"draft")
+        self.assertFalse(t.path(original["container"]).exists())
+
     def test_move_uses_new_id_only_in_the_issuing_workspace(self):
         t = self.zxs
         original, old, local = self.check_out(t.b, "report.txt", b"first version")

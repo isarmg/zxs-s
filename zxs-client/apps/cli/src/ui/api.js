@@ -29,8 +29,8 @@ export async function post(route, data, transfer = null, expectedTarget = null) 
   });
   const result = await response.json();
   if (!response.ok) {
-    const { message, code, expected_container } = result;
-    throw Object.assign(new Error(message || "操作失败"), { code, expected_container, status: response.status });
+    const { message, code, reason, expected_container } = result;
+    throw Object.assign(new Error(message || "操作失败"), { code, reason, expected_container, status: response.status });
   }
   return result;
 }
@@ -127,10 +127,10 @@ export function syncDelete(app, entry, expected = entry.version) {
         const args = { path: entry.path, expected_version: expected, expected_container: entry.container_id };
         if (await update(app, "sync_delete", args)) show("原文件容器已移入回收站。");
       } catch (error) {
-        if (error.code !== "remote_conflict" || !isOpen()) throw error;
-        const detail = await api("detail", { id: entry.container_id }, expectedTarget);
-        if (!isOpen() || detail.container.latest_version === expected) throw error;
-        syncDelete(app, entry, detail.container.latest_version);
+        if (error.reason !== "version_changed" || !isOpen()) throw error;
+        const current = await api("summary", { id: entry.container_id }, expectedTarget);
+        if (!isOpen() || current.latest_version === expected) throw error;
+        syncDelete(app, entry, current.latest_version);
       }
     },
   });
@@ -218,11 +218,13 @@ export function switchAccount(app) {
 
 export function edit(app, container, bundle) {
   const title = bundle ? "移动或重命名目录包" : "移动或重命名文件";
+  const expectedPath = container.folder + "/" + container.name;
   dialog(title, pathFields(container.name, container.folder), { label: "保存", submit: async (form, isOpen) => {
     const patch = { name: form.get("name"), folder: form.get("folder") };
     for (const [field, value] of Object.entries(patch)) if (value === container[field]) delete patch[field];
     if (!Object.keys(patch).length) return;
     if (bundle && patch.name && !isZipName(patch.name)) throw new Error("目录包名称须以 .zip 结尾");
+    patch.expected_path = expectedPath;
     const result = await update(app, "patch", { id: container.container_id, patch }, saved => {
       const { view, folder } = app.state;
       if (view === "workspace") return true;
@@ -268,7 +270,7 @@ export function pruneHistory(app, id, versions) {
         await api("prune", { id, prune: { first_retained_version: boundary,
           expected_first_retained_version: first, expected_latest_version: latest } }, origin).catch(async error => {
           if (origin === target && error.status === 404 && app.state.view === "files") await app.load(false, null);
-          if (error.code === "remote_conflict") throw new Error("服务器上的历史已变化，请关闭窗口并刷新后重新选择。");
+          if (error.reason === "version_changed") throw new Error("服务器上的历史已变化，请关闭窗口并刷新后重新选择。");
           throw error;
         });
         if (origin !== target) return;

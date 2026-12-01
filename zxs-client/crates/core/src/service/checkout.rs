@@ -13,7 +13,7 @@ use super::{
     Workspace, local_state, occupied_path,
 };
 use crate::{
-    domain::{ContentHashes, FileState, InterruptedCheckout, Revision},
+    domain::{ContentHashes, FileState, InterruptedCheckout, Revision, Version},
     store::layout::{TempDir, kind, mount_boundary, parent, preflight_creation},
     transport::DownloadVersion,
     zip_bundle::{self, Bundle, Checkout},
@@ -66,7 +66,19 @@ impl Workspace {
         mut request: CheckoutRequest,
     ) -> Result<CheckoutResult> {
         let mut interrupted = self.db.interrupted_checkout(&request.id)?;
-        let detail = match remote.detail(&request.id) {
+        let selected = interrupted
+            .as_ref()
+            .map(|entry| entry.version)
+            .or(request.version);
+        let metadata = match selected {
+            Some(number) => remote
+                .detail(&request.id)
+                .map(|detail| (detail.container, Some((detail.versions, number)))),
+            None => remote
+                .summary(&request.id)
+                .map(|container| (container, None)),
+        };
+        let (container, history) = match metadata {
             Err(error @ Error::Remote { status: 404, .. }) => {
                 let track = self.db.track_for_container(&request.id)?;
                 if let Some(track) = track.filter(|track| track.endpoint == remote.endpoint()) {
@@ -80,16 +92,24 @@ impl Workspace {
         };
         let mut prior = self.db.track_for_container(&request.id)?;
         let tracking = (prior.as_mut(), interrupted.as_mut());
-        self.bind_container(remote, &detail.container, tracking)?;
-        let saved_version = interrupted.as_ref().map(|entry| entry.version);
-        let (container, version) = detail.select_version(saved_version.or(request.version))?;
+        self.bind_container(remote, &container, tracking)?;
+        let historical = history
+            .map(|(versions, number)| Version::from_history(versions, number))
+            .transpose()?;
+        let (version, name) = match &historical {
+            Some(version) => (
+                DownloadVersion::from(version),
+                version.preview_name(&container),
+            ),
+            None => (DownloadVersion::from(&container), &container.name),
+        };
         if interrupted.is_none()
             && request.choice != Checkout::Backup
             && let Some(track) = &prior
         {
             let state = local_state(&self.layout, track)?;
             let same_restoration = matches!(&track.hashes, ContentHashes::File(hash)
-                if track.restored_from == Some(version.version) && hash == &version.blake3);
+                if track.restored_from == Some(version.number) && hash == &version.blake3);
             if matches!(state, FileState::Modified) && !same_restoration {
                 return Err(Error::CheckoutConflict);
             }
@@ -103,9 +123,8 @@ impl Workspace {
             request,
             Selection {
                 container: &container,
-                version: &DownloadVersion::from(&version),
-                inspect_zip: zip_bundle::zip_stem(version.preview_name(&container).as_str())
-                    .is_some(),
+                version: &version,
+                inspect_zip: zip_bundle::zip_stem(name.as_str()).is_some(),
                 prior,
                 interrupted,
             },

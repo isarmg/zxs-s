@@ -1,4 +1,4 @@
-use crate::{CommitTarget, domain::revision_conflict, invalid};
+use crate::{CommitTarget, ConflictReason, domain::revision_conflict, invalid};
 
 use super::{
     Commit, CommitJob, CommitOutcome, CommitRequest, ConflictChoice, Container, ContainerId, Error,
@@ -88,7 +88,7 @@ impl Workspace {
         }
         if matches!(request.on_conflict, ConflictChoice::Append) {
             let sent = self.send(job, &Target::Existing(&current));
-            if matches!(sent, Err(Error::Remote { status: 409, .. }))
+            if matches!(&sent, Err(error) if error.conflict_reason() == Some(ConflictReason::PathChanged))
                 && matches!(request.expected_container, Some(CommitTarget::At { .. }))
             {
                 confirmation(&current, &self.commit_summary(job, &current.container_id)?)?;
@@ -100,18 +100,7 @@ impl Workspace {
     }
 
     fn commit_summary(&self, job: &CommitJob<'_>, id: &ContainerId) -> Result<Container> {
-        let found = job
-            .remote
-            .lookup_containers(std::iter::once(id))?
-            .remove(id);
-        self.record_unavailable(
-            job,
-            id,
-            found.ok_or_else(|| Error::Remote {
-                status: 404,
-                message: "container not found".into(),
-            }),
-        )
+        self.record_unavailable(job, id, job.remote.summary(id))
     }
 }
 
@@ -146,8 +135,8 @@ pub(super) fn revision_error(track: &Track, container: &Container) -> Option<Err
             track.version, container.latest_version
         )
     };
-    Some(Error::Remote {
-        status: 409,
+    Some(Error::RemoteConflict {
+        reason: ConflictReason::VersionChanged,
         message,
     })
 }

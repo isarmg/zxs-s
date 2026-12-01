@@ -19,6 +19,14 @@ pub enum Error {
     #[error("{0}")]
     Conflict(String),
     #[error("{0}")]
+    PathChanged(String),
+    #[error("{0}")]
+    VersionChanged(String),
+    #[error("{0}")]
+    TargetOccupied(String),
+    #[error("the folder is not empty")]
+    FolderNotEmpty,
+    #[error("{0}")]
     FolderMoving(String),
     #[error("storage requires recovery before serving requests")]
     Recovery,

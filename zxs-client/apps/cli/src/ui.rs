@@ -302,11 +302,18 @@ fn error_response(error: &Error) -> Reply {
         Error::CommitConflict(_, target) => (Some("commit_conflict"), Some(target)),
         Error::CheckoutConflict => (Some("checkout_conflict"), None),
         Error::CheckoutInterrupted => (Some("checkout_interrupted"), None),
-        Error::Remote { status: 409, .. } => (Some("remote_conflict"), None),
+        Error::RemoteConflict { .. } | Error::Remote { status: 409, .. } => {
+            (Some("remote_conflict"), None)
+        }
         _ => (None, None),
     };
-    json_response(&serde_json::json!({ "message": error.to_string(), "code": code, "expected_container": expected }))
-        .with_status_code(StatusCode(error.status()))
+    json_response(&serde_json::json!({
+        "message": error.to_string(),
+        "code": code,
+        "reason": error.conflict_reason(),
+        "expected_container": expected,
+    }))
+    .with_status_code(StatusCode(error.status()))
 }
 
 fn http_error(status: u16, message: &str) -> Error {

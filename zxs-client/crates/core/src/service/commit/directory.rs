@@ -152,7 +152,9 @@ fn missing_folders(
                     .collect();
                 paths.retain(|path| !existing.contains(path.as_str()));
             }
-            Err(Error::Remote { status, .. }) if [404, 409].contains(&status) => {}
+            Err(Error::Remote { status: 404, .. }) => {}
+            Err(error)
+                if error.conflict_reason() == Some(crate::ConflictReason::TargetOccupied) => {}
             Err(error) => return Err(error),
         }
     }

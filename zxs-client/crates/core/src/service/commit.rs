@@ -4,8 +4,8 @@ use serde::Serialize;
 
 use crate::{
     domain::{
-        Blake3Hash, CommitTarget, ContainerId, ContentHashes, MemberHashes, NewVersion, Stamp,
-        Status,
+        Blake3Hash, CommitTarget, ConflictReason, ContainerId, ContentHashes, MemberHashes,
+        NewVersion, Stamp, Status,
     },
     store::layout::{TempDir, stamp},
     transport::UploadFile,
@@ -175,7 +175,16 @@ impl Workspace {
             return self.handle_conflict(&mut job, request, &target, None, false);
         }
         match self.send(&mut job, &target) {
-            Err(error @ Error::Remote { status: 409, .. }) => {
+            Err(error)
+                if matches!(
+                    (&target, error.conflict_reason()),
+                    (Target::New(_), Some(ConflictReason::TargetOccupied))
+                        | (
+                            Target::Existing(_),
+                            Some(ConflictReason::PathChanged | ConflictReason::VersionChanged)
+                        )
+                ) =>
+            {
                 self.handle_conflict(&mut job, request, &target, Some(error), false)
             }
             result => result,

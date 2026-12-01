@@ -16,6 +16,47 @@ from smoke import EMPTY_HASH, PASSWORD, SERVER, context_connection, open_databas
 
 
 class ServerBehavior(ServerCase):
+    def test_stale_path_edit_cannot_move_a_container_after_another_session_moves_it(self):
+        t = self.zxs
+        first = self.create("/disk1/Drafts", "plan.txt", b"original", tags=("kept",))
+        cid = first["container"]["container_id"]
+        route = f"/containers/{cid}"
+        token = t.http("POST", "/sessions", 201, {"password": PASSWORD}, authenticated=False)[0]["token"]
+        second_session = {"Authorization": f"Bearer {token}"}
+
+        def observed_path(headers=None):
+            listing, _ = t.http("GET", f"/containers?ids={cid}", 200, headers=headers,
+                                authenticated=headers is None)
+            selected, = listing["containers"]
+            return f"{selected['folder']}/{selected['name']}"
+
+        selected = observed_path()
+        stale = observed_path(second_session)
+        self.assertEqual(stale, selected)
+        changed, _ = t.http("PATCH", route, 200, {"expected_path": selected, "folder": "/disk1/Final"})
+        self.assertEqual(changed["container_id"], cid)
+        current = t.path(changed)
+        marker = current / ".zxs"
+        saved = marker.read_bytes(), marker.stat().st_ino
+        for fields in ({"folder": "/disk2/Unexpected"}, {"name": "new.txt"}, {"name": "plan.txt"},
+                       {"folder": "/disk1/Final", "name": "plan.txt"}):
+            with self.subTest(fields=fields):
+                rejected, _ = t.http("PATCH", route, 409, {"expected_path": stale, **fields},
+                                     second_session, authenticated=False)
+                self.assertEqual((rejected["code"], rejected["reason"]), ("conflict", "path_changed"))
+        for bad in ({"name": "plan.txt"}, {"folder": "/disk1/Final"},
+                    {"name": "plan.txt", "expected_path": None}, {"expected_path": stale},
+                    {"expected_path": "/disk1/Final/plan.txt", "tags": []},
+                    {"expected_path": None, "tags": []}):
+            with self.subTest(bad=bad):
+                self.assertEqual(t.http("PATCH", route, 400, bad)[0]["code"], "invalid_request")
+        self.assertEqual(self.detail(cid), {"container": changed, "versions": [first["version"]]})
+        self.assertEqual((marker.read_bytes(), marker.stat().st_ino), saved)
+        self.assertEqual((current / "v000001/plan.txt").read_bytes(), b"original")
+        self.assertFalse((t.data / "disk2/Unexpected").exists())
+        self.assertFalse(t.path(first["container"]).exists())
+        self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
+
     def test_fixture_waits_for_its_own_server_after_restart(self):
         t = self.zxs
         port = t.port
@@ -43,7 +84,7 @@ class ServerBehavior(ServerCase):
             ("GET", base, None, {}),
             ("HEAD", base + "/versions/1/payload", None, {}),
             ("GET", base + "/versions/1/payload", None, {"Range": "bytes=0-1"}),
-            ("PATCH", base, {"name": "other.txt"}, {}),
+            ("PATCH", base, {"expected_path": "/disk1/docs/note.txt", "name": "other.txt"}, {}),
             ("POST", base + "/prune", {"first_retained_version": 1,
                                       "expected_latest_version": 1,
                                       "expected_first_retained_version": 1}, {}),
@@ -145,7 +186,8 @@ class ServerBehavior(ServerCase):
                                       headers={"Range": "bytes=2-4", "If-Range": validator})
                 self.assertEqual(found, expected)
                 self.assertEqual(reply.get("Content-Range"), span)
-        t.http("PATCH", container, 200, {"folder": "/disk1/Archive/Reports", "name": "current.pdf"})
+        t.http("PATCH", container, 200,
+               {"expected_path": "/disk1/docs/原件 1.txt", "folder": "/disk1/Archive/Reports", "name": "current.pdf"})
         self.append(cid, 1, b"second version")
         found, headers = t.http("GET", path, 206, headers={"Range": "bytes=2-4"})
         self.assertEqual(found, b"234")
@@ -277,7 +319,7 @@ class ServerBehavior(ServerCase):
         metadata = t.path(container) / ".zxs"
         before = metadata.read_bytes(), metadata.stat().st_ino
         self.wait_for(lambda: int(time()) > container["updated_at"], "timestamp did not advance")
-        for patch in ({}, {"folder": container["folder"], "name": container["name"]},
+        for patch in ({}, {"expected_path": "/disk1/Docs/note.txt", "folder": container["folder"], "name": container["name"]},
                       {"tags": ["beta", "alpha", "alpha"]}):
             updated, _ = t.http("PATCH", path, 200, patch)
             self.assertEqual(updated, container)
@@ -290,7 +332,7 @@ class ServerBehavior(ServerCase):
                 self.assertEqual(self.detail(container["container_id"])["container"], container)
                 self.assertEqual((metadata.read_bytes(), metadata.stat().st_ino), before)
                 self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
-        renamed, _ = t.http("PATCH", path, 200, {"name": "NOTE.txt"})
+        renamed, _ = t.http("PATCH", path, 200, {"expected_path": "/disk1/Docs/note.txt", "name": "NOTE.txt"})
         self.assertEqual(renamed, container | {"name": "NOTE.txt"})
         self.assertEqual(self.detail(container["container_id"])["versions"], [first["version"]])
 
@@ -306,7 +348,7 @@ class ServerBehavior(ServerCase):
         tags = [f"tag-{number:05d}-" + "x" * 96 for number in range(6000)]
         updated, _ = t.http("PATCH", path, 200, {"tags": tags})
         self.assertLess((t.path(updated) / ".zxs").stat().st_size, limit)
-        renamed, _ = t.http("PATCH", path, 200, {"name": "renamed.txt"})
+        renamed, _ = t.http("PATCH", path, 200, {"expected_path": "/disk1/note.txt", "name": "renamed.txt"})
         self.assertEqual(renamed["tags"], tags)
         archived, _ = t.http("DELETE", path, 200)
         rid = archived["recycle"]["recycle_id"]
@@ -363,8 +405,8 @@ class ServerBehavior(ServerCase):
                                                                  "tags": [other_spelling]})),
             ("POST", item + "/versions", b"discard",
              upload_headers({"expected_version": 1, "expected_path": f"{folder}/{invalid_name}"})),
-            ("PATCH", item, {"name": invalid_name}, None),
-            ("PATCH", item, {"folder": invalid_folder}, None),
+            ("PATCH", item, {"expected_path": f"{folder}/{name}", "name": invalid_name}, None),
+            ("PATCH", item, {"expected_path": f"{folder}/{name}", "folder": invalid_folder}, None),
             ("PATCH", item, {"tags": [other_spelling]}, None),
             ("POST", "/folders", {"folder": invalid_folder}, None),
             ("PATCH", "/folders", {"from": invalid_folder, "to": folder}, None),
@@ -420,7 +462,7 @@ class ServerBehavior(ServerCase):
         conflict, _ = t.http("POST", "/containers", 409, b"another", upload_headers(
             {"folder": folder, "name": name, "tags": []}))
         occupant = f"the path is occupied by a container: {folder}/{name}"
-        self.assertEqual(conflict, {"code": "conflict", "message": occupant})
+        self.assertEqual(conflict, {"code": "conflict", "reason": "target_occupied", "message": occupant})
         conflict, _ = t.http("POST", "/folders", 409, {"folder": f"{folder}/{name}"})
         self.assertEqual(conflict["message"], occupant)
         conflict, _ = t.http("POST", "/folders", 409, {"folder": f"{folder}/{name}/Child"})
@@ -465,6 +507,8 @@ class ServerBehavior(ServerCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             outcomes = list(pool.map(compete, (b"first writer", b"second writer")))
         self.assertCountEqual([status for status, _, _ in outcomes], [201, 409])
+        refused, = [reply for status, reply, _ in outcomes if status == 409]
+        self.assertEqual((refused["code"], refused["reason"]), ("conflict", "version_changed"))
         _, receipt, accepted = next(outcome for outcome in outcomes if outcome[0] == 201)
         self.assertEqual(receipt["version"]["version"], 2)
         self.assertEqual(t.http("GET", path + "/2/payload", 200)[0], accepted)
@@ -541,10 +585,11 @@ class ServerBehavior(ServerCase):
                 connection.putheader(name, value)
             connection.endheaders(contents[:5])
             self.wait_for(lambda: any(stage.iterdir()), "upload did not reach staging")
-            renamed, _ = t.http("PATCH", path, 200, {"name": "after.txt"})
+            renamed, _ = t.http("PATCH", path, 200, {"expected_path": "/disk1/before.txt", "name": "after.txt"})
             connection.send(contents[5:])
             response = connection.getresponse()
-            self.assertEqual(response.status, 409, response.read())
+            rejection = json.loads(response.read())
+            self.assertEqual((response.status, rejection["code"], rejection["reason"]), (409, "conflict", "path_changed"))
         self.assertEqual(self.detail(cid), {"container": renamed, "versions": [first["version"]]})
         self.assertEqual(t.http("GET", path + "/versions/1/payload", 200)[0], b"first version")
         self.assertFalse(t.path(first["container"]).exists())
@@ -569,7 +614,8 @@ class ServerBehavior(ServerCase):
             self.assertEqual(response.getheader("ETag"), f'"{first["version"]["blake3"]}"')
             self.assertEqual(response.getheader("Content-Range"), f"bytes {start}-{len(contents)-1}/{len(contents)}")
             prefix = response.read(4096)
-            moved, _ = t.http("PATCH", path, 200, {"folder": "/disk2/归档", "name": "renamed.mp4"})
+            moved, _ = t.http("PATCH", path, 200,
+                   {"expected_path": "/disk1/video.mp4", "folder": "/disk2/归档", "name": "renamed.mp4"})
             new_id = moved["container_id"]
             self.assertNotEqual(new_id, cid)
             t.http("GET", path, 404)
@@ -708,7 +754,8 @@ class ServerBehavior(ServerCase):
                 dest = t.data / disk / "Album.jpg"
                 dest.mkdir()
                 (dest / "cover").write_bytes(b"existing")
-                conflict, _ = t.http("PATCH", patch, 409, {"folder": f"/{disk}", "name": dest.name})
+                conflict, _ = t.http("PATCH", patch, 409,
+                       {"expected_path": "/disk1/photo.jpg", "folder": f"/{disk}", "name": dest.name})
                 self.assertIn("already exists on disk", conflict["message"])
                 self.assertEqual((dest / "cover").read_bytes(), b"existing")
                 self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
@@ -716,7 +763,7 @@ class ServerBehavior(ServerCase):
                 self.assertEqual(self.detail(cid)["container"], original)
                 (dest / "cover").unlink()
                 dest.rmdir()
-        t.http("PATCH", patch, 200, {"name": "Album.jpg"})
+        t.http("PATCH", patch, 200, {"expected_path": "/disk1/photo.jpg", "name": "Album.jpg"})
         t.stop()
         t.start()
         t.login_session()
@@ -730,13 +777,13 @@ class ServerBehavior(ServerCase):
         original = t.path(container)
         displaced = original.rename(t.root / "displaced")
         try:
-            t.http("PATCH", url, 500, {"name": "renamed.jpg"})
+            t.http("PATCH", url, 500, {"expected_path": "/disk1/photo.jpg", "name": "renamed.jpg"})
             self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
             self.assertEqual(self.detail(container["container_id"])["container"], container)
             t.http("POST", "/folders", 201, {"folder": "/disk2/Still-writable"})
         finally:
             displaced.rename(original)
-        t.http("PATCH", url, 200, {"name": "renamed.jpg"})
+        t.http("PATCH", url, 200, {"expected_path": "/disk1/photo.jpg", "name": "renamed.jpg"})
         self.assertEqual(t.http("GET", url + "/versions/1/payload", 200)[0], b"photo")
 
     def test_create_and_restore_do_not_use_an_occupied_disk_path(self):
@@ -856,7 +903,7 @@ class ServerBehavior(ServerCase):
 
         request = f"/folders?folder={folder}"
         conflict, _ = t.http("DELETE", request, 409)
-        self.assertEqual(conflict["message"], "the folder is not empty")
+        self.assertEqual((conflict["reason"], conflict["message"]), ("folder_not_empty", "the folder is not empty"))
         self.assertTrue(child.is_dir())
         self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
         t.http("POST", "/folders", 201, {"folder": "/disk2/Other"})
@@ -876,7 +923,7 @@ class ServerBehavior(ServerCase):
         cid = first["container"]["container_id"]
         second = self.append(cid, 1, b"updated bytes")["version"]
         stale, _ = t.http("DELETE", f"/containers/{cid}?expected_version=1", 409)
-        self.assertEqual(stale, {"code": "conflict", "message": "expected version 1, latest is 2"})
+        self.assertEqual(stale, {"code": "conflict", "reason": "version_changed", "message": "expected version 1, latest is 2"})
         self.assertEqual(self.detail(cid)["versions"], [first["version"], second])
         self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
         archived = t.http("DELETE", f"/containers/{cid}?expected_version=2", 200)[0]
@@ -1341,7 +1388,8 @@ class ServerBehavior(ServerCase):
         copytree(source, original_copy)
         t.start()
         t.login_session()
-        moved, _ = t.http("PATCH", f"/containers/{cid}", 200, {"folder": "/disk2/Target"})
+        moved, _ = t.http("PATCH", f"/containers/{cid}", 200,
+               {"expected_path": "/disk1/Source/work.txt", "folder": "/disk2/Target"})
         new_id = moved["container_id"]
         self.assertNotEqual(new_id, cid)
         self.assertEqual(moved["tags"], ["preserved"])
@@ -1490,12 +1538,12 @@ class ServerBehavior(ServerCase):
         self.assertEqual(missing["code"], "not_found")
 
         stale = t.prune(cid, 2, confirmed, 1, status=409)
-        self.assertEqual(stale["code"], "conflict")
+        self.assertEqual((stale["code"], stale["reason"]), ("conflict", "version_changed"))
         self.assertEqual(self.detail(cid)["versions"], [first["version"], second, third, latest])
         self.assertEqual(t.prune(cid, 3, 4, 1), b"")
         self.assertEqual(t.prune(cid, 3, 4, 1), b"")
         stale = t.prune(cid, 4, 4, 1, status=409)
-        self.assertEqual(stale["code"], "conflict")
+        self.assertEqual((stale["code"], stale["reason"]), ("conflict", "version_changed"))
         self.assertEqual(self.detail(cid)["versions"], [third, latest])
         t.http("GET", f"/containers/{cid}/versions/1/payload", 404)
         self.assertEqual(t.http("GET", f"/containers/{cid}/versions/3/payload", 200)[0], b"third")
@@ -1600,7 +1648,7 @@ class ServerBehavior(ServerCase):
         t.login_session()
 
         t.http("PATCH", f"/containers/{previous_id}", 200,
-               {"folder": "/disk1/Archive", "name": "earlier.txt"})
+               {"expected_path": f"{folder}/{name}", "folder": "/disk1/Archive", "name": "earlier.txt"})
         current = self.create("/disk1/docs", "working.txt", b"current occupant")["container"]
         current_id = current["container_id"]
         latest = self.append(current_id, 1, b"current update")["version"]

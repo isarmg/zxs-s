@@ -19,12 +19,14 @@ impl Store {
         if let Some(ancestor) = missing_ancestor
             && entry_exists(&self.paths.folder(ancestor))?
         {
-            return Err(Error::Conflict(format!(
+            return Err(Error::TargetOccupied(format!(
                 "target ancestor already exists on disk: {ancestor}"
             )));
         }
         if entry_exists(&self.paths.folder(to))? {
-            return Err(Error::Conflict("target already exists on disk".into()));
+            return Err(Error::TargetOccupied(
+                "target already exists on disk".into(),
+            ));
         }
         Ok(())
     }
