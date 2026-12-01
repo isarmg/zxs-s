@@ -757,8 +757,6 @@ test("browsing and switching workspaces finish during a checkout pinned to its o
     await button(first, "disk0").click();
     await button(first, "资料").click();
     await button(first, name).click();
-    const completed = first.waitForResponse(reply => reply.url().endsWith("/api") &&
-      reply.request().postDataJSON().action === "checkout");
     await fileDetails(first, name).getByRole("button", { name: "恢复到工作区" }).click();
     await downloading.promise;
     await second.goto(entrance.origin);
@@ -768,6 +766,8 @@ test("browsing and switching workspaces finish during a checkout pinned to its o
     await second.getByRole("textbox", { name: "工作区目录" }).fill(other);
     await button(second, "保存").click();
     await button(second, "空工作区").waitFor();
+    const completed = first.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === "checkout");
     release.resolve();
     assert.equal((await completed).status(), 200);
     assert.equal(await readFile(join(mirror, folder, name), "utf8"), "published content");
@@ -3854,6 +3854,9 @@ test("history checkout keeps its receipt and defers reconnect until a newer tag 
   const restore = fileDetails(page, file.name).locator(".version")
     .filter({ has: page.getByText("v1", { exact: true }) }).getByRole("button", { name: "恢复到工作区", exact: true });
   await restore.waitFor();
+  // This case observes the receipt through a server restart, independently of its auto-dismiss timer.
+  await page.clock.install();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
 
   const pending = Promise.withResolvers();
   const gate = Promise.withResolvers();
