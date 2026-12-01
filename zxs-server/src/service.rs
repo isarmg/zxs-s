@@ -163,10 +163,8 @@ impl State {
             self.store.require_folder_on_disk(target.0)?;
         }
         if previous.is_none_or(|container| (&container.folder, &container.name) != target) {
-            self.store.require_vacant_target(
-                &target.0.child(target.1.as_str())?,
-                missing.as_ref(),
-            )?;
+            self.store
+                .require_vacant_target(&target.0.child(target.1.as_str())?, missing.as_ref())?;
         }
         Ok(())
     }

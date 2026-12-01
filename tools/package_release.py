@@ -33,7 +33,8 @@ def output(*args):
 def binary(project, target, name, version):
     if target == WINDOWS:
         name += ".exe"
-    path = ROOT / project / "target" / target / "release" / name
+    target_dir = ROOT / project / os.environ.get("CARGO_TARGET_DIR", "target")
+    path = target_dir / target / "release" / name
     actual = output(path, "--version").rsplit(maxsplit=1)[-1]
     if actual != version:
         raise SystemExit(f"{name} has version {actual}, expected {version}")

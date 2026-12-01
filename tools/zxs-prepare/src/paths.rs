@@ -31,9 +31,9 @@ impl EntryKind {
         name(original)?;
         match self {
             Self::Unsupported => Err(invalid("不支持符号链接或特殊文件")),
-            Self::File if original == MANIFEST => {
-                Err(invalid("清单文件可保留为单文件容器，无法作为独立的 ZIP 成员"))
-            }
+            Self::File if original == MANIFEST => Err(invalid(
+                "清单文件可保留为单文件容器，无法作为独立的 ZIP 成员",
+            )),
             Self::Directory
                 if original
                     .rsplit_once('.')
@@ -59,9 +59,12 @@ pub struct Entry {
 
 impl Entry {
     pub fn utf8_name(&self) -> Result<&str> {
-        self.name
-            .to_str()
-            .ok_or_else(|| invalid(format!("invalid_name: 目录含非 UTF-8 名称 {}", self.path.display())))
+        self.name.to_str().ok_or_else(|| {
+            invalid(format!(
+                "invalid_name: 目录含非 UTF-8 名称 {}",
+                self.path.display()
+            ))
+        })
     }
 }
 

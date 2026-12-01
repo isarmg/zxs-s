@@ -13,6 +13,17 @@ from tools import package_release as release
 
 
 class ReleasePackaging(unittest.TestCase):
+    def test_packaging_uses_the_configured_cargo_build_directory(self):
+        with TemporaryDirectory() as directory, patch.object(release, "ROOT", Path(directory)):
+            for target_dir in ("custom-build", str(Path(directory) / "shared-build")):
+                with (self.subTest(target_dir=target_dir),
+                      patch.dict(os.environ, {"CARGO_TARGET_DIR": target_dir}),
+                      patch.object(release, "output", return_value="zxs-cli 1.2.3") as run):
+                    binary = release.binary("zxs-client", release.LINUX, "zxs-cli", "1.2.3")
+                    expected = release.ROOT / "zxs-client" / target_dir / release.LINUX / "release" / "zxs-cli"
+                    self.assertEqual(binary, expected)
+                    run.assert_called_once_with(expected, "--version")
+
     def test_minimal_disk_tool_does_not_satisfy_full_release_contract(self):
         with patch.object(release, "output", side_effect=[
             "zxs-prepare 0.1.5", subprocess.CalledProcessError(2, "zxs-prepare prepare --help"),

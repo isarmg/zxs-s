@@ -60,7 +60,11 @@ impl Workspace {
     /// # Errors
     ///
     /// Returns an error on server or integrity failures or if local data cannot be safely replaced.
-    pub fn checkout(&self, remote: &Remote, request: CheckoutRequest) -> Result<CheckoutResult> {
+    pub fn checkout(
+        &self,
+        remote: &Remote,
+        mut request: CheckoutRequest,
+    ) -> Result<CheckoutResult> {
         let mut interrupted = self.db.interrupted_checkout(&request.id)?;
         let detail = match remote.detail(&request.id) {
             Err(error @ Error::Remote { status: 404, .. }) => {
@@ -82,11 +86,17 @@ impl Workspace {
         if interrupted.is_none()
             && request.choice != Checkout::Backup
             && let Some(track) = &prior
-            && !matches!(&track.hashes, ContentHashes::File(hash)
-                if track.restored_from == Some(version.version) && hash == &version.blake3)
-            && matches!(local_state(&self.layout, track)?, FileState::Modified)
         {
-            return Err(Error::CheckoutConflict);
+            let state = local_state(&self.layout, track)?;
+            let same_restoration = matches!(&track.hashes, ContentHashes::File(hash)
+                if track.restored_from == Some(version.version) && hash == &version.blake3);
+            if matches!(state, FileState::Modified) && !same_restoration {
+                return Err(Error::CheckoutConflict);
+            }
+            // A missing file can be explicitly restored. Preserve a deletion made during transfer.
+            if !matches!(state, FileState::Missing) {
+                request.choice = Checkout::ReplaceExisting;
+            }
         }
         self.checkout_selected(
             remote,

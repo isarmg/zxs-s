@@ -2,9 +2,7 @@ use std::{collections::BTreeMap, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use super::{
-    Blake3Hash, Container, ContainerId, Error, FileName, FolderPath, Result, VersionNum, invalid,
-};
+use super::{Blake3Hash, Container, ContainerId, Error, FileName, FolderPath, Result, VersionNum};
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(try_from = "String", into = "String")]

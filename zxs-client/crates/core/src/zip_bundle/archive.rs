@@ -15,7 +15,8 @@ use super::{
 };
 use crate::{
     domain::{
-        BUFFER, Blake3Hash, EntryKind, Error, LocalPath, METADATA_LIMIT, MemberHashes, Result, invalid,
+        BUFFER, Blake3Hash, EntryKind, Error, LocalPath, METADATA_LIMIT, MemberHashes, Result,
+        invalid,
     },
     store::{
         digest,
@@ -88,7 +89,10 @@ impl Bundle {
             let target = stage.join(path.as_str());
             let spelling = |error: Error| match error {
                 Error::Io(error) if error.kind() == ErrorKind::AlreadyExists => {
-                    Error::LocalConflict(format!("ZIP 成员名称与目标文件系统冲突 {}", path.as_str()))
+                    Error::LocalConflict(format!(
+                        "ZIP 成员名称与目标文件系统冲突 {}",
+                        path.as_str()
+                    ))
                 }
                 error => error,
             };
@@ -183,11 +187,16 @@ fn inventory(
     let mut signature = [0; 4];
     raw.read_exact(&mut signature)?;
     if signature == *b"PK\x01\x02" {
-        return Err(invalid("invalid_name: duplicate ZIP central directory name"));
+        return Err(invalid(
+            "invalid_name: duplicate ZIP central directory name",
+        ));
     }
     for path in members.keys() {
         for path in successors(path.parent(), LocalPath::parent).filter(|p| !p.is_root()) {
-            if members.get(&path).is_some_and(|member| member.kind != EntryKind::Directory) {
+            if members
+                .get(&path)
+                .is_some_and(|member| member.kind != EntryKind::Directory)
+            {
                 return Err(invalid(format!(
                     "conflicting ZIP directory: {}",
                     path.as_str()
@@ -212,7 +221,9 @@ fn original_name(
     let length = |offset: usize| u16::from_le_bytes([central[offset], central[offset + 1]]);
     let mut name = vec![0; usize::from(length(28))];
     raw.read_exact(&mut name)?;
-    let next = raw.seek(SeekFrom::Current(i64::from(length(30)) + i64::from(length(32))))?;
+    let next = raw.seek(SeekFrom::Current(
+        i64::from(length(30)) + i64::from(length(32)),
+    ))?;
     raw.seek(SeekFrom::Start(file.header_start()))?;
     let mut local = [0; 30];
     raw.read_exact(&mut local)?;
@@ -237,7 +248,9 @@ fn archive_member(
         raw
     })?;
     if path.is_root() {
-        return Err(invalid(format!("invalid_name: unsafe ZIP member path {raw}")));
+        return Err(invalid(format!(
+            "invalid_name: unsafe ZIP member path {raw}"
+        )));
     }
     let kind = if directory {
         EntryKind::Directory

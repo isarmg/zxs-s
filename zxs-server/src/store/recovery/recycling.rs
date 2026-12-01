@@ -69,13 +69,26 @@ impl Store {
         });
     }
 
+    pub fn checked_batch(&self, entry: &Recycled) -> Result<PathBuf> {
+        let batch = self.paths.recycled_entry(entry);
+        let manifest: RecycleManifest = super::read_json(&Layout::metadata(&batch))
+            .map_err(|_| Error::IncompleteHistory(batch.clone()))?;
+        if manifest.recycle_id != entry.recycle.recycle_id
+            || manifest.recycled_at != entry.recycle.recycled_at
+            || manifest.original_name != entry.container.name
+        {
+            return Err(Error::IncompleteHistory(batch));
+        }
+        Ok(batch)
+    }
+
     pub fn prepare_restore(
         &self,
         entry: &Recycled,
         copied: &Path,
         c: &Container,
     ) -> Result<Vec<Version>> {
-        let batch = self.paths.recycled_entry(entry);
+        let batch = self.checked_batch(entry)?;
         let source = batch.join(entry.container.name.as_str());
         copy_tree(&source, copied)?;
         let metadata = require_container(copied, &entry.container.id)?;
@@ -83,6 +96,18 @@ impl Store {
             return Err(Error::IncompleteHistory(source));
         }
         let versions = verified_versions(copied, &metadata, None)?;
+        if entry
+            .container
+            .latest_blake3
+            .as_ref()
+            .is_some_and(|expected| {
+                versions
+                    .last()
+                    .is_none_or(|latest| &latest.blake3 != expected)
+            })
+        {
+            return Err(Error::IncompleteHistory(source));
+        }
         write_staged_json(
             &Layout::metadata(copied),
             &c.metadata(metadata.first_retained_version),

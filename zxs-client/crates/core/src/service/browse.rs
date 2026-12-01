@@ -126,17 +126,14 @@ impl Workspace {
                 .map(|entry| &entry.path),
         );
         let (parents, tracked) = tracked_paths(paths);
-        let mut scanner = Scan::new(
-            &self.layout,
-            (&parents, &tracked),
-            &mut links,
-            purpose,
-        );
+        let mut scanner = Scan::new(&self.layout, (&parents, &tracked), &mut links, purpose);
         let truncated = scanner.scan(directory)?;
         warnings.extend(scanner.invalid_locations);
         entries.extend(scanner.entries);
         entries.sort_unstable_by(|left, right| left.path.cmp(&right.path));
-        let mut invalid_names: Vec<_> = scanner.invalid_names.into_iter()
+        let mut invalid_names: Vec<_> = scanner
+            .invalid_names
+            .into_iter()
             .map(|(path, reason)| (bundle::relative_display(&self.layout.root, &path), reason))
             .collect();
         invalid_names.sort_unstable();

@@ -1,11 +1,18 @@
 [CmdletBinding()]
 param(
-    [string]$Binary = "$PSScriptRoot\..\zxs-client\target\x86_64-pc-windows-msvc\release\zxs-cli.exe",
+    [string]$Binary,
     [string]$Output = "$PSScriptRoot\..\dist\zxs-s-Windows-x64.msi",
     [string]$Wix = 'wix.exe'
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $Binary) {
+    $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+    if (-not [IO.Path]::IsPathRooted($targetDir)) {
+        $targetDir = Join-Path "$PSScriptRoot\..\zxs-client" $targetDir
+    }
+    $Binary = Join-Path $targetDir 'x86_64-pc-windows-msvc\release\zxs-cli.exe'
+}
 $binaryPath = (Resolve-Path -LiteralPath $Binary).Path
 $outputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 $wixPath = (Get-Command $Wix -CommandType Application).Source

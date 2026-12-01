@@ -1,8 +1,9 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet, btree_map},
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, BufWriter, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -21,10 +22,13 @@ pub struct Tree {
 
 pub fn stage(root: &Path, output: &Path, mount: &str, selected: &[String]) -> Result<Tree> {
     let prefix_bytes = mount.len() + 2;
-    let remaining = selected
-        .iter()
-        .map(|path| selection(root, path, prefix_bytes))
-        .collect::<Result<BTreeSet<_>>>()?;
+    let remaining = {
+        let mut spellings = BTreeMap::new();
+        selected
+            .iter()
+            .map(|path| selection(root, path, prefix_bytes, &mut spellings))
+            .collect::<Result<BTreeSet<_>>>()?
+    };
     for path in &remaining {
         if path
             .match_indices('/')
@@ -55,7 +59,12 @@ pub fn stage(root: &Path, output: &Path, mount: &str, selected: &[String]) -> Re
     })
 }
 
-fn selection(root: &Path, input: &str, mut prefix_bytes: usize) -> Result<String> {
+fn selection(
+    root: &Path,
+    input: &str,
+    mut prefix_bytes: usize,
+    spellings: &mut BTreeMap<PathBuf, BTreeSet<OsString>>,
+) -> Result<String> {
     let input = paths::relative_path(input);
     let path = paths::without_trailing_separator(&input);
     let mut parts = path.rsplit('/');
@@ -63,22 +72,13 @@ fn selection(root: &Path, input: &str, mut prefix_bytes: usize) -> Result<String
     let mut source = root.to_owned();
     for part in parts.rev() {
         prefix_bytes += paths::name(part)?.len() + 1;
-        let entry = paths::exact_child(&source, part, path)?;
-        let parent = entry.path();
-        let metadata = entry
-            .metadata()
-            .map_err(|error| paths::path_error(&parent, &error))?;
-        if paths::kind(&metadata) != EntryKind::Directory {
+        if selected_kind(&source, part, path, spellings)? != EntryKind::Directory {
             return Err(invalid(format!("所选项目的上级不是普通目录 {path}")));
         }
-        source = parent;
+        source.push(part);
     }
     let name = paths::name(leaf)?;
-    let entry = paths::exact_child(&source, leaf, path)?;
-    let metadata = entry
-        .metadata()
-        .map_err(|error| paths::path_error(&entry.path(), &error))?;
-    let kind = paths::kind(&metadata);
+    let kind = selected_kind(&source, leaf, path, spellings)?;
     if path.len() != input.len() && kind != EntryKind::Directory {
         return Err(invalid(format!("所选项目不是目录 {input}")));
     }
@@ -87,6 +87,27 @@ fn selection(root: &Path, input: &str, mut prefix_bytes: usize) -> Result<String
         .map_err(|error| invalid(format!("{path} · {error}")))?;
     checked_path_bytes(prefix_bytes, &filename, path)?;
     Ok(path.to_owned())
+}
+
+fn selected_kind(
+    parent: &Path,
+    name: &str,
+    relative: &str,
+    spellings: &mut BTreeMap<PathBuf, BTreeSet<OsString>>,
+) -> Result<EntryKind> {
+    let siblings = match spellings.entry(parent.to_owned()) {
+        btree_map::Entry::Occupied(entry) => entry.into_mut(),
+        btree_map::Entry::Vacant(entry) => entry
+            .insert(paths::spellings(parent).map_err(|error| paths::path_error(parent, &error))?),
+    };
+    if !siblings.contains(OsStr::new(name)) {
+        return Err(invalid(format!(
+            "找不到所选项目 {relative}，请使用磁盘上的准确路径拼写"
+        )));
+    }
+    let path = parent.join(name);
+    let metadata = fs::symlink_metadata(&path).map_err(|error| paths::path_error(&path, &error))?;
+    Ok(paths::kind(&metadata))
 }
 
 fn checked_path_bytes(prefix_bytes: usize, filename: &str, relative: &str) -> Result<usize> {
@@ -124,7 +145,9 @@ impl Builder {
             };
             let path_bytes = checked_path_bytes(output_prefix_bytes, &filename, &relative)?;
             if !names.insert(filename.clone()) {
-                return Err(invalid(format!("name_conflict: 输出名称冲突 {relative} 生成 {filename}")));
+                return Err(invalid(format!(
+                    "name_conflict: 输出名称冲突 {relative} 生成 {filename}"
+                )));
             }
             if entry.kind == EntryKind::Unsupported {
                 return Err(invalid(format!("不支持符号链接或特殊文件 {relative}")));
@@ -146,7 +169,9 @@ impl Builder {
             .iter()
             .any(|name| !spellings.contains(std::ffi::OsStr::new(name)))
         {
-            return Err(invalid("name_conflict: 目标文件系统无法保留输出名称的原始拼写"));
+            return Err(invalid(
+                "name_conflict: 目标文件系统无法保留输出名称的原始拼写",
+            ));
         }
         let published = checked
             .into_iter()

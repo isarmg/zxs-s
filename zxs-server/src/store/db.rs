@@ -90,7 +90,9 @@ fn container_listing(read: &Connection, filter: &Filter, limit: usize) -> Result
     if let Some(tag) = &filter.tag
         && !read
             .prepare_cached("SELECT EXISTS(SELECT 1 FROM tags WHERE tag=?1 LIMIT 1 OFFSET ?2)")?
-            .query_row(params![tag.as_str(), max_candidates], |row| row.get::<_, bool>(0))?
+            .query_row(params![tag.as_str(), max_candidates], |row| {
+                row.get::<_, bool>(0)
+            })?
     {
         return Ok(LIST_TAGGED_CONTAINERS);
     }
@@ -319,9 +321,11 @@ pub fn apply_change(tx: &Transaction<'_>, change: &Change) -> Result<()> {
         }
         Change::Purge { entry } => remove_recycle(tx, entry),
         Change::PurgeAll { .. } => execute(tx, "DELETE FROM recycle_bin", []),
-        Change::DeleteFolder { folder } => {
-            execute(tx, "DELETE FROM folders WHERE path_key=?1", [folder.as_str()])
-        }
+        Change::DeleteFolder { folder } => execute(
+            tx,
+            "DELETE FROM folders WHERE path_key=?1",
+            [folder.as_str()],
+        ),
     }
 }
 

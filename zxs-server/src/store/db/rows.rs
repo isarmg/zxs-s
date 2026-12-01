@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::FIND_VERSIONS;
 use crate::domain::{
-    Blake3Hash, Container, ContainerId, Detail, Error, FileName, FolderPath, Result, TagName, Version,
-    VersionNum,
+    Blake3Hash, Container, ContainerId, Detail, Error, FileName, FolderPath, Result, TagName,
+    Version, VersionNum,
 };
 
 #[derive(Serialize, Deserialize)]

@@ -8,8 +8,8 @@ use crate::{
     store::{
         digest,
         layout::{
-            ExactPaths, IGNORE_FILE, TempDir, kind, move_checked_file, publish_staged_file,
-            stamp, sync_directory, sync_parent,
+            ExactPaths, IGNORE_FILE, TempDir, kind, move_checked_file, publish_staged_file, stamp,
+            sync_directory, sync_parent,
         },
     },
 };
@@ -93,7 +93,8 @@ pub fn retain_members(root: &Path, plan: &BundlePlan, backup: Option<&Path>) -> 
         let target = paths.join(root, member)?;
         let backup = backup.ok_or_else(|| edited(&target))?;
         let saved = paths.join(backup, member)?;
-        if kind(&target)? != Some(EntryKind::File) || !move_checked_file(&target, &saved, expected)? {
+        if kind(&target)? != Some(EntryKind::File) || !move_checked_file(&target, &saved, expected)?
+        {
             return Err(edited(&target));
         }
         paths.remember(&saved);

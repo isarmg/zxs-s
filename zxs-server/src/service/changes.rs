@@ -3,7 +3,7 @@ use crate::{domain::FolderMove, store::Layout};
 use super::{
     Change, Container, ContainerId, ContainerPage, Detail, Error, File, Filter, Patch,
     RecycleFilter, RecycleId, RecycleInfo, RecyclePage, Recycled, Restore, Result, State, Store,
-    Version, VersionNum, hex, new_tx_id, sort_tags, now, random, uploads::check_expected,
+    Version, VersionNum, hex, new_tx_id, now, random, sort_tags, uploads::check_expected,
 };
 
 impl State {
@@ -172,10 +172,7 @@ impl State {
         self.publish((), || {
             let (change, count) = if let Some(id) = id {
                 let entry = Box::new(self.db.recycled(id)?);
-                let batch = self.store.paths.recycled_entry(&entry);
-                if !batch.try_exists()? {
-                    return Err(Error::IncompleteHistory(batch));
-                }
+                self.store.checked_batch(&entry)?;
                 (Change::Purge { entry }, 1)
             } else {
                 let entries = self.store.prepare_purge()?;

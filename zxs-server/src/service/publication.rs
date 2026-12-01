@@ -61,7 +61,7 @@ impl State {
     }
 
     pub(super) fn transact(&self, tx_id: &TxId, change: &Change) -> Result<Vec<PathBuf>> {
-        self.store.prepare_pointer(change)?;
+        self.store.prepare_publication(change)?;
         self.mark_on_error(self.store.start(change))?;
         self.mark_on_error((|| {
             let cleanup = self.store.apply(tx_id, change)?;

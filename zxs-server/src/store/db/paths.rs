@@ -1,7 +1,7 @@
 use rusqlite::{Connection, Transaction, params};
 
 use super::{Db, FOLDER_OCCUPIED, LONGEST_PATH, rows};
-use crate::domain::{ContainerId, Error, FileName, FolderPath, Result, invalid};
+use crate::domain::{ContainerId, Error, FileName, FolderPath, Result};
 
 const MOVE_FOLDERS: &str = "UPDATE folders SET
     path=?3||substr(path,length(?2)+1),path_key=?4||substr(path_key,length(?1)+1),
@@ -135,7 +135,10 @@ pub(super) fn require_folder(conn: &Connection, path: &FolderPath) -> Result<()>
 pub fn put_folder(tx: &Transaction<'_>, folder: &FolderPath) -> Result<()> {
     let parent = folder.parent();
     tx.prepare_cached("INSERT INTO folders VALUES(?1,?2,?1) ON CONFLICT(path_key) DO NOTHING")?
-        .execute(params![folder.as_str(), parent.as_ref().map_or("", FolderPath::as_str)])?;
+        .execute(params![
+            folder.as_str(),
+            parent.as_ref().map_or("", FolderPath::as_str)
+        ])?;
     Ok(())
 }
 

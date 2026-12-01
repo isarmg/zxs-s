@@ -162,7 +162,7 @@ fn complete_first_container_is_visible_only_after_publishing_the_whole_tree() ->
                 version: v,
             }),
         };
-        store.prepare_pointer(&change)?;
+        store.prepare_publication(&change)?;
         store.start(&change)?;
         if published {
             store.apply(&op, &change)?;

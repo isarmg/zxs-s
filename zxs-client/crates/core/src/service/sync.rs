@@ -341,7 +341,7 @@ impl Workspace {
             id: container.container_id.clone(),
             version: Some(container.latest_version),
             destination: None,
-            choice: Checkout::Sync,
+            choice: Checkout::ReplaceExisting,
         };
         let version = DownloadVersion {
             number: container.latest_version,

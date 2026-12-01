@@ -96,7 +96,9 @@ fn exact_destination(
     if folder.is_some_and(|folder| container.folder != *folder)
         || name.is_some_and(|name| container.name != *name)
     {
-        return Err(Error::LocalConflict("服务器返回的文件路径与请求目标不一致".into()));
+        return Err(Error::LocalConflict(
+            "服务器返回的文件路径与请求目标不一致".into(),
+        ));
     }
     Ok(())
 }
@@ -126,7 +128,9 @@ impl Remote {
         if container.container_id != *id
             || container.folder.child(&container.name)? != params.expected_path
         {
-            return Err(Error::LocalConflict("服务器返回的文件路径与提交目标不一致".into()));
+            return Err(Error::LocalConflict(
+                "服务器返回的文件路径与提交目标不一致".into(),
+            ));
         }
         Ok(commit)
     }
@@ -136,7 +140,8 @@ impl Remote {
     /// Returns an error if the update is rejected or its outcome cannot be confirmed.
     pub fn patch(&self, id: &ContainerId, patch: &Patch) -> Result<Container> {
         validate_tags(patch.tags.iter().flatten())?;
-        let container = self.send_change(Method::PATCH, &format!("/containers/{id}"), Some(patch))
+        let container = self
+            .send_change(Method::PATCH, &format!("/containers/{id}"), Some(patch))
             .and_then(decode)?;
         exact_destination(&container, patch.folder.as_ref(), patch.name.as_ref())?;
         Ok(container)
@@ -158,12 +163,13 @@ impl Remote {
     ///
     /// Returns an error if the recycle entry cannot be restored or the outcome is unknown.
     pub fn restore(&self, id: &RecycleId, restore: &Restore) -> Result<Container> {
-        let container = self.send_change(
-            Method::POST,
-            &format!("/recycle/{id}/restore"),
-            Some(restore),
-        )
-        .and_then(decode)?;
+        let container = self
+            .send_change(
+                Method::POST,
+                &format!("/recycle/{id}/restore"),
+                Some(restore),
+            )
+            .and_then(decode)?;
         exact_destination(&container, Some(&restore.folder), restore.name.as_ref())?;
         Ok(container)
     }
@@ -220,16 +226,21 @@ impl Remote {
         let created = response.status().as_u16() == 201;
         let received: super::Folder = decode(response)?;
         if received.folder != folder.folder {
-            return Err(Error::LocalConflict("服务器返回的目录与请求目标不一致".into()));
+            return Err(Error::LocalConflict(
+                "服务器返回的目录与请求目标不一致".into(),
+            ));
         }
         Ok((received, created))
     }
 
     pub(crate) fn move_folder(&self, change: &super::FolderMove) -> Result<super::Folder> {
-        let received: super::Folder = self.send_change(Method::PATCH, "/folders", Some(change))
+        let received: super::Folder = self
+            .send_change(Method::PATCH, "/folders", Some(change))
             .and_then(decode)?;
         if received.folder != change.to {
-            return Err(Error::LocalConflict("服务器返回的目录与移动目标不一致".into()));
+            return Err(Error::LocalConflict(
+                "服务器返回的目录与移动目标不一致".into(),
+            ));
         }
         Ok(received)
     }

@@ -23,9 +23,7 @@ impl Workspace {
         let target = parent.child(&name)?;
         let occupied = match remote.folders(&parent, false) {
             Ok(folders) => {
-                folders
-                    .iter()
-                    .any(|child| child.folder == target)
+                folders.iter().any(|child| child.folder == target)
                     || remote.find_name(&parent, &name)?.is_some()
             }
             Err(Error::Remote { status: 404, .. }) => false,
@@ -97,7 +95,7 @@ impl Workspace {
         for directory in directories {
             let path = match self.layout.path(&directory) {
                 Ok(path) => path.join(IGNORE_FILE),
-                Err(Error::SymbolicLink(_)) => continue,
+                Err(Error::SymbolicLink(_) | Error::LocalConflict(_)) => continue,
                 Err(error) => return Err(error),
             };
             let manifest = if_present(fs::symlink_metadata(&path))?;

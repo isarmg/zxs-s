@@ -5,7 +5,8 @@ use crate::domain::{Change, Folder, FolderMove, FolderPage, FolderPath};
 
 use super::{
     AxState, Json, QueryInput, Response, Result, Shared, StatusCode, blocking, blocking_change,
-    checked_query, writes::{ResultJson, checked},
+    checked_query,
+    writes::{ResultJson, checked},
 };
 
 pub async fn list(

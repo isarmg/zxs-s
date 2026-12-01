@@ -180,7 +180,7 @@ impl Workspace {
             (source, entry)
         } else {
             let Some(entry) = kind(&install.path)? else {
-                if install.choice == Checkout::Sync && install.previous.is_some() {
+                if install.choice == Checkout::ReplaceExisting && install.previous.is_some() {
                     return Err(Error::CheckoutConflict);
                 }
                 return Ok(None);
@@ -204,7 +204,7 @@ impl Workspace {
         let expected_file = install.previous.as_ref().and_then(|track| {
             match (install.choice, entry, &track.hashes) {
                 (
-                    Checkout::IfClean | Checkout::Sync,
+                    Checkout::IfClean | Checkout::ReplaceExisting,
                     EntryKind::File,
                     ContentHashes::File(hash),
                 ) => Some(hash.clone()),

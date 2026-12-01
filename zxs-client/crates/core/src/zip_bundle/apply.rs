@@ -24,7 +24,7 @@ pub enum Checkout {
     IfClean,
     Backup,
     #[serde(skip)]
-    Sync,
+    ReplaceExisting,
 }
 
 pub fn plan_retirement(
@@ -282,11 +282,16 @@ fn plan(
     let mut removal = Removal::default();
     let mut removable = BTreeMap::new();
     let mut paths = ExactPaths::default();
-    for Member { path, .. } in old {
+    for Member {
+        path,
+        kind: prior_kind,
+        ..
+    } in old
+    {
         let actual = match kind(&paths.join(root, path)?)? {
-            Some(actual) => actual,
+            Some(actual) if retry || actual == *prior_kind => actual,
             None if retry => continue,
-            None => return Err(Error::CheckoutConflict),
+            _ => return Err(Error::CheckoutConflict),
         };
         let is_dir = actual == EntryKind::Directory;
         if local.ignores(path, is_dir)
@@ -306,13 +311,13 @@ fn plan(
         let target = paths.join(root, path)?;
         let previous = removable.get(path);
         if previous == Some(&EntryKind::Directory)
-            && path.parent().and_then(|parent| removable.get(&parent)) != Some(&EntryKind::Directory)
+            && path.parent().and_then(|parent| removable.get(&parent))
+                != Some(&EntryKind::Directory)
         {
             removal.replacement_directories.push(path.clone());
         }
         match (kind(&target)?, previous) {
-            (None, _) => {}
-            (Some(_), Some(_)) => {}
+            (None, _) | (Some(_), Some(_)) => {}
             (Some(EntryKind::Directory), None) if *desired == EntryKind::Directory => {}
             (Some(EntryKind::File), None) if retry && *desired == EntryKind::File => {
                 removal.files.push(path.clone());

@@ -89,7 +89,7 @@ fn a_tracked_zip_file_does_not_own_a_directory_that_appears_during_checkout() ->
         previous: Some(track),
         source: Some(path.clone()),
         kind: EntryKind::Directory,
-        choice: Checkout::Sync,
+        choice: Checkout::ReplaceExisting,
         accept_untracked: false,
         interrupted: None,
         mirrored: true,
@@ -172,7 +172,7 @@ fn check_retirement_rollback(name: &str, occupied: bool) -> Result<()> {
             } else {
                 EntryKind::File
             },
-            choice: Checkout::Sync,
+            choice: Checkout::ReplaceExisting,
             accept_untracked: false,
             interrupted: None,
             mirrored: true,

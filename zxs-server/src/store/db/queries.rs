@@ -197,7 +197,7 @@ impl Db {
         rows::all(
             &read,
             SUBTREE_CONTAINERS,
-            [key, first, last],
+            params![key, first, last],
             rows::container_row,
         )
     }

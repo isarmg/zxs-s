@@ -32,7 +32,8 @@ impl State {
                     return Ok(((result, false), Vec::new()));
                 }
                 let missing = self.db.check_new_folder(&result.folder)?;
-                self.store.require_vacant_target(&result.folder, missing.as_ref())?;
+                self.store
+                    .require_vacant_target(&result.folder, missing.as_ref())?;
             } else {
                 self.db.check_delete_folder(&result.folder)?;
                 self.store.check_empty_folder(&result.folder)?;
@@ -98,7 +99,8 @@ impl State {
     ) -> Result<(Option<StageGuard>, Result<()>)> {
         let containers = self.read_publication(|| {
             let missing = self.db.check_move_folder(&movement.from, &movement.to)?;
-            self.store.require_vacant_target(&movement.to, missing.as_ref())?;
+            self.store
+                .require_vacant_target(&movement.to, missing.as_ref())?;
             self.db.subtree_containers(&movement.from)
         })?;
         let source = self.store.paths.folder(&movement.from);

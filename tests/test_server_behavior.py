@@ -723,6 +723,22 @@ class ServerBehavior(ServerCase):
         self.assertEqual(self.detail(cid)["container"]["name"], "Album.jpg")
         self.assertEqual(t.http("GET", patch + "/versions/1/payload", 200)[0], b"photo")
 
+    def test_same_disk_container_rename_rejects_missing_source_before_journaling(self):
+        t = self.zxs
+        container = self.create("/disk1", "photo.jpg", b"photo")["container"]
+        url = f"/containers/{container['container_id']}"
+        original = t.path(container)
+        displaced = original.rename(t.root / "displaced")
+        try:
+            t.http("PATCH", url, 500, {"name": "renamed.jpg"})
+            self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
+            self.assertEqual(self.detail(container["container_id"])["container"], container)
+            t.http("POST", "/folders", 201, {"folder": "/disk2/Still-writable"})
+        finally:
+            displaced.rename(original)
+        t.http("PATCH", url, 200, {"name": "renamed.jpg"})
+        self.assertEqual(t.http("GET", url + "/versions/1/payload", 200)[0], b"photo")
+
     def test_create_and_restore_do_not_use_an_occupied_disk_path(self):
         t = self.zxs
         original = self.create("/disk1", "song.flac", b"song")["container"]
@@ -1047,6 +1063,45 @@ class ServerBehavior(ServerCase):
         self.assertEqual(t.http("DELETE", purge, 200)[0], {"purged": 1})
         self.assertFalse(batch.exists())
         self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
+
+    def test_restore_and_single_purge_preserve_a_mismatched_recycle_batch(self):
+        t = self.zxs
+        cid = self.create("/disk1", "archived.txt", b"archive")["container"]["container_id"]
+        entry = t.http("DELETE", f"/containers/{cid}", 200)[0]
+        batch = t.archived(entry)
+        url = f"/recycle/{entry['recycle']['recycle_id']}"
+        manifest = batch / ".zxs"
+        original = manifest.read_bytes()
+        manifest.write_text(json.dumps({**json.loads(original), "recycle_id": "f" * 32}))
+        try:
+            t.http("POST", url + "/restore", 500, {"folder": "/disk2"})
+            t.http("DELETE", url, 500)
+            self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [entry])
+            self.assertEqual((batch / "archived.txt/v000001/archived.txt").read_bytes(), b"archive")
+            self.assertFalse((t.data / "disk2/archived.txt").exists())
+            self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
+        finally:
+            manifest.write_bytes(original)
+        t.http("POST", url + "/restore", 200, {"folder": "/disk2"})
+
+    def test_restore_preserves_archive_when_the_indexed_head_hash_differs(self):
+        t = self.zxs
+        name = "note.txt"
+        source = self.create("/disk1", name, b"saved")["container"]
+        other = self.create("/disk2/Other", name, b"other")["container"]
+        entry = t.http("DELETE", f"/containers/{source['container_id']}", 200)[0]
+        url = f"/recycle/{entry['recycle']['recycle_id']}/restore"
+        version = t.archived(entry) / name / "v000001"
+        saved = version.rename(t.root / "saved-version")
+        copytree(t.path(other) / "v000001", version)
+        t.http("POST", url, 500, {"folder": "/disk2"})
+        self.assertEqual((version / name).read_bytes(), b"other")
+        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [entry])
+        self.assertFalse((t.data / "disk2" / name).exists())
+        version.rename(t.root / "other-version")
+        saved.rename(version)
+        restored = t.http("POST", url, 200, {"folder": "/disk2"})[0]
+        self.assertEqual(restored["latest_blake3"], source["latest_blake3"])
 
     def test_purge_all_rejects_damaged_archives_before_moving_any_entries(self):
         t = self.zxs

@@ -94,29 +94,35 @@ pub fn api(state: &Ui, request: &mut Request, observer: Option<TransferObserver>
     let action: Action = json_input(request)?;
     let target = read_header(request, "x-zxs-target");
     if let Action::SelectWorkspace { path } = action {
-        let mut root = state
-            .root
-            .write()
-            .map_err(|error| invalid(error.to_string()))?;
+        let mut root = state.lock_root_mut()?;
         let profile = state.targeted_profile(&root, target)?;
-        *root = select_workspace(&path)?;
+        let selected = select_workspace(&path)?;
+        if *root != selected {
+            *root = selected;
+            state.retire_target();
+        }
         return Ok(json_response(&info(state, &root, profile.as_ref())));
     }
     if let Action::Login { server, password } = action {
         return Ok(json_response(&login(state, target, &server, &password)?));
     }
-    let workspace_root = state.lock_root()?;
-    let root = workspace_root.as_path();
-    if matches!(action, Action::Session) {
-        return Ok(json_response(&info(state, root, Profile::load()?.as_ref())));
-    }
-    let profile = state.targeted_profile(root, target)?;
     if matches!(action, Action::Logout) {
-        let (session, retired) = logout(state, root, profile.as_ref())?;
+        let workspace_root = state.lock_root_mut()?;
+        let profile = state.targeted_profile(&workspace_root, target)?;
+        let (session, retired) = logout(state, &workspace_root, profile.as_ref())?;
         drop(workspace_root);
         revoke(retired);
         return Ok(json_response(&session));
     }
+    let workspace_root = state.lock_root()?;
+    if matches!(action, Action::Session) {
+        return Ok(json_response(&info(
+            state,
+            &workspace_root,
+            Profile::load()?.as_ref(),
+        )));
+    }
+    let profile = state.targeted_profile(&workspace_root, target)?;
     // An admitted action keeps its original root even if another tab switches workspaces.
     let root = workspace_root.clone();
     drop(workspace_root);
@@ -156,7 +162,7 @@ fn login(state: &Ui, target: Option<&str>, server: &str, password: &str) -> Resu
     let candidate = Profile::prepare_login(server, password);
     let mut retired = candidate.as_ref().ok().map(|(_, remote)| remote.clone());
     let result = (|| {
-        let root = state.lock_root()?;
+        let root = state.lock_root_mut()?;
         let mut auth = state.lock_auth()?;
         let current = auth
             .pending
@@ -168,6 +174,7 @@ fn login(state: &Ui, target: Option<&str>, server: &str, password: &str) -> Resu
         auth.pending = None;
         let connected = candidate?;
         connected.0.save_login(&connected.1)?;
+        state.retire_target();
         let session = info(state, &root, Some(&connected.0));
         retired = auth.connected.replace(connected).map(|(_, remote)| remote);
         Ok(session)
@@ -182,6 +189,7 @@ fn logout(state: &Ui, root: &Path, profile: Option<&Profile>) -> Result<(Value, 
     auth.pending = None;
     if let Some(profile) = profile {
         profile.clear()?;
+        state.retire_target();
     }
     let retired = auth.connected.take().map(|(_, remote)| remote);
     Ok((info(state, root, None), retired))
@@ -318,6 +326,7 @@ mod tests {
                 pending: None,
             }),
             targets: RandomState::new(),
+            target_generation: std::sync::atomic::AtomicU64::new(0),
             transfers: Transfers::default(),
         };
         assert!(matches!(

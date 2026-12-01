@@ -806,6 +806,15 @@ class WorkspaceBehavior(ServerCase):
                 self.assertFalse(local.exists())
                 self.assertEqual(self.checkout(cid)["version"], 2)
                 self.assertEqual(local.read_bytes(), latest)
+                next_payload = plain_zip(b"v3 zip") if local.suffix == ".zip" else b"v3 text"
+                self.append(cid, 2, next_payload)
+                pending[f"/containers/{cid}/versions/3/payload"] = local
+                t.cli(t.b, "checkout", cid, expected=3)
+                self.assertFalse(pending)
+                self.assertFalse(local.exists())
+                self.assertEqual(self.checkout(cid)["version"], 3)
+                self.assertEqual(local.read_bytes(), next_payload)
+
 
     @skipUnless(os.name == "posix", "symbolic links required")
     def test_commit_reports_only_nonignored_links_inside_directory_bundles(self):

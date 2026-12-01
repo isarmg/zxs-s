@@ -89,7 +89,9 @@ fn inspect_track(
     verify_contents: bool,
 ) -> Result<(FileState, Option<(Stamp, Blake3Hash)>)> {
     let target = match layout.path(&track.path) {
-        Err(Error::LocalConflict(_)) if invalid_as_modified => return Ok((FileState::Missing, None)),
+        Err(Error::LocalConflict(_)) if invalid_as_modified => {
+            return Ok((FileState::Missing, None));
+        }
         result => result?,
     };
     match (&track.snapshot, &track.hashes, entry_metadata(&target)?) {

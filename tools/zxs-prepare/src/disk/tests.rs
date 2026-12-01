@@ -372,10 +372,7 @@ fn nested_scan_and_selection_accept_native_separators() -> Result<()> {
 
 #[test]
 fn name_whitelist_preserves_source_when_a_zip_member_is_rejected() -> Result<()> {
-    assert_eq!(
-        paths::name("が・資料 (2026).txt")?,
-        "が・資料 (2026).txt"
-    );
+    assert_eq!(paths::name("が・資料 (2026).txt")?, "が・資料 (2026).txt");
     for rejected in [
         "emoji😀",
         "か\u{3099}",
@@ -475,7 +472,10 @@ fn only_the_exact_manifest_controls_bundle_members() -> Result<()> {
     assert!(zip.by_name(".ZXSIGNORE").is_ok());
     assert!(zip.by_name("note.txt").is_ok());
     assert!(zip.by_name("ignored.txt").is_err());
-    assert_eq!(fs::read(disk.0.join(".zxs/originals/Album/.ZXSIGNORE"))?, b"note.txt\n");
+    assert_eq!(
+        fs::read(disk.0.join(".zxs/originals/Album/.ZXSIGNORE"))?,
+        b"note.txt\n"
+    );
     Ok(())
 }
 
@@ -610,6 +610,50 @@ fn resume_finishes_a_partially_published_disk() -> Result<()> {
         assert_eq!(fs::read(originals.join("Photos/b.txt"))?, b"beta");
         assert!(!disk.pending().exists());
     }
+    Ok(())
+}
+
+#[test]
+fn resume_checks_staged_output_before_relocating_sources() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let root = &fixture.0;
+    let disk = Disk::read(root)?;
+    let lock = disk.lock()?;
+    fs::write(root.join("note.txt"), b"original")?;
+    fs::create_dir(root.join("Photos"))?;
+    fs::create_dir(disk.stage())?;
+    let tree = build::stage(root, &disk.stage(), "disk1", &[])?;
+    paths::write_json(
+        &disk.pending(),
+        &Pending {
+            kind: DiskKind::Data,
+            disk_id: identifier(None)?,
+            originals: tree.originals,
+            published: tree.published,
+            containers: tree.containers,
+        },
+    )?;
+    drop(lock);
+    let staged = disk.stage().join("Photos");
+    fs::remove_dir(&staged)?;
+    assert!(resume(root).is_err());
+    assert!(!root.join(".zxs/originals").exists());
+    assert!(root.join("Photos").is_dir());
+    assert_eq!(fs::read(root.join("note.txt"))?, b"original");
+
+    fs::create_dir(&staged)?;
+    let unexpected = disk.stage().join("extra");
+    fs::create_dir(&unexpected)?;
+    assert!(resume(root).is_err());
+    assert!(!disk.marker().exists());
+    assert!(!root.join(".zxs/originals").exists());
+
+    fs::remove_dir(unexpected)?;
+    assert_eq!(resume(root)?.containers, 1);
+    assert_eq!(
+        fs::read(root.join("note.txt/v000001/note.txt"))?,
+        b"original"
+    );
     Ok(())
 }
 

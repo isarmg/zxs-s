@@ -295,21 +295,32 @@ impl Db {
         Ok(())
     }
 
-    pub fn recorded_paths(&self, path: &LocalPath) -> Result<Vec<(LocalPath, ContainerId)>> {
-        self.all(
-            "SELECT json_array(json_extract(data,'$.path'),json_extract(data,'$.container_id')) FROM tracks WHERE key=?1
-             UNION SELECT json_array(json_extract(data,'$.path'),id) FROM interrupted_checkout WHERE key=?1",
-            [path.key()],
-        )
-    }
-
-    pub fn forget(&self, path: &LocalPath) -> Result<bool> {
+    pub fn forget(&self, path: &LocalPath, expected: Option<&ContainerId>) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;
-        let key = path.key();
-        let tracks = tx.execute("DELETE FROM tracks WHERE key=?1", [&key])?;
-        let checkouts = tx.execute("DELETE FROM interrupted_checkout WHERE key=?1", [&key])?;
+        let ids: Vec<ContainerId> = self.all(
+            "SELECT json_quote(json_extract(data,'$.container_id')) FROM tracks WHERE key=?1
+             UNION SELECT json_quote(id) FROM interrupted_checkout WHERE key=?1",
+            [path.key()],
+        )?;
+        let [id] = ids.as_slice() else {
+            return Err(invalid(
+                "the local path does not identify one tracked container",
+            ));
+        };
+        if expected.is_some_and(|expected| expected != id) {
+            return Err(invalid("本地追踪对象已更换，请刷新工作区后重试"));
+        }
+        // An interrupted mirror move can reserve both the original and the new path.
+        tx.execute(
+            "DELETE FROM tracks WHERE json_extract(data,'$.container_id')=?1",
+            [id.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM interrupted_checkout WHERE id=?1",
+            [id.as_str()],
+        )?;
         tx.commit()?;
-        Ok(tracks != 0 || checkouts != 0)
+        Ok(())
     }
 
     pub fn remote_missing(&self, path: &LocalPath, missing: bool) -> Result<()> {

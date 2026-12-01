@@ -4,7 +4,7 @@ use tokio::sync::mpsc::Receiver;
 
 use super::{
     Blake3Hash, Change, Commit, Container, ContainerId, Error, NewContainer, NewVersion, Result,
-    StageGuard, State, TxId, Version, VersionNum, new_container_id, new_tx_id, sort_tags, now,
+    StageGuard, State, TxId, Version, VersionNum, new_container_id, new_tx_id, now, sort_tags,
     writes::WritePermit,
 };
 

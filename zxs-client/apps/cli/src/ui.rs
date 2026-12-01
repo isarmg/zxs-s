@@ -9,7 +9,10 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard},
+    sync::{
+        Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
@@ -43,6 +46,7 @@ struct Ui {
     access: Access,
     auth: Mutex<Auth>,
     targets: RandomState,
+    target_generation: AtomicU64,
     transfers: progress::Transfers,
 }
 
@@ -70,6 +74,7 @@ pub fn run(root: &Path) -> Result<()> {
         access,
         auth: Mutex::default(),
         targets: RandomState::new(),
+        target_generation: AtomicU64::new(0),
         transfers: progress::Transfers::default(),
     };
     let url = format!("http://{address}/#{secret}");
@@ -141,7 +146,8 @@ fn route(state: &Ui, request: &mut Request) -> Result<Reply> {
 impl Ui {
     fn target(&self, root: &Path, profile: Option<&Profile>) -> String {
         let server = profile.map(|profile| profile.endpoint.as_str());
-        format!("{:016x}", self.targets.hash_one((root, server)))
+        let generation = self.target_generation.load(Ordering::Relaxed);
+        format!("{:016x}", self.targets.hash_one((root, server, generation)))
     }
 
     fn targeted_profile(&self, root: &Path, target: Option<&str>) -> Result<Option<Profile>> {
@@ -154,6 +160,16 @@ impl Ui {
 
     fn lock_root(&self) -> Result<RwLockReadGuard<'_, PathBuf>> {
         self.root.read().map_err(|error| invalid(error.to_string()))
+    }
+
+    fn lock_root_mut(&self) -> Result<RwLockWriteGuard<'_, PathBuf>> {
+        self.root
+            .write()
+            .map_err(|error| invalid(error.to_string()))
+    }
+
+    fn retire_target(&self) {
+        self.target_generation.fetch_add(1, Ordering::Relaxed);
     }
 
     fn lock_auth(&self) -> Result<MutexGuard<'_, Auth>> {

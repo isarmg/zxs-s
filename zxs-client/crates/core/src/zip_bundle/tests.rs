@@ -10,7 +10,7 @@ use crate::{
     domain::{ContentHashes, EntryKind, Error, LocalPath, Result, Snapshot, invalid},
     store::{
         digest,
-        layout::{Layout, TempDir, parent, publish_staged_file},
+        layout::{Layout, TempDir, publish_staged_file},
     },
 };
 
@@ -45,6 +45,28 @@ fn bundle_skips_explicitly_ignored_non_utf8_names() -> Result<()> {
         matches!(required_members(&root), Err(Error::Invalid(message))
         if message.contains("not UTF-8"))
     );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bundle_skips_and_reports_unrepresentable_symlink_names() -> Result<()> {
+    use std::{
+        ffi::OsStr,
+        os::unix::{ffi::OsStrExt, fs::symlink},
+    };
+
+    let stage = TempDir::create(&std::env::temp_dir())?;
+    let root = stage.child("source");
+    fs::create_dir(&root)?;
+    let manifest = root.join(".zxsignore");
+    fs::write(&manifest, b"*.tmp\n")?;
+    let warning = root.join(OsStr::from_bytes(b"note\xff"));
+    symlink("missing", &warning)?;
+    symlink("missing", root.join(OsStr::from_bytes(b"note\xff.tmp")))?;
+    let scanned = super::collect_for_commit(&root, &manifest)?;
+    assert_eq!(scanned.members.len(), 1);
+    assert_eq!(scanned.links, [warning]);
     Ok(())
 }
 
@@ -577,7 +599,14 @@ fn backup_checks_a_directory_replacement_before_moving_local_members() -> Result
     let mut bundle = Bundle::open(&archive)?.ok_or_else(|| invalid("expected a test bundle"))?;
 
     assert!(matches!(
-        plan_bundle(&root, &stage.child("rejected"), &mut bundle, Some(&previous), true, None),
+        plan_bundle(
+            &root,
+            &stage.child("rejected"),
+            &mut bundle,
+            Some(&previous),
+            true,
+            None
+        ),
         Err(Error::LocalConflict(_))
     ));
     assert_eq!(fs::read(&private)?, b"ignored contents");
@@ -585,12 +614,50 @@ fn backup_checks_a_directory_replacement_before_moving_local_members() -> Result
     assert_eq!(fs::read(root.join("shared.txt"))?, b"first version");
 
     fs::remove_file(private)?;
-    let plan = plan_bundle(&root, &stage.child("expanded"), &mut bundle, Some(&previous), true, None)?;
+    let plan = plan_bundle(
+        &root,
+        &stage.child("expanded"),
+        &mut bundle,
+        Some(&previous),
+        true,
+        None,
+    )?;
     let backup = stage.child("backup");
     finish_bundle(&root, &plan, Some((&stage, Some(&backup))))?;
-    assert_eq!(fs::read(backup.join("Draft/sub/notes.txt"))?, b"local draft");
+    assert_eq!(
+        fs::read(backup.join("Draft/sub/notes.txt"))?,
+        b"local draft"
+    );
     assert_eq!(fs::read(root.join("Draft"))?, b"replacement file");
     assert_eq!(fs::read(root.join("shared.txt"))?, b"second version");
+    Ok(())
+}
+
+#[test]
+fn checkout_preserves_a_member_replaced_with_an_empty_directory() -> Result<()> {
+    let stage = TempDir::create(&std::env::temp_dir())?;
+    let root = stage.child("local");
+    fs::create_dir(&root)?;
+    fs::write(root.join(".zxsignore"), b"")?;
+    let member = root.join("notes.txt");
+    fs::write(&member, b"tracked contents")?;
+    let previous = required_snapshot(&root)?;
+    let mut bundle = replacement_bundle(&stage.child("incoming.zip"), &[])?;
+    // A local type change while downloading must still be visible after synchronization.
+    fs::remove_file(&member)?;
+    fs::create_dir(&member)?;
+    assert!(matches!(
+        plan_bundle(
+            &root,
+            &stage.child("expanded"),
+            &mut bundle,
+            Some(&previous),
+            false,
+            None
+        ),
+        Err(Error::CheckoutConflict)
+    ));
+    assert!(member.is_dir());
     Ok(())
 }
 

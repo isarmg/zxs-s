@@ -191,7 +191,14 @@ mod tests {
             assert!(DiskName::parse(value).is_err(), "{value}");
             assert!(TagName::parse(value).is_err(), "{value}");
         }
-        for value in ["Cafe\u{301}", "图😀", "ΠΡΟΣ", "ｶﾅ", "name\u{00a0}", "ＡＢＣ"] {
+        for value in [
+            "Cafe\u{301}",
+            "图😀",
+            "ΠΡΟΣ",
+            "ｶﾅ",
+            "name\u{00a0}",
+            "ＡＢＣ",
+        ] {
             assert!(
                 FolderPath::parse(format!("/disk/{value}")).is_err(),
                 "{value}"

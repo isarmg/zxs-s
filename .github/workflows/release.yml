@@ -72,6 +72,11 @@ jobs:
         if: matrix.target != 'x86_64-pc-windows-msvc' || startsWith(github.ref_name, 'prepare-v')
         with:
           python-version: '3.12'
+      - name: Exercise the native disk preparation binary before packaging
+        if: startsWith(github.ref_name, 'prepare-v')
+        env:
+          ZXS_PREPARE_BIN: tools/zxs-prepare/target/${{ matrix.target }}/release/zxs-prepare${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: python tests/platform_prepare.py
       - name: Package the desktop client
         if: matrix.target != 'x86_64-pc-windows-msvc' && !startsWith(github.ref_name, 'prepare-v')
         run: python tools/package_release.py ${{ matrix.target }}

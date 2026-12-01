@@ -1,8 +1,8 @@
 use std::fmt::{Display, Formatter};
 use std::num::NonZeroU32;
 
-use serde::{Deserialize, Deserializer, Serialize};
 use crate::name_policy::{validate_component, validate_tag};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{Result, invalid};
 
@@ -203,7 +203,14 @@ mod tests {
             format!("/disk/{name}")
         );
         validate_tags(&[format!(" {name} ")])?;
-        for invalid in ["か\u{3099}", "图😀", "Café", "Москва", "name\u{00a0}", "ＡＢＣ"] {
+        for invalid in [
+            "か\u{3099}",
+            "图😀",
+            "Café",
+            "Москва",
+            "name\u{00a0}",
+            "ＡＢＣ",
+        ] {
             assert!(FileName::parse(invalid).is_err(), "{invalid}");
             assert!(DiskName::parse(invalid).is_err(), "{invalid}");
             assert!(

@@ -15,12 +15,12 @@
 
 | 平台 | 说明 | 直达链接 |
 | --- | --- | --- |
-| Windows 11 x64 | 桌面客户端安装包（含 `zxs-cli` 与网页界面） | [下载 MSI](https://github.com/isarmg/zxs-s/releases/download/v0.1.14/ZXS-S-Windows-x64.msi) |
-| macOS 15+ (ARM64) | 桌面客户端（`zxs-cli` 与网页界面） | [zxs-cli-0.1.14-aarch64-apple-darwin.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.1.14/zxs-cli-0.1.14-aarch64-apple-darwin.tar.gz) |
-| Linux x86_64（桌面） | 桌面客户端（Linux 6.6+） | [zxs-cli-0.1.14-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.1.14/zxs-cli-0.1.14-x86_64-unknown-linux-gnu.tar.gz) |
-| Linux x86_64（服务端） | 存储服务 `zxs` | [zxs-server-0.1.14-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.1.14/zxs-server-0.1.14-x86_64-unknown-linux-gnu.tar.gz) |
+| Windows 11 x64 | 桌面客户端安装包（含 `zxs-cli` 与网页界面） | [下载 MSI](https://github.com/isarmg/zxs-s/releases/download/v0.1.15/zxs-s-Windows-x64.msi) |
+| macOS 15+ (ARM64) | 桌面客户端（`zxs-cli` 与网页界面） | [zxs-cli-0.1.15-aarch64-apple-darwin.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.1.15/zxs-cli-0.1.15-aarch64-apple-darwin.tar.gz) |
+| Linux x86_64（桌面） | 桌面客户端（Linux 6.6+） | [zxs-cli-0.1.15-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.1.15/zxs-cli-0.1.15-x86_64-unknown-linux-gnu.tar.gz) |
+| Linux x86_64（服务端） | 存储服务 `zxs` | [zxs-server-0.1.15-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.1.15/zxs-server-0.1.15-x86_64-unknown-linux-gnu.tar.gz) |
 
-上表提供 `v0.1.14` 的固定下载链接。磁盘准备工具有 Linux x86_64、Windows x64 和 macOS ARM64 免安装包。 [所有版本](https://github.com/isarmg/zxs-s/releases) · [v0.1.14 校验清单](https://github.com/isarmg/zxs-s/releases/download/v0.1.14/SHA256SUMS) · [下载磁盘准备工具](https://github.com/isarmg/zxs-s/releases/tag/prepare-v0.1.5)
+上表提供 `v0.1.15` 的固定下载链接。磁盘准备工具有 Linux x86_64、Windows x64 和 macOS ARM64 免安装包。 [所有版本](https://github.com/isarmg/zxs-s/releases) · [v0.1.15 校验清单](https://github.com/isarmg/zxs-s/releases/download/v0.1.15/SHA256SUMS) · [下载磁盘准备工具](https://github.com/isarmg/zxs-s/releases/tag/prepare-v0.1.6)
 
 ## 快速开始
 

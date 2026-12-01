@@ -159,10 +159,7 @@ fn workspace_search_matches_only_exact_substrings() -> Result<()> {
         .iter()
         .map(|entry| (entry.path.as_str(), entry.kind))
         .collect();
-    assert_eq!(
-        entries,
-        [("docs/Project.TXT", EntryKind::File)]
-    );
+    assert_eq!(entries, [("docs/Project.TXT", EntryKind::File)]);
     assert!(!matches.truncated);
     assert_eq!(
         fs::read(Workspace::local_path(&root, Path::new("docs/Project.TXT"))?)?,
@@ -336,25 +333,49 @@ fn interrupted_bundle_checkout_can_list_partial_local_contents() -> Result<()> {
         workspace.scan_directory(&path, ScanPurpose::Commit),
         Err(super::Error::Invalid(message)) if message == "请在工作区打开该目录包并提交"
     ));
-    let alias = Path::new("disk0/RECOVER");
-    let alternate = root.join(alias);
-    if !alternate.try_exists()? {
-        fs::write(&alternate, b"separate local file")?;
-        assert!(matches!(
-            workspace.untrack(alias, None),
-            Err(super::Error::LocalConflict(_))
-        ));
-        assert_eq!(workspace.db.all_checkouts()?.len(), 1);
-        assert_eq!(fs::read(&alternate)?, b"separate local file");
-        fs::remove_file(alternate)?;
-    }
-    workspace.untrack(alias, None)?;
+    assert!(workspace.untrack(Path::new("disk0/RECOVER"), None).is_err());
+    assert_eq!(workspace.db.all_checkouts()?.len(), 1);
+    workspace.untrack(Path::new("disk0/recover"), None)?;
     assert!(workspace.db.all_checkouts()?.is_empty());
     assert_eq!(
         fs::read(target.join("partial.txt"))?,
         b"published before interruption"
     );
     assert!(workspace.untrack(Path::new("disk0/RECOVER"), None).is_err());
+    Ok(())
+}
+
+#[test]
+fn untracking_either_path_of_an_interrupted_move_releases_both_records() -> Result<()> {
+    let temporary = TempDir::create(&std::env::temp_dir())?;
+    let root = temporary.child("workspace");
+    fs::create_dir_all(root.join("disk0"))?;
+    let old = "disk0/old.txt";
+    let new = "disk0/new.txt";
+    fs::write(root.join(old), b"original")?;
+    fs::write(root.join(new), b"partial")?;
+    let workspace = Workspace::open(&root)?;
+    let track = fixture_track(old, Snapshot::File(stamp(&root.join(old))?))?;
+    for selected in [new, old] {
+        workspace.db.save_track(&track, None)?;
+        workspace.db.start_checkout(&InterruptedCheckout {
+            path: LocalPath::parse(new)?,
+            container_id: track.container_id.clone(),
+            version: track.version,
+            endpoint: track.endpoint.clone(),
+            kind: EntryKind::File,
+            remote_missing: false,
+            mirrored: Some(true),
+            payload_hash: track.baseline_hash().cloned(),
+            restored_against: None,
+            backup: None,
+        })?;
+        workspace.untrack(Path::new(selected), Some(&track.container_id))?;
+        assert!(workspace.db.all_tracks()?.is_empty());
+        assert!(workspace.db.all_checkouts()?.is_empty());
+        assert_eq!(fs::read(root.join(old))?, b"original");
+        assert_eq!(fs::read(root.join(new))?, b"partial");
+    }
     Ok(())
 }
 

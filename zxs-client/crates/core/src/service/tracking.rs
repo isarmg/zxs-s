@@ -22,15 +22,7 @@ impl Workspace {
     /// Returns an error if the path is not tracked, the expected container changed, or the index cannot be updated.
     pub fn untrack(&self, path: &Path, expected: Option<&ContainerId>) -> Result<()> {
         let path = self.layout.local(path)?;
-        for (_, id) in self.db.recorded_paths(&path)? {
-            if expected.is_some_and(|expected| expected != &id) {
-                return Err(invalid("本地追踪对象已更换，请刷新工作区后重试"));
-            }
-        }
-        if !self.db.forget(&path)? {
-            return Err(invalid("the local path is not tracked"));
-        }
-        Ok(())
+        self.db.forget(&path, expected)
     }
 
     /// Moves a missing tracked entry to the server recycle bin.
@@ -59,7 +51,10 @@ impl Workspace {
         }
         let version = expected_version.unwrap_or(track.version);
         match remote.recycle_file(&track.container_id, Some(version)) {
-            Ok(entry) => self.db.forget(&path).map(|_| entry),
+            Ok(entry) => self
+                .db
+                .forget(&path, Some(&track.container_id))
+                .map(|()| entry),
             Err(Error::Remote { status: 404, .. }) => Err(self.mark_missing(&path)?),
             Err(error) => Err(error),
         }

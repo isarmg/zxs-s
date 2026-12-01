@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::domain::{
-    Container, DiskName, Error, FileName, FolderPath, RecycleInfo, Recycled, Result, TxId, Version,
+    Container, DiskName, FileName, FolderPath, RecycleInfo, Recycled, Result, TxId, Version,
     VersionNum, invalid,
 };
 

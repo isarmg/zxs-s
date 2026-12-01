@@ -151,33 +151,32 @@ fn scan(
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
-        let name = match entry.file_name().into_string() {
-            Ok(name) => name,
-            Err(raw) => {
-                let path = Path::new(current.as_str()).join(&raw);
-                if !raw.as_encoded_bytes().contains(&b'\\')
-                    && rules.0.matched(path, file_type.is_dir()).is_ignore()
-                {
-                    continue;
-                }
-                return Err(invalid("invalid_name: bundle path is not UTF-8"));
-            }
-        };
-        if name == WORKSPACE_DIR {
+        let raw_name = entry.file_name();
+        if raw_name == WORKSPACE_DIR {
             continue;
         }
+        let raw_ignored = || {
+            let path = Path::new(current.as_str()).join(&raw_name);
+            rules.0.matched(path, file_type.is_dir()).is_ignore()
+        };
         if file_type.is_symlink() {
             if let Some(links) = skipped_links
-                && !raw_ignored(rules, current, &name, false)
+                && !raw_ignored()
             {
                 links.push(entry.path());
             }
             continue;
         }
-        let relative = match current.child(&name) {
+        let Some(name) = raw_name.to_str() else {
+            if !raw_name.as_encoded_bytes().contains(&b'\\') && raw_ignored() {
+                continue;
+            }
+            return Err(invalid("invalid_name: bundle path is not UTF-8"));
+        };
+        let relative = match current.child(name) {
             Ok(path) => path,
             Err(error) => {
-                if !name.contains('\\') && raw_ignored(rules, current, &name, file_type.is_dir()) {
+                if !name.contains('\\') && raw_ignored() {
                     continue;
                 }
                 return Err(error);
@@ -210,9 +209,4 @@ fn scan(
         members.push((member, source));
     }
     Ok(())
-}
-
-fn raw_ignored(rules: &Rules, current: &LocalPath, name: &str, dir: bool) -> bool {
-    let raw = Path::new(current.as_str()).join(name);
-    rules.0.matched(raw, dir).is_ignore()
 }

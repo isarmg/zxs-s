@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeSet,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
 };
@@ -71,36 +71,37 @@ impl Disk {
     }
 
     fn switch_tree(&self, pending: &Pending, backup: &Path, stage: &Path) -> Result<()> {
+        let saved_names = if paths::exists(backup)? {
+            paths::spellings(backup)?
+        } else {
+            BTreeSet::new()
+        };
+        let stage_names = pending.check_stage(stage, &self.root, &saved_names)?;
         if !pending.originals.is_empty() {
-            paths::mkdir(backup)?;
-            let saved_names = paths::spellings(backup)?;
             let source_names = paths::spellings(&self.root)?;
-            for name in &pending.originals {
-                let saved = backup.join(name);
-                if !saved_names.contains(OsStr::new(name)) {
-                    if !source_names.contains(OsStr::new(name)) {
-                        return Err(invalid(format!("原件缺失或名称拼写已改变 {name}")));
-                    }
-                    paths::rename_new(&self.root.join(name), &saved)?;
+            let unsaved = pending
+                .originals
+                .iter()
+                .filter(|name| !saved_names.contains(OsStr::new(name)));
+            for name in unsaved.clone() {
+                if !source_names.contains(OsStr::new(name)) {
+                    return Err(invalid(format!("原件缺失或名称拼写已改变 {name}")));
                 }
+            }
+            paths::mkdir(backup)?;
+            for name in unsaved {
+                paths::rename_new(&self.root.join(name), &backup.join(name))?;
             }
             // Make the backups durable before reusing their original names.
             paths::sync_dir(backup)?;
             paths::sync_dir(&self.system)?;
             paths::sync_dir(&self.root)?;
         }
-        let stage_names = if pending.published.is_empty() {
-            BTreeSet::new()
-        } else {
-            paths::spellings(stage)?
-        };
         for name in &pending.published {
             let source = stage.join(name);
             let target = self.root.join(name);
             if stage_names.contains(OsStr::new(name)) {
                 paths::rename_new(&source, &target)?;
-            } else if paths::kind(&fs::symlink_metadata(&target)?) != EntryKind::Directory {
-                return Err(invalid(format!("目标容器缺失 {}", target.display())));
             }
         }
         if !pending.published.is_empty() {
@@ -148,6 +149,45 @@ pub(super) struct Pending {
 }
 
 impl Pending {
+    fn check_stage(
+        &self,
+        stage: &Path,
+        root: &Path,
+        saved_names: &BTreeSet<OsString>,
+    ) -> Result<BTreeSet<OsString>> {
+        if self.published.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        if paths::kind(&fs::symlink_metadata(stage)?) != EntryKind::Directory {
+            return Err(invalid(format!("无效的准备暂存 {}", stage.display())));
+        }
+        let expected: BTreeSet<_> = self.published.iter().map(OsStr::new).collect();
+        let mut staged = BTreeSet::new();
+        for entry in paths::entries(stage, false)? {
+            if entry.kind != EntryKind::Directory || !expected.contains(entry.name.as_os_str()) {
+                return Err(invalid(format!(
+                    "准备暂存与记录不符 {}",
+                    entry.path.display()
+                )));
+            }
+            staged.insert(entry.name);
+        }
+
+        // Publication starts only after every original is backed up. Before that
+        // point a same-named source directory cannot be a published container.
+        let backed_up = self
+            .originals
+            .iter()
+            .all(|name| saved_names.contains(OsStr::new(name)));
+        for name in expected.into_iter().filter(|name| !staged.contains(*name)) {
+            let target = root.join(name);
+            if !backed_up || paths::kind(&fs::symlink_metadata(&target)?) != EntryKind::Directory {
+                return Err(invalid(format!("准备结果缺失 {}", target.display())));
+            }
+        }
+        Ok(staged)
+    }
+
     fn validate(&self) -> Result<()> {
         if self.disk_id.len() != 32
             || !self

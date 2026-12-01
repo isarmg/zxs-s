@@ -71,7 +71,9 @@ impl ExactPaths {
                 .collect::<std::io::Result<_>>()?;
             self.0.insert(directory.into(), names);
         }
-        Ok(path.file_name().is_some_and(|name| self.0[directory].contains(name)))
+        Ok(path
+            .file_name()
+            .is_some_and(|name| self.0[directory].contains(name)))
     }
 
     pub fn remember(&mut self, path: &Path) {

@@ -171,7 +171,13 @@ def check_checkout_parent_spelling(cli, workspace, server):
         parent.rename(disk / "saved-local-folder").rename(disk / "Reports")
     installed = cli("checkout", cid)
     assert installed["local"] == f"disk0/Reports/notes/{NAME}"
-    assert (workspace / installed["local"]).read_bytes() == PAYLOADS[1]
+    target = workspace / installed["local"]
+    assert target.read_bytes() == PAYLOADS[1]
+    renamed = target.with_suffix(".TXT")
+    target.rename(target.with_name("renaming.tmp")).rename(renamed)
+    rows = {entry["path"]: entry for entry in cli("status")["entries"]}
+    assert rows[installed["local"]]["state"] == "missing"
+    assert rows[renamed.relative_to(workspace).as_posix()]["state"] == "untracked"
 
     cid = "5" * 32
     original = disk / "か\u3099"

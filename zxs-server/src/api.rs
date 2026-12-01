@@ -29,7 +29,8 @@ type Shared = Arc<State>;
 type QueryInput<T> = std::result::Result<Query<T>, QueryRejection>;
 
 fn checked_query<T>(input: QueryInput<T>) -> Result<T> {
-    input.map(|Query(value)| value)
+    input
+        .map(|Query(value)| value)
         .map_err(|error| input_error(&error, error.body_text()))
 }
 
@@ -41,7 +42,9 @@ fn input_error(error: &dyn std::error::Error, fallback: String) -> Error {
             return Error::InvalidName(message);
         }
         if let Some((field, detail)) = message.split_once(": ")
-            && field.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_.[]".contains(&byte))
+            && field
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_.[]".contains(&byte))
             && detail.starts_with("invalid_name: ")
         {
             return Error::InvalidName(detail.to_owned());

@@ -484,6 +484,76 @@ test("desktop actions wait for the session target without waiting for the first 
   }
 });
 
+for (const change of ["workspace", "connection"]) {
+  test(`returning to the same ${change} keeps retired tag drafts from writing`, { timeout: 30_000 }, async t => {
+    const fixture = await startFixture(t);
+    const { browser, entrance, endpoint, source, mirror, folder } = fixture;
+    const [file] = fixture.list("/" + folder);
+    const context = await browser.newContext();
+    context.setDefaultTimeout(8_000);
+    const page = await context.newPage();
+    const peer = await context.newPage();
+    const button = (tab, name) => tab.getByRole("button", { name, exact: true });
+    await page.goto(entrance.href);
+    await button(page, "disk0").click();
+    await button(page, "资料").click();
+    await button(page, file.name).click();
+    await button(page, "添加标签").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("textbox", { name: "标签，用逗号分隔" }).fill("旧草稿");
+    await peer.goto(entrance.origin);
+    await button(peer, "disk0").waitFor();
+    if (change === "workspace") {
+      await button(peer, "工作区").click();
+      for (const path of [source, mirror]) {
+        await button(peer, "选择工作区").click();
+        await peer.getByRole("textbox", { name: "工作区目录" }).fill(path);
+        await button(peer, "保存").click();
+        await peer.locator("#crumbs [aria-current=location]").getByText(path === mirror ? "mirror" : "source", { exact: true }).waitFor();
+      }
+    } else {
+      await button(peer, "断开连接").click();
+      await peer.getByRole("dialog").getByRole("button", { name: "断开连接" }).click();
+      await button(peer, "连接服务器").click();
+      await peer.getByRole("textbox", { name: "服务器地址" }).fill(endpoint);
+      await peer.getByLabel("口令").fill("browser-fixture-password");
+      await button(peer, "登录").click();
+      await button(peer, "disk0").waitFor();
+    }
+    const response = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === "patch");
+    await dialog.getByRole("button", { name: "保存" }).click();
+    assert.equal((await response).status(), 409);
+    await dialog.getByRole("alert").getByText(/工作区或服务器已切换/).waitFor();
+    assert.deepEqual(fixture.list("/" + folder)[0].tags, []);
+  });
+}
+
+test("directory sync stays hidden while a global file filter is pending", { timeout: 30_000 }, async t => {
+  const { browser, entrance } = await startFixture(t);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  await page.goto(entrance.href);
+  await page.getByRole("button", { name: "disk0", exact: true }).click();
+  const sync = page.getByRole("button", { name: "同步此目录" });
+  await sync.waitFor();
+  const { response, release } = await holdApiResponse(page, request => request.filter?.q === "原件");
+  try {
+    await page.locator("#search").fill("原件");
+    await response;
+    assert.ok(await sync.isHidden());
+    release();
+    await page.getByRole("button", { name: "原件.txt" }).waitFor();
+    assert.ok(await sync.isHidden());
+    await page.locator("#search").fill("");
+    await page.getByRole("button", { name: "资料" }).waitFor();
+    assert.ok(await sync.isVisible());
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("desktop can refresh after the initial session read fails", { timeout: 30_000 }, async t => {
   const { browser, entrance, endpoint } = await startFixture(t);
   const page = await browser.newPage();

@@ -70,7 +70,7 @@ impl Store {
         Ok(require_container(&self.paths.container(c), &c.id)?.first_retained_version)
     }
 
-    pub fn prepare_pointer(&self, change: &Change) -> Result<()> {
+    pub fn prepare_publication(&self, change: &Change) -> Result<()> {
         let (c, first) = match change {
             Change::Publish { commit } if commit.version.number == VersionNum::FIRST => {
                 (&commit.container, VersionNum::FIRST)
@@ -79,8 +79,14 @@ impl Store {
             Change::Patch {
                 previous,
                 container,
-                ..
-            } if previous.tags != container.tags => (container, self.retained(previous)?),
+                staged: false,
+            } => {
+                let first = self.retained(previous)?;
+                if previous.tags == container.tags {
+                    return Ok(());
+                }
+                (container, first)
+            }
             Change::Prune {
                 container,
                 first_retained_version,
@@ -292,7 +298,6 @@ impl Store {
         self.paths.data_disk(&container.folder)?;
         let source = self.paths.container(previous);
         let target = self.paths.container(container);
-        require_container(&source, &previous.id)?;
         if source == target {
             self.install_pointer(&target, container)?;
         } else {

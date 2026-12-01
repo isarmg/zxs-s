@@ -200,14 +200,14 @@ function resetPagination() {
 
 function renderFileActions() {
   const files = state.view === "files";
-  const inDisk = files && state.folder !== "/" && !state.search;
+  const filtering = state.search || $("search").value || (files && $("filters").elements.tag.value);
+  const inDisk = files && state.folder !== "/" && !filtering;
   const workspace = state.view === "workspace";
-  const searchingWorkspace = workspace && (state.search || Boolean($("search").value));
   const sync = $("sync");
   sync.hidden = !state.server || !(workspace || inDisk);
   sync.querySelector("span").textContent = workspace ? "同步已追踪" : "同步此目录";
   $("workspace-tools").hidden = !workspace;
-  const folderReady = state.server && state.workspaceBundle !== undefined && !searchingWorkspace;
+  const folderReady = state.server && state.workspaceBundle !== undefined && !filtering;
   const submit = $("submit-local");
   submit.hidden = !folderReady || state.folder === ".";
   submit.querySelector("span").textContent = state.workspaceBundle ? "提交目录包" : "提交当前目录";
@@ -358,7 +358,7 @@ $("filters").addEventListener("input", () => {
   retireBrowse();
   ++state.listRequest;
   resetPagination();
-  if (state.view === "workspace") renderFileActions();
+  renderFileActions();
   clearTimeout(filterTimer);
   filterTimer = setTimeout(() => { if (state.view !== "recycle") load(); }, 180);
 });

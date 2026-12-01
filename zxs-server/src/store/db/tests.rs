@@ -102,7 +102,10 @@ fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<
     super::paths::container_slot(&tx, &distinct, None)?;
 
     let renamed = FolderPath::parse("/disk/work")?;
-    assert!(matches!(super::paths::require_folder(&tx, &renamed), Err(Error::Missing(_))));
+    assert!(matches!(
+        super::paths::require_folder(&tx, &renamed),
+        Err(Error::Missing(_))
+    ));
     super::paths::folder_target(&tx, &renamed, None)?;
     super::paths::container_slot(&tx, &renamed, Some(&id))?;
     super::paths::folder_target(&tx, &renamed, Some(&folder))?;

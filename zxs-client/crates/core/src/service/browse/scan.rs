@@ -4,9 +4,8 @@ use std::{
 };
 
 use super::{
-    EntryKind, IGNORE_FILE, LocalPath, MAX_UNTRACKED, Result,
-    ScanPurpose, Status, WORKSPACE_DIR, WorkspaceSearch, has_manifest, local_entry, read_directory,
-    untracked, invalid,
+    EntryKind, IGNORE_FILE, LocalPath, MAX_UNTRACKED, Result, ScanPurpose, Status, WORKSPACE_DIR,
+    WorkspaceSearch, has_manifest, invalid, local_entry, read_directory, untracked,
 };
 use crate::store::layout::Layout;
 
@@ -106,7 +105,8 @@ impl<'a> Scan<'a> {
                 continue;
             }
             has_entries = true;
-            let path = match name.to_str()
+            let path = match name
+                .to_str()
                 .ok_or_else(|| invalid("invalid_name: local name is not UTF-8"))
                 .and_then(|name| directory.child(name))
             {
