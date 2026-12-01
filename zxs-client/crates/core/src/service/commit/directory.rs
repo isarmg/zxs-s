@@ -6,8 +6,8 @@ use super::{
     CommitOutcome, CommitRequest, ConflictChoice, EntryKind, Error, FolderPath, LocalPath, Remote,
     Result, Workspace, invalid, kind,
 };
-use crate::domain::{Folder, Status, file_name_key};
-use crate::service::browse::{DirectoryScan, ScanPurpose, pending_commit};
+use crate::domain::{FileState, Folder, Status, file_name_key};
+use crate::service::browse::{DirectoryScan, ScanPurpose};
 
 #[derive(Default, Serialize)]
 pub struct DirectoryCommitReport {
@@ -22,7 +22,7 @@ pub struct DirectoryCommitReport {
 
 #[derive(Serialize)]
 struct CommitIssue {
-    path: LocalPath,
+    path: String,
     reason: String,
     conflict: Option<crate::CommitTarget>,
 }
@@ -58,16 +58,26 @@ impl Workspace {
             mut status,
             empty_directories,
             name_conflicts,
+            invalid_names,
         } = self.scan_directory(&directory, ScanPurpose::Commit)?;
         let empty_directories = missing_folders(remote, &folder, empty_directories)?;
-        status.entries.retain(pending_commit);
+        status.entries.retain(|entry| {
+            !entry.spelling_aliases.is_empty()
+                || matches!(entry.state, FileState::Modified | FileState::Untracked)
+        });
         let count = status.entries.len() + empty_directories.len();
-        let uploads = status
-            .entries
-            .iter()
-            .map(|entry| (&entry.path, Some(entry)));
+        let entries = &status.entries;
+        let uploads = entries.iter().map(|entry| (&entry.path, Some(entry)));
         let folders = empty_directories.iter().map(|path| (path, None));
         let mut result = DirectoryCommitReport {
+            issues: invalid_names
+                .into_iter()
+                .map(|path| CommitIssue {
+                    path,
+                    reason: "本地名称不支持跨平台同步，请改名后重试".into(),
+                    conflict: None,
+                })
+                .collect(),
             bundle_warnings: status.bundle_warnings,
             symlink_warnings: status.symlink_warnings,
             ..DirectoryCommitReport::default()
@@ -107,7 +117,7 @@ impl Workspace {
                 let status = error.status();
                 result.password_rejected = status == 401;
                 result.issues.push(CommitIssue {
-                    path: path.clone(),
+                    path: path.as_str().into(),
                     reason: error.to_string(),
                     conflict: match &error {
                         Error::CommitConflict(_, target) => Some(target.clone()),
@@ -124,7 +134,7 @@ impl Workspace {
     }
 
     fn submit_scanned_file(&self, remote: &Remote, entry: &Status) -> Result<Vec<String>> {
-        let result = self.commit_entry(
+        match self.commit_entry(
             remote,
             &CommitRequest {
                 path: Path::new(entry.path.as_str()).into(),
@@ -135,13 +145,12 @@ impl Workspace {
                 on_conflict: ConflictChoice::Stop,
             },
             Some(entry),
-        )?;
-        Ok(match result {
+        )? {
             CommitOutcome::Committed {
                 symlink_warnings, ..
-            } => symlink_warnings,
-            CommitOutcome::Pulled(_) => Vec::new(),
-        })
+            } => Ok(symlink_warnings),
+            CommitOutcome::Pulled(_) => Ok(Vec::new()),
+        }
     }
 
     fn submit_empty_folder(&self, remote: &Remote, path: &LocalPath) -> Result<bool> {

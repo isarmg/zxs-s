@@ -273,7 +273,7 @@ impl Workspace {
                     path: archive,
                     snapshot: Snapshot::Bundle(members),
                     members: hashes,
-                    symlink_warnings: self.link_warnings(&scanned.links),
+                    symlink_warnings: self.display_paths(&scanned.links),
                     _stage: Some(stage),
                 })
             }

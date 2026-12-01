@@ -7,7 +7,8 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use super::{
     DirectoryEntry, EntryKind, FileState, IGNORE_FILE, LocalPath, MAX_UNTRACKED, Result,
-    ScanPurpose, Status, WorkspaceSearch, has_manifest, local_entry, read_directory, untracked,
+    ScanPurpose, Status, WORKSPACE_DIR, WorkspaceSearch, has_manifest, local_entry, read_directory,
+    untracked,
 };
 use crate::{domain::file_name_key, store::layout::Layout};
 
@@ -78,6 +79,7 @@ pub(super) struct Scan<'a> {
     pub(super) invalid_locations: BTreeSet<LocalPath>,
     pub(super) directories: Vec<LocalPath>,
     pub(super) name_conflicts: HashSet<(LocalPath, String)>,
+    pub(super) invalid_names: Vec<PathBuf>,
     purpose: ScanPurpose,
 }
 
@@ -110,19 +112,19 @@ impl<'a> Scan<'a> {
             invalid_locations: BTreeSet::new(),
             directories: Vec::new(),
             name_conflicts: HashSet::new(),
+            invalid_names: Vec::new(),
             purpose,
         }
     }
 
     pub(super) fn attach_aliases(&mut self, entries: &mut [Status]) {
-        for entry in entries
-            .iter_mut()
-            .filter(|entry| matches!(entry.state, FileState::Missing))
-        {
+        for entry in entries {
             if self.aliases.is_empty() {
                 break;
             }
-            if let Some((_, paths)) = self.aliases.remove(&entry.path.key()) {
+            if matches!(entry.state, FileState::Missing)
+                && let Some((_, paths)) = self.aliases.remove(&entry.path.key())
+            {
                 entry.spelling_aliases = paths
                     .into_iter()
                     .filter(|path| path != &entry.path)
@@ -209,18 +211,25 @@ impl<'a> Scan<'a> {
                 }
                 continue;
             }
-            if file_type.is_file() && name.eq_ignore_ascii_case(IGNORE_FILE) {
+            let regular = file_type.is_file();
+            if !(regular || file_type.is_dir())
+                || name.eq_ignore_ascii_case(WORKSPACE_DIR)
+                || regular && name.eq_ignore_ascii_case(IGNORE_FILE)
+            {
                 continue;
             }
+            has_entries = true;
             let Some(DirectoryEntry { path, kind }) = local_entry(directory, &name, file_type)
             else {
+                if committing {
+                    self.invalid_names.push(next.path());
+                }
                 continue;
             };
             let actual = next.path();
             if !committing && name.to_str().is_some_and(|name| !is_nfc(name)) {
                 self.layout.local(&actual)?;
             }
-            has_entries = true;
             let key = path.key();
             if self.tracked.contains(&key) {
                 self.record_alias(&key, path, kind);

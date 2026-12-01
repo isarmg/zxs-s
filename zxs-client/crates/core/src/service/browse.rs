@@ -9,7 +9,7 @@ use serde::Serialize;
 use super::{EntryKind, FileState, LocalPath, Result, Status, Workspace, inspect, invalid, kind};
 use crate::{
     domain::{ContainerId, InterruptedCheckout, file_name_key},
-    store::layout::{IGNORE_FILE, if_present},
+    store::layout::{IGNORE_FILE, WORKSPACE_DIR, if_present},
 };
 
 mod bundle;
@@ -44,6 +44,7 @@ pub(super) struct DirectoryScan {
     pub(super) status: WorkspaceStatus,
     pub(super) empty_directories: Vec<LocalPath>,
     pub(super) name_conflicts: HashSet<(LocalPath, String)>,
+    pub(super) invalid_names: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -137,25 +138,19 @@ impl Workspace {
         );
         let truncated = scanner.scan(directory)?;
         scanner.attach_aliases(&mut entries);
-        let Scan {
-            entries: discovered,
-            invalid_locations,
-            directories,
-            name_conflicts,
-            ..
-        } = scanner;
-        warnings.extend(invalid_locations);
-        entries.extend(discovered);
+        warnings.extend(scanner.invalid_locations);
+        entries.extend(scanner.entries);
         entries.sort_unstable_by(|left, right| left.path.cmp(&right.path));
         Ok(DirectoryScan {
+            empty_directories: scanner.directories,
+            name_conflicts: scanner.name_conflicts,
+            invalid_names: self.display_paths(&scanner.invalid_names),
             status: WorkspaceStatus {
                 entries,
                 bundle_warnings: warnings.into_iter().collect(),
-                symlink_warnings: self.link_warnings(&links),
+                symlink_warnings: self.display_paths(&links),
                 truncated,
             },
-            empty_directories: directories,
-            name_conflicts,
         })
     }
 
@@ -251,13 +246,13 @@ impl Workspace {
         Ok(WorkspacePage::Changes(WorkspaceChanges {
             entries,
             bundle_warnings: warnings.into_iter().collect(),
-            symlink_warnings: self.link_warnings(&links),
+            symlink_warnings: self.display_paths(&links),
             truncated: false,
         }))
     }
 
-    pub(super) fn link_warnings(&self, links: &[std::path::PathBuf]) -> Vec<String> {
-        links
+    pub(super) fn display_paths(&self, paths: &[std::path::PathBuf]) -> Vec<String> {
+        paths
             .iter()
             .map(|path| bundle::relative_display(&self.layout.root, path))
             .collect::<BTreeSet<_>>()
@@ -288,11 +283,6 @@ fn directory_entry(child: LocalPath, can_submit: bool) -> WorkspaceEntry {
 
 fn visible(status: &Status) -> bool {
     status.bundle || status.remote_missing || !matches!(status.state, FileState::Clean)
-}
-
-pub(super) fn pending_commit(status: &Status) -> bool {
-    !status.spelling_aliases.is_empty()
-        || matches!(status.state, FileState::Modified | FileState::Untracked)
 }
 
 pub(super) fn contains(directory: &LocalPath, path: &LocalPath) -> bool {

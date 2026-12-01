@@ -2691,6 +2691,39 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual(issue["path"], "disk1/work/project.zip")
         self.assertIn(".zxsignore must be UTF-8", issue["reason"])
 
+    def test_directory_commit_reports_nonportable_names_and_keeps_valid_items(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        root = t.b / "disk1/work"
+        skipped = root / "meetings/notes 12:30.txt"
+        skipped.parent.mkdir(parents=True)
+        skipped.write_bytes(b"local meeting notes")
+        (root / "valid.txt").write_bytes(b"publish this")
+        (root / ".zxs").mkdir()
+        (root / ".zxs/internal.txt").write_bytes(b"leave this local")
+        bundle = root / "project.zip"
+        bundle.mkdir()
+        (bundle / ".zxsignore").write_text("*.local\n")
+        (bundle / "draft:old.local").write_bytes(b"ignore this member")
+
+        with ui(t.b, t.config) as action:
+            report = action("commit_directory", directory="disk1/work")
+            self.assertEqual([issue["path"] for issue in report["issues"]],
+                             ["disk1/work/meetings/notes 12:30.txt"], report)
+            self.assertIn("改名", report["issues"][0]["reason"])
+            self.assertEqual((report["committed"], report["created_folders"], report["remaining"]),
+                             (2, 0, 0), report)
+            self.assertEqual(skipped.read_bytes(), b"local meeting notes")
+            self.assertEqual(t.http("GET", "/folders?folder=%2Fdisk1%2Fwork", 200)[0]["folders"], [])
+
+            skipped.rename(skipped.with_name("notes 12-30.txt"))
+            retry = action("commit_directory", directory="disk1/work")
+            self.assertFalse(retry["issues"], retry)
+            self.assertEqual((retry["committed"], retry["created_folders"]), (1, 0), retry)
+        accepted, = self.listing(folder="/disk1/work/meetings")["containers"]
+        self.assertEqual(t.http("GET", f"/containers/{accepted['container_id']}/versions/1/payload", 200)[0],
+                         b"local meeting notes")
+
     def test_directory_commit_does_not_rebind_a_fresh_restore_at_the_same_path(self):
         t = self.zxs
         folder = "/disk1/work"

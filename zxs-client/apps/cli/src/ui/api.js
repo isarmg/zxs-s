@@ -339,20 +339,14 @@ export async function submitDirectory(app, directory) {
   if (result.issues.length) summary.push(result.issues.length + " 项待处理");
   if (result.remaining) summary.push(result.remaining + " 项尚未尝试");
   const message = (summary.join("，") || "没有待提交的变更") + "。";
-  const details = result.issues.map(issue => {
+  const details = result.issues.map(({ path, reason, conflict: expected_container }) => {
     const item = create("div");
-    item.append(create("p", issue.path, "path"), create("p", issue.reason, "meta"));
-    if (issue.conflict) {
-      item.append(action("处理冲突", () => conflict(app, { path: issue.path, expected_container: issue.conflict }, issue.reason)));
-    }
+    item.append(create("p", path, "path"), create("p", reason, "meta"));
+    if (expected_container) item.append(action("处理冲突", () => conflict(app, { path, expected_container }, reason)));
     return item;
   });
-  for (const path of result.bundle_warnings) {
-    details.push(create("p", "已忽略 " + path + " 中的 .zxsignore。", "meta"));
-  }
-  if (result.symlink_warnings.length) {
-    details.push(create("p", "已跳过符号链接 " + result.symlink_warnings.join("、") + "。", "meta"));
-  }
+  for (const path of result.bundle_warnings) details.push(create("p", `已忽略 ${path} 中的 .zxsignore。`, "meta"));
+  if (result.symlink_warnings.length) details.push(create("p", `已跳过符号链接 ${result.symlink_warnings.join("、")}。`, "meta"));
   if (details.length && canReportDialog(version)) dialog("目录提交结果", [create("p", message), ...details], { dismiss: "关闭" });
   else show(message);
   return recoverAfterReport(result, origin);
