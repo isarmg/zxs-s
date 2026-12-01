@@ -1,5 +1,5 @@
 use std::{
-    io,
+    io::ErrorKind::NotConnected,
     sync::{Arc, MutexGuard, atomic::Ordering::Relaxed, mpsc},
     thread,
     time::Duration,
@@ -109,9 +109,7 @@ impl Remote {
         loop {
             match receive.recv_timeout(Duration::from_millis(50)) {
                 Err(mpsc::RecvTimeoutError::Timeout) if !self.closed.load(Relaxed) => (),
-                result => {
-                    return result.map_err(|_| io::Error::from(io::ErrorKind::NotConnected))?;
-                }
+                result => return result.map_err(|_| ureq::Error::Io(NotConnected.into()))?,
             }
         }
     }
@@ -119,7 +117,7 @@ impl Remote {
     pub(super) fn current_token(&self, rejected: Option<&SessionToken>) -> Result<SessionToken> {
         let mut auth = self.credentials()?;
         if self.closed.load(Relaxed) {
-            return Err(io::Error::from(io::ErrorKind::NotConnected).into());
+            return Err(ureq::Error::Io(NotConnected.into()).into());
         }
         if let Some(current) = &auth.token
             && Some(current) != rejected
@@ -174,12 +172,17 @@ impl Remote {
 #[cfg(test)]
 mod tests {
     use std::{
-        io::{BufRead, BufReader, Read, Write},
+        io::{self, BufRead, BufReader, Read, Write},
         net::{TcpListener, TcpStream},
         time::Instant,
     };
 
     use super::*;
+
+    fn disconnected(error: &Error) -> bool {
+        matches!(error, Error::Http(error)
+            if matches!(error.as_ref(), ureq::Error::Io(error) if error.kind() == NotConnected))
+    }
 
     fn request(listener: &TcpListener) -> io::Result<(TcpStream, String)> {
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -235,7 +238,7 @@ mod tests {
             remote.closed.store(true, Relaxed);
             assert!(matches!(
                 finished.recv_timeout(Duration::from_secs(2)),
-                Ok(Err(Error::Io(error))) if error.kind() == io::ErrorKind::NotConnected
+                Ok(Err(error)) if disconnected(&error)
             ));
             let body = format!(r#"{{"token":"{token}"}}"#);
             write!(
@@ -257,7 +260,7 @@ mod tests {
             assert!(remote.credentials()?.token.is_none());
             assert!(matches!(
                 remote.authenticate(),
-                Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotConnected
+                Err(error) if disconnected(&error)
             ));
             remote.logout()
         })

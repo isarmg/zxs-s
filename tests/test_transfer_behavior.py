@@ -392,6 +392,60 @@ class TransferBehavior(ServerCase):
         self.assertEqual(sorted((c["name"], c["latest_version"]) for c in containers),
                          [(name, 1) for name in names])
 
+    def test_desktop_disconnect_stops_a_directory_commit_before_unattempted_items(self):
+        import fcntl
+        from errno import EINVAL, ENOSYS, EOPNOTSUPP, EPERM
+        import signal
+
+        t = self.zxs
+        directory = "disk1/batch"
+        root = t.a / directory
+        bundle = root / "B-bundle.zip"
+        bundle.mkdir(parents=True)
+        (bundle / ".zxsignore").touch()
+        member = bundle / "member.txt"
+        for path in (root / "A-first.txt", member, root / "C-later.txt"):
+            path.write_text(path.name)
+        (root / "empty").mkdir()
+
+        # Pause the second item in local packaging, before its first HTTP request.
+        lease_breaks = []
+        previous = signal.signal(signal.SIGIO, lambda *_: lease_breaks.append(True))
+        try:
+            with member.open("rb") as lease, ui(t.a, t.config) as action, ThreadPoolExecutor() as jobs:
+                action("login", server=t.endpoint, password=t.env["ZXS_PASSWORD"])
+                try:
+                    fcntl.fcntl(lease, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+                except OSError as error:
+                    if error.errno not in (EINVAL, ENOSYS, EOPNOTSUPP, EPERM):
+                        raise
+                    self.skipTest("temporary filesystem does not support a file lease")
+                try:
+                    pending = jobs.submit(action, "commit_directory", directory=directory)
+                    deadline = monotonic() + 5
+                    while not lease_breaks:
+                        self.assertLess(monotonic(), deadline, "the second item did not start packaging")
+                        sleep(.025)
+                    self.assertEqual([c["name"] for c in self.listing(folder=f"/{directory}")["containers"]],
+                                     ["A-first.txt"])
+                    self.assertIsNone(action("logout")["server"])
+                finally:
+                    fcntl.fcntl(lease, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                report = pending.result(timeout=5)
+                self.assertEqual((report["committed"], report["created_folders"], report["remaining"]),
+                                 (1, 0, 2), report)
+                self.assertEqual([issue["path"] for issue in report["issues"]], [f"{directory}/{bundle.name}"])
+                self.assertFalse(report["password_rejected"], report)
+                action("login", server=t.endpoint, password=t.env["ZXS_PASSWORD"])
+                retry = action("commit_directory", directory=directory)
+                self.assertEqual((retry["committed"], retry["created_folders"], retry["remaining"]), (2, 1, 0), retry)
+                self.assertFalse(retry["issues"], retry)
+                containers = self.listing(folder=f"/{directory}")["containers"]
+                self.assertEqual(sorted((c["name"], c["latest_version"]) for c in containers),
+                                 [(name, 1) for name in ("A-first.txt", bundle.name, "C-later.txt")])
+        finally:
+            signal.signal(signal.SIGIO, previous)
+
     def reconnect_during_job(self, operation, fields, receipt):
         t = self.zxs
         received, proceed = Event(), Event()
