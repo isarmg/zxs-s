@@ -1948,6 +1948,29 @@ class ServerBehavior(ServerCase):
                 self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
         self.assertEqual(t.prune(cid, 2, 2, 1), b"")
 
+    def test_prune_rejects_a_disputed_pointer_before_marking_storage_dirty(self):
+        t = self.zxs
+        first = self.create("/disk1", "history.txt", b"keep first")
+        cid = first["container"]["container_id"]
+        self.append(cid, 1, b"keep second")
+        independent = self.create("/disk2", "independent.txt", b"before")["container"]["container_id"]
+        container = t.path(first["container"])
+        pointer = container / ".zxs"
+        original = pointer.read_bytes()
+        disputed = json.dumps(json.loads(original) | {"latest_version": 3}).encode()
+        pointer.write_bytes(disputed)
+
+        for retained in (1, 2):
+            with self.subTest(retained=retained):
+                self.assertEqual(t.prune(cid, retained, 2, 1, status=503)["code"], "recovery_required")
+                self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
+                self.assertEqual(pointer.read_bytes(), disputed)
+                self.assertEqual((container / "v000001/history.txt").read_bytes(), b"keep first")
+
+        self.assertEqual(self.append(independent, 1, b"after")["version"]["version"], 2)
+        pointer.write_bytes(original)
+        self.assertEqual(t.prune(cid, 2, 2, 1), b"")
+
     def test_http_prune_rejects_stale_cuts_is_idempotent_and_does_not_touch_other_ids(self):
         t = self.zxs
         first = self.create("/disk1/docs", "history.txt", b"first")

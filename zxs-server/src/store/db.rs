@@ -76,8 +76,7 @@ const LIST_TAGGED_CONTAINERS: &str = container_listing_sql!(
     "t.tag=?5"
 );
 const LIST_FOLDERS: &str = "SELECT path FROM folders WHERE parent_key=?1 ORDER BY path";
-const LIST_DESCENDANTS: &str =
-    "SELECT path FROM folders WHERE path>?1 AND path>=?2 AND path<?3 ORDER BY path";
+const LIST_DESCENDANTS: &str = "SELECT path FROM folders WHERE path>?1 AND path<?2 ORDER BY path";
 const LOOKUP_CONTAINERS: &str = "
     SELECT folder,name,latest_blake3,data,id FROM containers
     WHERE id IN (SELECT value FROM json_each(?1))";
@@ -312,11 +311,11 @@ pub fn apply_change(tx: &Transaction<'_>, change: &Change) -> Result<()> {
         }
         Change::Prune {
             container,
-            first_retained_version,
+            retired_versions,
         } => execute(
             tx,
             "DELETE FROM versions WHERE id=?1 AND version<?2",
-            params![container.id.as_str(), first_retained_version.get()],
+            params![container.id.as_str(), retired_versions.end.get()],
         ),
         Change::CreateFolder { folder } => {
             let parent = folder.parent().ok_or(Error::Recovery)?;

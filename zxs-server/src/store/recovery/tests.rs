@@ -112,7 +112,7 @@ fn upload_will_not_recreate_an_indexed_directory_missing_from_disk() -> Result<(
         state.begin_upload(&intent, headers()),
         Err(Error::Missing(_))
     ));
-    assert!(!physical.exists() && store.dirty_disks()?.is_none());
+    assert!(!physical.exists() && store.dirty_disks()?.is_empty());
     assert!(
         fs::read_dir(store.paths.staging_root(DiskKind::Data, &folder.disk()?))?
             .next()
@@ -158,7 +158,7 @@ fn complete_first_container_is_visible_only_after_publishing_the_whole_tree() ->
         let spool = store.stage(DiskKind::Data, &disk, &op)?;
         let v = ordinary_version(&Layout::version(&spool.path, VersionNum::FIRST), &c, 1)?;
         spool.prepare_upload(&v, &c)?;
-        assert_eq!(Store::verify_versions(&spool.path)?, 1);
+        assert_eq!(Store::verify_versions(&spool.path)?, (c.id.clone(), 1));
         let path = store.paths.container(&c);
         assert!(!path.exists() && !store.dirty_path(&op).exists());
         let change = Change::Publish {
@@ -176,7 +176,7 @@ fn complete_first_container_is_visible_only_after_publishing_the_whole_tree() ->
         let state = boot(&store, false)?;
         assert_eq!(state.detail(&c.id).is_ok(), published);
         if published {
-            assert_eq!(Store::verify_versions(&path)?, 1);
+            assert_eq!(Store::verify_versions(&path)?, (c.id, 1));
         }
         assert!(!store.dirty_path(&op).exists());
         assert!(!spool.path.exists());
@@ -271,7 +271,7 @@ fn persisted_prune_boundary_retires_old_versions_without_resurrecting_them() -> 
     mkdir(&Layout::version(&retired, num(2)?))?;
     let change = Change::Prune {
         container: c.clone(),
-        first_retained_version: num(3)?,
+        retired_versions: num(1)?..num(3)?,
     };
     store.prepare_publication(&op, &change)?;
     start(&store, &op, &change)?;
@@ -307,17 +307,14 @@ fn cross_disk_move_rejects_a_corrupt_historical_payload_in_the_staged_copy() -> 
     };
     let version = &expected.versions[0];
     let op = tx(8)?;
-    let staged = store.paths.staged_tree(&target.folder.disk()?, &op);
-    let affected = Layout::payload(&staged, version);
     let mut stage = None;
-    let result = store.prepare_move(&movement, &op, &mut stage, |copied| {
-        // Alter only the destination after copy and keep its recorded size and permissions.
-        let file = Layout::payload(copied, version);
-        fs::remove_file(&file)?;
-        fs::write(&file, b"damaged! body 1")?;
-        fs::set_permissions(file, fs::Permissions::from_mode(0o444))?;
-        Store::prepare_copy(copied, &expected, &target.id)
-    });
+    let staged = store.copy_for_move(&movement, &op, &mut stage)?;
+    // Alter only the destination after copy and keep its recorded size and permissions.
+    let affected = Layout::payload(&staged, version);
+    fs::remove_file(&affected)?;
+    fs::write(&affected, b"damaged! body 1")?;
+    fs::set_permissions(&affected, fs::Permissions::from_mode(0o444))?;
+    let result = Store::prepare_copy(&staged, &expected, &target.id);
     assert!(matches!(result, Err(Error::CorruptPayload(path)) if path == affected));
     assert!(staged.is_dir());
     drop(stage);
@@ -353,7 +350,7 @@ fn cross_disk_move_publishes_target_before_detaching_and_crash_keeps_both() -> R
         staged: true,
     };
     start(&store, &op, &change)?;
-    assert_eq!(store.dirty_disks()?.ok_or(Error::Recovery)?.len(), 2);
+    assert_eq!(store.dirty_disks()?.len(), 2);
     // Make the source detach fail *after* target publication using an existing nonempty temporary directory.
     let trash = store
         .paths
@@ -482,7 +479,7 @@ fn recovery_keeps_indexed_history_on_each_unmarked_online_disk() -> Result<()> {
             .entries
             .is_empty()
     );
-    assert!(store.dirty_disks()?.is_none());
+    assert_eq!(store.dirty_disks()?, []);
     Ok(())
 }
 
@@ -514,7 +511,7 @@ fn overlapping_dirty_markers_survive_another_commit_and_recover_all_required_dis
     drop(state);
     let files = [store.dirty_path(&first), store.dirty_path(&second)];
     assert!(files.iter().all(|path| path.exists()));
-    assert_eq!(store.dirty_disks()?.ok_or(Error::Recovery)?.len(), 2);
+    assert_eq!(store.dirty_disks()?.len(), 2);
 
     let disconnected = root.0.join("offline");
     fs::rename(&disk2, &disconnected)?;
@@ -595,11 +592,14 @@ fn dirty_copies_with_duplicate_ids_are_repaired_independently_and_rejected() -> 
     assert!(
         matches!(boot(&store, false), Err(Error::Invalid(msg)) if msg.contains("duplicate container ID"))
     );
-    assert!(store.dirty_disks()?.is_some());
+    assert_eq!(
+        store.dirty_disks()?,
+        [store.paths.data_disks[0].disk_id.clone()]
+    );
     for container in [&a, &b] {
         let path = store.paths.container(container);
         assert_eq!(container_meta(&path)?.tags, container.tags);
-        assert_eq!(Store::verify_versions(&path)?, 2);
+        assert_eq!(Store::verify_versions(&path)?, (container.id.clone(), 2));
         for number in [2, 3] {
             let original = Layout::version(&path, num(number)?).join(container.name.as_str());
             assert_eq!(
@@ -682,7 +682,7 @@ fn acknowledged_append_survives_both_outcomes_of_an_unflushed_unrelated_rename()
             state.detail(&a.id)?.versions.len(),
             if keep_rename { 2 } else { 1 }
         );
-        assert!(store.dirty_disks()?.is_none());
+        assert_eq!(store.dirty_disks()?, []);
     }
     Ok(())
 }
@@ -761,7 +761,7 @@ fn path_only_tags_only_and_compare_and_prune_are_distinct_changes() -> Result<()
     assert_eq!(state.detail(&restored.id)?.versions[0].number, num(4)?);
     assert_eq!(
         Store::verify_versions(&store.paths.container(&restored))?,
-        1
+        (restored.id, 1)
     );
     Ok(())
 }
@@ -811,7 +811,7 @@ fn recycle_and_restore_preserve_visible_copies_after_a_target_only_publication()
         state.detail(&restored.id)?.versions,
         state.detail(&c.id)?.versions
     );
-    assert_eq!(Store::verify_versions(&inside)?, 2);
+    assert_eq!(Store::verify_versions(&inside)?, (c.id, 2));
     let folder = FolderPath::parse("/disk1/fresh")?;
     state.create_folder(folder.clone())?;
     let retained = state.restore(&archived.recycle.recycle_id, Restore { folder, name: None })?;
@@ -900,7 +900,10 @@ fn recycle_publication_preserves_an_existing_empty_batch_and_the_source() -> Res
     assert!(matches!(store.apply(&op, &change), Err(Error::Conflict(_))));
     assert!(fs::read_dir(batch)?.next().is_none());
     assert!(incoming.is_dir());
-    assert_eq!(Store::verify_versions(&store.paths.container(&c))?, 1);
+    assert_eq!(
+        Store::verify_versions(&store.paths.container(&c))?,
+        (c.id, 1)
+    );
     Ok(())
 }
 

@@ -1282,6 +1282,64 @@ for (const [scenario, title] of [
   ["new-dialog", "a late purge receipt leaves a newer confirmation alone"],
 ]) test(title, { timeout: 30_000 }, t => checkPurgeReceipt(t, scenario));
 
+for (const [bulk, title] of [
+  [false, "single purge keeps its confirmed count after closing the form and reconnecting"],
+  [true, "bulk purge keeps its confirmed count and remaining IDs after closing the form and reconnecting"],
+]) test(title, { timeout: 40_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, source } = fixture;
+  const [file] = fixture.list("/" + folder);
+  fixture.cli(source, "recycle", "move", file.container_id);
+  if (bulk) {
+    const path = folder + "/另一项.txt";
+    await writeFile(join(source, path), "second archive");
+    const { data: { container } } = fixture.cli(source, "commit", path);
+    fixture.cli(source, "recycle", "move", container.container_id);
+  }
+  const archives = () => fixture.cli(source, "recycle", "ls").entries.map(entry => entry.recycle.recycle_id);
+  const original = archives();
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const dialog = page.getByRole("dialog");
+  const button = name => page.getByRole("button", { name, exact: true });
+  const label = bulk ? "清空回收站" : "彻底删除";
+  await page.goto(entrance.href);
+  await button("回收站").click();
+  await button(label).click();
+  const accepted = Promise.withResolvers(), release = Promise.withResolvers();
+  const calls = [];
+  await page.route("**/api", async route => {
+    const request = route.request().postDataJSON();
+    if (request.action !== "purge") return route.continue();
+    calls.push(request.id);
+    if (calls.length > 1) return route.continue();
+    const reply = await route.fetch();
+    accepted.resolve([reply.status(), (await reply.json()).purged]);
+    await release.promise;
+    return route.fulfill({ response: reply });
+  });
+  try {
+    await dialog.getByRole("button", { name: label, exact: true }).click();
+    assert.deepEqual(await accepted.promise, [200, 1]);
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await fixture.restart("changed-after-purge");
+    const rejected = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+      reply.request().postDataJSON().action === (bulk ? "purge" : "recycle_list") && reply.status() === 401);
+    release.resolve();
+    await rejected;
+    await dialog.getByRole("heading", { name: "连接服务器" }).waitFor();
+    const message = bulk ? /已彻底删除 1 项，剩余 1 项未确认/ : "已彻底删除 1 项。";
+    await page.locator("#notice").getByText(message).waitFor();
+    assert.deepEqual(calls, original);
+    await fixture.restart("browser-fixture-password");
+    fixture.cli(source, "login", fixture.endpoint);
+    assert.deepEqual(archives(), original.slice(1));
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test("after an empty trailing page bulk purge confirms every current page and preserves later arrivals", { timeout: 60_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source, mirror } = fixture;

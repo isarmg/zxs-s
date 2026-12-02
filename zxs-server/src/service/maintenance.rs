@@ -2,7 +2,7 @@ mod rebuild;
 
 pub(super) use rebuild::rebuild;
 
-use std::path::Path;
+use std::{collections::HashMap, hash::Hash, path::Path};
 
 use rayon::prelude::*;
 
@@ -41,7 +41,7 @@ impl State {
                 }
                 let change = Change::Prune {
                     container: c,
-                    first_retained_version: first,
+                    retired_versions: current..first,
                 };
                 Ok(((), self.transact(&new_tx_id()?, &change)?))
             },
@@ -50,7 +50,7 @@ impl State {
 }
 
 pub fn verify(store: &Store) -> Result<usize> {
-    if store.dirty_disks()?.is_some() {
+    if !store.dirty_disks()?.is_empty() {
         return Err(invalid(
             "run zxs rebuild-index to finish pending transactions before verify",
         ));
@@ -62,25 +62,41 @@ pub fn verify(store: &Store) -> Result<usize> {
             .paths
             .container_location(path)
             .and_then(|_| Store::verify_versions(path));
-        verify_count(path, result)
+        (path.as_path(), result)
     });
     let archives = archives
         .par_iter()
-        .map(|(disk, path)| verify_count(path, store.verify_archive(disk, path)));
-    let count = live
-        .chain(archives)
-        .reduce(|| Some(0), |left, right| Some(left? + right?))
-        .ok_or_else(|| invalid("storage includes damaged containers"))?;
+        .map(|(disk, path)| (path.as_path(), store.verify_archive(disk, path)));
+    let (live, archives) = rayon::join(|| verify_unique(live), || verify_unique(archives));
+    let count = live? + archives?;
     crate::store::db::check_indexed_paths(&store.paths)?;
     Ok(count)
 }
 
-fn verify_count(path: &Path, result: Result<usize>) -> Option<usize> {
-    result
-        .inspect_err(|error| {
-            tracing::error!(path = %path.display(), %error, "container verification failed");
+fn verify_unique<'a, Id: Eq + Hash + Send>(
+    items: impl ParallelIterator<Item = (&'a Path, Result<(Id, usize)>)>,
+) -> Result<usize> {
+    let records: Vec<_> = items
+        .inspect(|(path, result)| {
+            if let Err(error) = result {
+                tracing::error!(path = %path.display(), %error, "container verification failed");
+            }
         })
-        .ok()
+        .collect();
+    let mut paths = HashMap::new();
+    let mut total = 0;
+    for (path, result) in records {
+        let (id, count) = result.map_err(|_| invalid("storage includes damaged containers"))?;
+        if let Some(previous) = paths.insert(id, path) {
+            return Err(invalid(format!(
+                "duplicate storage ID at {} and {}",
+                previous.display(),
+                path.display()
+            )));
+        }
+        total += count;
+    }
+    Ok(total)
 }
 
 #[cfg(test)]

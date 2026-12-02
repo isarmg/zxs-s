@@ -24,9 +24,9 @@ impl<P> Staged<P> {
 
 pub(super) fn recover(store: &Store, db: &Db, rebuild: bool, indexed: bool) -> Result<()> {
     let dirty = store.dirty_disks()?;
-    if let Some(required) = &dirty {
+    if !dirty.is_empty() {
         sync(&store.paths.inflight())?;
-        for id in required {
+        for id in &dirty {
             let (kind, disk) = store
                 .paths
                 .disks()
@@ -37,14 +37,8 @@ pub(super) fn recover(store: &Store, db: &Db, rebuild: bool, indexed: bool) -> R
         }
     }
     let online = serde_json::to_string(&(&store.paths.data_disks, &store.paths.recycle_disks))?;
-    if rebuild || dirty.is_some() || !db.online_matches(&online)? {
-        super::maintenance::rebuild(
-            store,
-            db,
-            indexed,
-            dirty.as_deref().unwrap_or_default(),
-            &online,
-        )?;
+    if rebuild || !dirty.is_empty() || !db.online_matches(&online)? {
+        super::maintenance::rebuild(store, db, indexed, &dirty, &online)?;
     }
     store.clean_stages()
 }

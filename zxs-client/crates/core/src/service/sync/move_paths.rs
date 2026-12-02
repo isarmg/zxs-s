@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::{
-    domain::{ContainerId, Error, Filter, Folder, FolderMove, LocalPath, Patch, Snapshot},
+    domain::{ContainerId, Error, Folder, FolderMove, LocalPath, Patch, Snapshot},
     store::{db::Db, layout::Layout},
     zip_bundle::{remove_empty, require_bundle_suffix, zip_stem},
 };
@@ -70,32 +70,25 @@ impl Workspace {
             if !workspace.db.has_tracks()? {
                 return Ok(());
             }
-            let mut filter = Filter {
-                recursive: true,
-                folder: Some(moved.folder.clone()),
-                ..Filter::default()
-            };
             let mut pending = BTreeMap::new();
-            let listing = (|| loop {
-                let page = remote.list(&filter)?;
-                for container in page.containers {
-                    if container.folder.within(&moved.folder)
-                        && let Some(track) =
-                            workspace.db.track_for_container(&container.container_id)?
-                    {
-                        if pending.contains_key(&container.container_id)
-                            || workspace.moved_mirror(&track, &container)?.is_some()
+            let listing = (|| {
+                for page in remote.subtree_pages(&moved.folder) {
+                    for container in page? {
+                        if container.folder.within(&moved.folder)
+                            && let Some(track) =
+                                workspace.db.track_for_container(&container.container_id)?
                         {
-                            pending.insert(container.container_id.clone(), (container, track));
-                        } else {
-                            workspace.follow_track(remote, &container, track, &mut report);
+                            if pending.contains_key(&container.container_id)
+                                || workspace.moved_mirror(&track, &container)?.is_some()
+                            {
+                                pending.insert(container.container_id.clone(), (container, track));
+                            } else {
+                                workspace.follow_track(remote, &container, track, &mut report);
+                            }
                         }
                     }
                 }
-                filter.cursor = page.next_cursor;
-                if filter.cursor.is_none() {
-                    return Ok(());
-                }
+                Ok(())
             })();
             let old_folder = LocalPath::parse(&change.from.as_str()[1..])?;
             let mut emptied = BTreeSet::new();

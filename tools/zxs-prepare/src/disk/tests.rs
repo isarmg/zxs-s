@@ -658,6 +658,54 @@ fn resume_checks_staged_output_before_relocating_sources() -> Result<()> {
 }
 
 #[test]
+fn resume_checks_all_root_entries_before_relocating_sources() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let root = &fixture.0;
+    let disk = Disk::read(root)?;
+    let lock = disk.lock()?;
+    fs::create_dir(root.join("Album"))?;
+    fs::write(root.join("Album/photo.txt"), b"photo")?;
+    fs::write(root.join("note.txt"), b"note")?;
+    fs::create_dir(disk.stage())?;
+    let tree = build::stage(root, &disk.stage(), "disk1", &["Album".into()])?;
+    paths::write_json(
+        &disk.pending(),
+        &Pending {
+            kind: DiskKind::Data,
+            disk_id: identifier(None)?,
+            originals: tree.originals,
+            published: tree.published,
+            containers: tree.containers,
+        },
+    )?;
+    drop(lock);
+
+    for name in ["unplanned.txt", "Album.zip"] {
+        let extra = root.join(name);
+        fs::write(&extra, b"keep")?;
+        let error = resume(root)
+            .err()
+            .ok_or_else(|| invalid("预期拒绝计划外的根目录项目"))?;
+        assert!(error.to_string().contains(name));
+        assert_eq!(fs::read(&extra)?, b"keep");
+        assert_eq!(fs::read(root.join("Album/photo.txt"))?, b"photo");
+        assert_eq!(fs::read(root.join("note.txt"))?, b"note");
+        assert!(!root.join(".zxs/originals").exists());
+        assert!(!disk.marker().exists());
+        assert!(disk.pending().is_file());
+        assert!(disk.stage().join("Album.zip").is_dir());
+        fs::remove_file(extra)?;
+    }
+    assert_eq!(resume(root)?.containers, 2);
+    assert_eq!(
+        fs::read(root.join(".zxs/originals/Album/photo.txt"))?,
+        b"photo"
+    );
+    assert_eq!(fs::read(root.join("note.txt/v000001/note.txt"))?, b"note");
+    Ok(())
+}
+
+#[test]
 fn resume_cleans_a_published_disk_after_server_changes() -> Result<()> {
     let fixture = Fixture::new()?;
     let root = &fixture.0;

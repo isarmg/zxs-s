@@ -11,7 +11,7 @@ use super::{
     relocate::require_move_clean, zip_bundle,
 };
 use crate::{
-    domain::{ContainerId, Filter, Snapshot},
+    domain::{ContainerId, Snapshot},
     store::layout::{preflight_creation, warn_cleanup_failure},
     transport::DownloadVersion,
 };
@@ -225,26 +225,21 @@ impl Workspace {
         directories: &BTreeSet<LocalPath>,
         report: &mut SyncReport,
     ) -> Result<Pending<()>> {
-        let mut filter = Filter {
-            recursive: true,
-            folder: Some(folder.clone()),
-            ..Filter::default()
-        };
         let mut deferred = BTreeMap::new();
-        loop {
-            let listing = remote.list(&filter).and_then(|page| {
-                require_scope(folder, page.containers.iter().map(|entry| &entry.folder))?;
-                Ok(page)
+        for (index, page) in remote.subtree_pages(folder).enumerate() {
+            let listing = page.and_then(|containers| {
+                require_scope(folder, containers.iter().map(|entry| &entry.folder))?;
+                Ok(containers)
             });
             let page = match listing {
-                Err(error) if filter.cursor.is_some() => {
+                Err(error) if index > 0 => {
                     report.inventory_incomplete = true;
                     report.issue(folder.as_str().into(), &error);
                     return Ok(deferred);
                 }
                 result => result?,
             };
-            for entry in page.containers {
+            for entry in page {
                 let id = &entry.container_id;
                 let destination = self.destination(&entry)?;
                 // A rename can repeat an ID or introduce a parent not seen in folder preflight.
@@ -259,11 +254,8 @@ impl Workspace {
                     self.sync_entry(remote, &entry, false, report);
                 }
             }
-            let Some(cursor) = page.next_cursor else {
-                return Ok(deferred);
-            };
-            filter.cursor = Some(cursor);
         }
+        Ok(deferred)
     }
 
     fn sync_pending<T>(

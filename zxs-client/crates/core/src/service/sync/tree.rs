@@ -4,8 +4,8 @@ use serde::Serialize;
 
 use super::{Remote, Result, SyncIssue, SyncReport, Workspace};
 use crate::domain::{
-    ConflictReason, Container, ContainerId, Error, FileName, Filter, Folder, FolderPath, Patch,
-    RecycleId, invalid,
+    ConflictReason, Container, ContainerId, Error, FileName, Folder, FolderPath, Patch, RecycleId,
+    invalid,
 };
 
 #[derive(Default, Serialize)]
@@ -148,17 +148,8 @@ impl Remote {
         }
         let mut files = BTreeMap::new();
         let mut ids = BTreeSet::new();
-        let mut filter = Filter {
-            folder: Some(source.clone()),
-            recursive: true,
-            ..Filter::default()
-        };
-        loop {
-            let page = self.list(&filter)?;
-            if page.next_cursor.is_some() && page.containers.is_empty() {
-                return Err(invalid("服务器返回了空的中间页"));
-            }
-            for item in page.containers {
+        for page in self.subtree_pages(source) {
+            for item in page? {
                 let path = item.folder.child(&item.name)?;
                 if !folders.contains(&item.folder)
                     || folders.contains(&path)
@@ -170,11 +161,8 @@ impl Remote {
                     ));
                 }
             }
-            filter.cursor = page.next_cursor;
-            if filter.cursor.is_none() {
-                return Ok(Inventory { folders, files });
-            }
         }
+        Ok(Inventory { folders, files })
     }
 
     // Return the unoccupied target and its missing parents, deepest first.

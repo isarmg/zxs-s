@@ -71,6 +71,46 @@ class ScopedSync(ServerCase):
         rows = {row["container_id"]: row for row in t.cli(t.b, "status")["entries"]}
         self.assertFalse(rows[missing["container_id"]]["remote_missing"])
 
+    def test_directory_sync_stops_on_a_cursor_cycle_or_empty_intermediate_page(self):
+        t = self.zxs
+        scope = "/disk1/scope"
+        names = ("a.txt", "b.txt", "c.txt", "d.txt")
+        for name in names:
+            self.create(scope, name, name.encode())
+        for kind, valid_pages in (("repeat", 1), ("cycle", 2), ("empty", 1)):
+            with self.subTest(kind=kind):
+                workspace = t.root / kind
+                workspace.mkdir()
+                pages = []
+
+                def interrupt(request, response, _):
+                    if not request.path.startswith("/containers?folder="):
+                        return True
+                    page = t.http("GET", request.path + "&limit=1", 200)[0]
+                    if len(pages) == valid_pages:
+                        if kind == "empty":
+                            page["containers"] = []
+                        else:
+                            page["next_cursor"] = pages[0]["next_cursor"]
+                    pages.append(page)
+                    content = json.dumps(page).encode()
+                    request.send_response(response.status)
+                    request.send_header("Content-Type", "application/json")
+                    request.send_header("Content-Length", str(len(content)))
+                    request.end_headers()
+                    request.wfile.write(content)
+                    return False
+
+                with proxy_requests(t.port, interrupt) as endpoint:
+                    t.cli(workspace, "login", endpoint)
+                    report = t.cli(workspace, "sync", "--folder", scope, expected=1)
+                self.assertEqual(len(pages), valid_pages + 1)
+                self.assertTrue(report["inventory_incomplete"])
+                self.assertEqual(report["updated"], valid_pages)
+                self.assertEqual([issue["path"] for issue in report["issues"]], [scope])
+                folder = workspace / scope[1:]
+                self.assertEqual(sorted(path.name for path in folder.iterdir()), list(names[:valid_pages]))
+
     def test_directory_sync_only_checks_manifests_for_the_scope_and_custom_destinations(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

@@ -2636,7 +2636,9 @@ test("a successful checkout cannot report a failed browse in a newer workspace f
     const browse = page.waitForResponse(reply => reply.url().endsWith("/api") &&
       reply.request().postDataJSON().action === "browse_workspace");
     release();
-    assert.equal((await browse).status(), 500);
+    const failed = await browse;
+    assert.equal(failed.status(), 400);
+    assert.match((await failed.json()).message, /workspace index must be a regular file/);
     await page.waitForFunction(() => !document.getElementById("table").hasAttribute("aria-busy"));
     assert.equal(await path.inputValue(), "尚未保存的工作区路径");
     assert.ok(await dialog.getByRole("alert").isHidden());

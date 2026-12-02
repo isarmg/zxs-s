@@ -9,7 +9,7 @@ import sys
 from time import monotonic, sleep
 from unittest import skipUnless
 from urllib.parse import parse_qs, urlsplit
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 from behavior_support import ServerCase, tracing_available
 from smoke import CLIENT, open_database, proxy_requests
@@ -239,6 +239,43 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual(list(occupied.iterdir()), [])
         self.assertFalse((local / ".zxsignore").exists())
 
+    def test_exact_name_lookup_stops_at_the_first_greater_name_in_the_same_folder(self):
+        t = self.zxs
+        folder = "/disk1/names"
+        for name in ("Za中.zip", "a中.zip", "末a中.zip", "zA.zip", "中A.zip", "末A.zip"):
+            self.create(folder, name)
+        foreign = self.create("/disk1/other", "末a中.zip")["container"]
+        pages = []
+
+        def one_result(request, response, _):
+            query = parse_qs(urlsplit(request.path).query)
+            if "q" not in query:
+                return True
+            page = t.http("GET", request.path + "&limit=1", 200)[0]
+            pages.append((page["containers"][0]["name"], bool(page["next_cursor"])))
+            # An unrelated folder cannot establish a stopping point in this folder's order.
+            page["containers"].insert(0, foreign)
+            content = json.dumps(page).encode()
+            request.send_response(response.status)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(content)))
+            request.end_headers()
+            request.wfile.write(content)
+            return False
+
+        with proxy_requests(t.port, one_result) as endpoint:
+            t.cli(t.a, "login", endpoint)
+            missing = t.a / folder[1:] / "A"
+            missing.mkdir(parents=True)
+            self.assertEqual(t.a / t.cli(t.a, "init-bundle", missing), missing.with_suffix(".zip"))
+            self.assertEqual(pages, [("zA.zip", True)])
+            pages.clear()
+            occupied = missing.with_name("a中")
+            occupied.mkdir()
+            self.assertIn(occupied.with_suffix(".zip").name, self.failure(t.a, "init-bundle", occupied))
+            self.assertEqual(pages, [("Za中.zip", True), ("a中.zip", True)])
+            self.assertFalse((occupied / ".zxsignore").exists())
+
     def test_bundle_init_checks_the_first_missing_remote_ancestor(self):
         t = self.zxs
         t.cli(t.a, "login", t.endpoint)
@@ -278,6 +315,36 @@ class WorkspaceBehavior(ServerCase):
         calls = trace.read_text()
         for directory in [local, local / "new", local / "new/right"]:
             self.assertIn(f"<{directory}>)", calls)
+
+    def test_bundle_honors_directory_attributes_without_a_trailing_slash(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        for platform, system, attributes in (("unix", 3, 0o40755 << 16), ("dos", 0, 0x10)):
+            with self.subTest(platform=platform):
+                def payload(draft_bytes=b""):
+                    output = BytesIO()
+                    with ZipFile(output, "w") as archive:
+                        archive.writestr(".zxsignore", "cache/\n")
+                        for name, data in (("drafts", draft_bytes), ("cache", b""), ("notes", b"")):
+                            directory = ZipInfo(name)
+                            directory.create_system = system
+                            directory.external_attr = attributes
+                            archive.writestr(directory, data)
+                        archive.writestr("notes/member.txt", b"published")
+                        archive.writestr("empty.txt", b"")
+                    return output.getvalue()
+
+                cid = self.create("/disk1", platform + ".zip", payload())["container"]["container_id"]
+                local = t.b / self.checkout(cid)["local"]
+                self.assertTrue((local / "drafts").is_dir())
+                self.assertEqual((local / "notes/member.txt").read_bytes(), b"published")
+                self.assertTrue((local / "empty.txt").is_file())
+                self.assertFalse((local / "cache").exists())
+                self.append(cid, 1, payload(b"conflicting directory contents"))
+                t.cli(t.b, "checkout", cid, expected=1)
+                self.assertTrue((local / "drafts").is_dir())
+                row = next(row for row in t.cli(t.b, "status")["entries"] if row["container_id"] == cid)
+                self.assertEqual((row["version"], row["state"]), (1, "clean"))
 
     def test_explicit_submit_keeps_members_inside_a_new_directory_bundle(self):
         t = self.zxs

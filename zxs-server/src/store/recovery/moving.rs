@@ -1,7 +1,4 @@
-use std::{
-    io::ErrorKind,
-    path::{Path, PathBuf},
-};
+use std::path::PathBuf;
 
 use crate::{
     domain::{Error, FolderMove, FolderPath, Result, TxId},
@@ -20,28 +17,20 @@ impl Store {
         Ok(())
     }
 
-    pub fn prepare_move(
+    pub fn copy_for_move(
         &self,
         FolderMove { from, to }: &FolderMove,
         tx: &TxId,
         stage: &mut Option<StageGuard>,
-        verify: impl FnOnce(&Path) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<PathBuf> {
         let destination = self.paths.data_disk(to)?;
         let source_disk = self.paths.data_disk(from)?;
-        if source_disk == destination {
-            return Ok(());
-        }
         self.require_disk(DiskKind::Data, &source_disk)?;
         *stage = Some(self.stage(DiskKind::Data, &destination, tx)?);
         let source = self.paths.folder(from);
         let target = self.paths.staged_tree(&destination, tx);
-        match copy_tree(&source, &target).and_then(|()| verify(&target)) {
-            Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound => {
-                Err(Error::Conflict("source changed during copy".into()))
-            }
-            result => result,
-        }
+        copy_tree(&source, &target)?;
+        Ok(target)
     }
 
     pub(super) fn publish_staged_tree(&self, to: &FolderPath, tx: &TxId) -> Result<()> {

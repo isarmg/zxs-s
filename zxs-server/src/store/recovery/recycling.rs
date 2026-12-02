@@ -6,7 +6,7 @@ use std::{
 use crate::{
     domain::{
         ArchivedContainer, Container, ContainerMeta, Detail, DiskName, Error, FolderPath,
-        RecycleInfo, Recycled, Result, TxId, Version, invalid, sort_tags,
+        RecycleId, RecycleInfo, Recycled, Result, TxId, Version, invalid, sort_tags,
     },
     store::integrity::{read_versions, verified_versions},
 };
@@ -60,10 +60,11 @@ impl Store {
         self.detach_source(source, tx)
     }
 
-    pub fn verify_archive(&self, disk: &DiskName, batch: &Path) -> Result<usize> {
+    pub fn verify_archive(&self, disk: &DiskName, batch: &Path) -> Result<(RecycleId, usize)> {
         let (manifest, meta) = self.archive_entry(disk, batch)?;
         let path = batch.join(manifest.original_name.as_str());
-        Ok(verified_versions(&path, &meta, None)?.len())
+        let count = verified_versions(&path, &meta, None)?.len();
+        Ok((manifest.recycle_id, count))
     }
 
     pub fn archive_snapshot(&self, disk: &DiskName, batch: &Path) -> Result<Recycled> {

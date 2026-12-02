@@ -560,6 +560,49 @@ fn oversized_catalog_pages_return_a_cursor_for_the_remaining_items() -> Result<(
     let last = db.recycle(&serde_json::from_value(query(first.next_cursor))?)?;
     assert_eq!(last.entries.len(), 1);
     assert_eq!(last.entries[0].container.name.as_str(), "000");
+    db.require_recycle(&last.entries[0].recycle.recycle_id)?;
+    assert!(matches!(
+        db.require_recycle(&RecycleId::parse("f".repeat(32))?),
+        Err(Error::Missing("recycle entry not found"))
+    ));
     assert!(last.next_cursor.is_none());
+    Ok(())
+}
+
+#[test]
+fn folder_lists_exclude_the_parent_and_similarly_named_neighbors() -> Result<()> {
+    let root = TestDir::create()?;
+    let (db, _) = Db::open(&root.0.join("index.sqlite"))?;
+    let paths = [
+        "/",
+        "/disk",
+        "/disk/a",
+        "/disk/a-",
+        "/disk/a/中",
+        "/disk/a/中/子",
+        "/disk/a0",
+    ];
+    db.rebuild(None, |tx| {
+        for path in paths {
+            super::put_folder(tx, &FolderPath::parse(path)?)?;
+        }
+        Ok(())
+    })?;
+    let list = |path: &str, recursive| -> Result<Vec<String>> {
+        Ok(db
+            .folders(&FolderPath::parse(path)?, recursive)?
+            .folders
+            .into_iter()
+            .map(|entry| entry.folder.to_string())
+            .collect())
+    };
+    assert_eq!(list("/", false)?, ["/disk"]);
+    assert_eq!(list("/", true)?, &paths[1..]);
+    assert_eq!(list("/disk/a", false)?, ["/disk/a/中"]);
+    assert_eq!(list("/disk/a", true)?, ["/disk/a/中", "/disk/a/中/子"]);
+    assert!(matches!(
+        list("/disk/missing", true),
+        Err(Error::Missing(_))
+    ));
     Ok(())
 }

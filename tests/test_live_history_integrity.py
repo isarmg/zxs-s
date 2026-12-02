@@ -9,6 +9,40 @@ from smoke import SERVER, open_database
 
 
 class LiveHistoryIntegrity(ServerCase):
+    def test_verify_checks_live_and_archive_identities_in_separate_namespaces(self):
+        t = self.zxs
+        container = self.create("/disk1", "note.txt", b"original")["container"]
+        original = t.path(container)
+        t.stop()
+        saved = t.root / "saved-copy"
+        shutil.copytree(original, saved)
+
+        def reject_duplicates(first, second):
+            result = subprocess.run([SERVER, "--data-dir", t.data, "verify"], env=t.env,
+                                    capture_output=True, text=True, timeout=15)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("duplicate storage ID", result.stderr)
+            for path in (first, second):
+                self.assertIn(str(path), result.stderr)
+                self.assertEqual(next(path.rglob("v000001/note.txt")).read_bytes(), b"original")
+
+        duplicate = t.data / "disk2/copy.txt"
+        shutil.copytree(original, duplicate)
+        reject_duplicates(original, duplicate)
+        shutil.rmtree(duplicate)
+        t.start()
+        t.login_session()
+        entry, _ = t.http("DELETE", "/containers/" + container["container_id"], 200)
+        t.stop()
+        # Both formal copies can survive a crash between publishing the archive and retiring its source.
+        shutil.copytree(saved, original)
+        self.assertIn("Verified 2 versions", t.offline("verify"))
+        batch = t.archived(entry)
+        other_disk = "rec2" if entry["recycle_disk"] == "rec1" else "rec1"
+        duplicate = t.recycle / other_disk / batch.name
+        shutil.copytree(batch, duplicate)
+        reject_duplicates(batch, duplicate)
+
     def test_unrelated_dirty_disk_cannot_hide_a_replaced_middle_version(self):
         t = self.zxs
         name = "Notes.txt"

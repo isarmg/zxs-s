@@ -8,6 +8,7 @@ use std::{
     collections::BTreeSet,
     ffi::OsStr,
     fs, io,
+    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -39,11 +40,11 @@ impl Store {
         self.paths.inflight().join(format!("{tx}.dirty"))
     }
 
-    pub fn dirty_disks(&self) -> Result<Option<Vec<DiskId>>> {
+    pub fn dirty_disks(&self) -> Result<Vec<DiskId>> {
         let mut dirty = BTreeSet::new();
         let inflight = self.paths.inflight();
         if !inflight.try_exists()? {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         for path in entries(&inflight)? {
             if path.extension() == Some(OsStr::new("tmp")) {
@@ -68,12 +69,16 @@ impl Store {
             }
             dirty.extend(disks);
         }
-        Ok((!dirty.is_empty()).then(|| dirty.into_iter().collect()))
+        Ok(dirty.into_iter().collect())
     }
 
     pub fn retained(&self, c: &Container) -> Result<VersionNum> {
         self.require_disk(DiskKind::Data, &c.folder.disk()?)?;
-        Ok(require_container(&self.paths.container(c), &c.id)?.first_retained_version)
+        let meta = require_container(&self.paths.container(c), &c.id)?;
+        if meta.latest_version != c.latest_version {
+            return Err(Error::Recovery);
+        }
+        Ok(meta.first_retained_version)
     }
 
     pub fn prepare_publication(&self, tx: &TxId, change: &Change) -> Result<()> {
@@ -100,8 +105,8 @@ impl Store {
             }
             Change::Prune {
                 container,
-                first_retained_version,
-            } => (container, *first_retained_version),
+                retired_versions,
+            } => (container, retired_versions.end),
             _ => return Ok(()),
         };
         let pointer = self.pointer_temp(&c.folder.disk()?, tx);
@@ -207,8 +212,8 @@ impl Store {
             }
             Change::Prune {
                 container,
-                first_retained_version,
-            } => Some(self.apply_prune(container, *first_retained_version, tx)?),
+                retired_versions,
+            } => Some(self.apply_prune(container, retired_versions, tx)?),
         })
     }
 
@@ -222,23 +227,15 @@ impl Store {
     fn apply_prune(
         &self,
         container: &Container,
-        retained: VersionNum,
+        retired_versions: &Range<VersionNum>,
         tx: &TxId,
     ) -> Result<PathBuf> {
         let disk = self.paths.data_disk(&container.folder)?;
         let path = self.paths.container(container);
-        let meta = require_container(&path, &container.id)?;
-        let first = meta.first_retained_version;
-        if first > retained
-            || retained > meta.latest_version
-            || meta.latest_version != container.latest_version
-        {
-            return Err(Error::Recovery);
-        }
         self.install_pointer(&path, container, tx)?;
         let retired = self.paths.trash(DiskKind::Data, &disk, tx);
         mkdir(&retired)?;
-        for number in first.get()..retained.get() {
+        for number in retired_versions.start.get()..retired_versions.end.get() {
             let n = VersionNum::new(number)?;
             rename_noreplace(&Layout::version(&path, n), &Layout::version(&retired, n))?;
         }

@@ -241,14 +241,13 @@ impl Remote {
 
     /// Discards versions before the confirmed retained boundary.
     /// # Errors
-    /// Returns an error if the history changed or the server rejects the change.
+    /// Returns an error if the history changed or the operation cannot be confirmed.
     pub fn prune(&self, id: &ContainerId, prune: &Prune) -> Result<()> {
-        self.send_change(
-            Method::POST,
-            &format!("/containers/{id}/prune"),
-            Some(prune),
-        )
-        .map(drop)
+        let path = format!("/containers/{id}/prune");
+        let receipt = self.send_change(Method::POST, &path, Some(prune))?;
+        (receipt.status() == ureq::http::StatusCode::NO_CONTENT)
+            .then_some(())
+            .ok_or_else(|| invalid("服务器未确认裁剪历史"))
     }
 
     pub(super) fn send_change<P: Serialize>(

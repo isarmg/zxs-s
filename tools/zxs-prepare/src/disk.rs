@@ -2,9 +2,8 @@ mod publication;
 #[cfg(all(test, feature = "full"))]
 mod tests;
 
-#[cfg(feature = "full")]
-use std::ffi::OsStr;
 use std::{
+    ffi::OsStr,
     fs::{self, File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
 };
@@ -335,16 +334,23 @@ impl Disk {
     }
 }
 
-#[cfg(feature = "full")]
-fn check_names(root: &Path, expected: &[String]) -> Result<()> {
+fn check_names<'a>(root: &Path, expected: impl IntoIterator<Item = &'a String>) -> Result<()> {
     let mut names = paths::spellings(root)?;
     names.remove(OsStr::new(SYSTEM));
-    if names.len() == expected.len() && expected.iter().all(|name| names.contains(OsStr::new(name)))
-    {
-        Ok(())
-    } else {
-        Err(invalid("准备期间磁盘根目录发生变动"))
+    for name in expected {
+        if !names.remove(OsStr::new(name)) {
+            return Err(invalid(format!(
+                "准备期间根目录项目缺失或拼写已改变 {name}"
+            )));
+        }
     }
+    if let Some(extra) = names.first() {
+        return Err(invalid(format!(
+            "准备期间根目录出现计划外项目 {}",
+            root.join(extra).display()
+        )));
+    }
+    Ok(())
 }
 
 fn clean_stage(stage: &Path) -> Result<()> {

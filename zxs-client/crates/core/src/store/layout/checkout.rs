@@ -33,12 +33,25 @@ impl Layout {
     }
 
     pub fn checkout_backup(&self, directory: &Path, recorded: Option<&Path>) -> Result<PathBuf> {
-        let backups = self.checkout_storage(directory)?.join(BACKUPS_DIR);
+        let invalid_slot = || invalid("上次检出备份不在当前工作区备份目录内");
+        if recorded.is_some_and(|path| path.is_absolute() || path.file_name().is_none()) {
+            return Err(invalid_slot());
+        }
+        let slot = recorded.map(|path| self.root.join(path));
+        let mut storage = self.checkout_storage(directory)?;
+        let embedded = directory.join(WORKSPACE_DIR);
+        if storage == self.system
+            && slot.as_deref().and_then(Path::parent) == Some(&embedded.join(BACKUPS_DIR))
+        {
+            // A copied workspace can now share a mount while its original backup remains here.
+            create_private(&embedded)?;
+            storage = embedded;
+        }
+        let backups = storage.join(BACKUPS_DIR);
         create_private(&backups)?;
-        if let Some(relative) = recorded {
-            let slot = self.root.join(relative);
-            if relative.is_absolute() || slot.parent() != Some(&backups) {
-                return Err(invalid("上次检出备份不在当前工作区备份目录内"));
+        if let Some(slot) = slot {
+            if slot.parent() != Some(&backups) {
+                return Err(invalid_slot());
             }
             kind(&slot)?;
             return Ok(slot);
@@ -94,4 +107,32 @@ pub(super) fn same_volume(left: &Path, right: &Path) -> Result<bool> {
             .map_err(|error| invalid(format!("cannot read checkout volume: {error}")))
     }
     Ok(volume(left)?.eq_ignore_ascii_case(&volume(right)?))
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn copied_workspace_reuses_only_its_recorded_checkout_backup_directory()
+    -> crate::domain::Result<()> {
+        use super::{Layout, fs};
+        let temp = crate::store::layout::TempDir::create(&std::env::temp_dir().canonicalize()?)?;
+        let root = temp.child("workspace");
+        let directory = root.join("disk1");
+        fs::create_dir_all(&directory)?;
+        let (layout, _lock) = Layout::open(&root)?;
+        let split_mount = Layout {
+            root: root.clone(),
+            system: "/proc".into(),
+        };
+        let slot = split_mount.checkout_backup(&directory, None)?;
+        let relative = slot.strip_prefix(&root).map_err(std::io::Error::other)?;
+        assert_eq!(layout.checkout_backup(&directory, Some(relative))?, slot);
+        fs::write(&slot, b"retained draft")?;
+        assert_eq!(layout.checkout_backup(&directory, Some(relative))?, slot);
+        assert_eq!(fs::read(&slot)?, b"retained draft");
+        assert!(layout.checkout_backup(&root, Some(relative)).is_err());
+        assert!(layout.checkout_backup(&directory, Some(&slot)).is_err());
+        Ok(())
+    }
 }

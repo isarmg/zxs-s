@@ -40,6 +40,14 @@ impl Db {
             .ok_or(Error::Missing("recycle entry not found"))
     }
 
+    pub fn require_recycle(&self, id: &RecycleId) -> Result<()> {
+        self.read()?
+            .prepare_cached("SELECT 1 FROM recycle_bin WHERE id=?1")?
+            .exists([id.as_str()])?
+            .then_some(())
+            .ok_or(Error::Missing("recycle entry not found"))
+    }
+
     pub fn containers(&self, filter: &Filter) -> Result<ContainerPage> {
         if let Some(ids) = &filter.ids {
             return self.lookup_containers(ids, filter);
@@ -121,18 +129,17 @@ impl Db {
         let tx = read.unchecked_transaction()?;
         paths::require_folder(&tx, parent)?;
         let key = parent.as_str();
-        let (first, last) = paths::descendants(key);
-        let parameters = params![key, first, last];
-        let (sql, parameters) = if recursive {
-            (LIST_DESCENDANTS, parameters)
-        } else {
-            (LIST_FOLDERS, &parameters[..1])
-        };
-        let folders = rows::all(&tx, sql, parameters, |row| {
+        let decode = |row: &rusqlite::Row<'_>| {
             Ok(Folder {
                 folder: FolderPath::parse(row.get::<_, String>(0)?)?,
             })
-        })?;
+        };
+        let folders = if recursive {
+            let (start, end) = paths::descendants(key);
+            rows::all(&tx, LIST_DESCENDANTS, [start, end], decode)?
+        } else {
+            rows::all(&tx, LIST_FOLDERS, [key], decode)?
+        };
         Ok(FolderPage { folders })
     }
 
@@ -170,11 +177,6 @@ impl Db {
 
     pub fn has_folder(&self, folder: &FolderPath) -> Result<bool> {
         paths::folder_exists(&*self.read()?, folder)
-    }
-
-    // The caller holds the container lock while reading its versions.
-    pub fn history(&self, container: Container) -> Result<Detail> {
-        rows::history(&*self.read()?, container)
     }
 }
 

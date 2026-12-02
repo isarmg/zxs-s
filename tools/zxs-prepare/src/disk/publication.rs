@@ -77,17 +77,16 @@ impl Disk {
             BTreeSet::new()
         };
         let stage_names = pending.check_stage(stage, &self.root, &saved_names)?;
+        let unsaved = pending
+            .originals
+            .iter()
+            .filter(|name| !saved_names.contains(OsStr::new(name)));
+        let installed = pending
+            .published
+            .iter()
+            .filter(|name| !stage_names.contains(OsStr::new(name)));
+        super::check_names(&self.root, unsaved.clone().chain(installed))?;
         if !pending.originals.is_empty() {
-            let source_names = paths::spellings(&self.root)?;
-            let unsaved = pending
-                .originals
-                .iter()
-                .filter(|name| !saved_names.contains(OsStr::new(name)));
-            for name in unsaved.clone() {
-                if !source_names.contains(OsStr::new(name)) {
-                    return Err(invalid(format!("原件缺失或名称拼写已改变 {name}")));
-                }
-            }
             paths::mkdir(backup)?;
             for name in unsaved {
                 paths::rename_new(&self.root.join(name), &backup.join(name))?;

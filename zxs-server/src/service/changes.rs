@@ -17,19 +17,6 @@ use super::{
 };
 
 impl State {
-    fn check_snapshot(&self, previous: &Container, message: &str) -> Result<()> {
-        let current = self.container(&previous.id)?;
-        if current.folder != previous.folder || current.name != previous.name {
-            Err(Error::PathChanged(message.into()))
-        } else if current.latest_version != previous.latest_version {
-            Err(Error::VersionChanged(message.into()))
-        } else if current != *previous {
-            Err(Error::Conflict(message.into()))
-        } else {
-            Ok(())
-        }
-    }
-
     pub fn list(&self, filter: &Filter) -> Result<ContainerPage> {
         self.healthy()?;
         self.db.containers(filter)
@@ -102,8 +89,17 @@ impl State {
         let mut staged = Staged::new(write, None);
         let prepared = self
             .store
-            .prepare_move(&movement, &tx_id, &mut staged.stage, |copied| {
-                Store::prepare_copy(copied, &self.indexed_history(&previous)?, &container.id)
+            .copy_for_move(&movement, &tx_id, &mut staged.stage)
+            .and_then(|copied| {
+                Store::prepare_copy(&copied, &self.indexed_history(&previous)?, &container.id)
+            })
+            .map_err(|error| match error {
+                Error::Io(cause)
+                    if staged.stage.is_some() && cause.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    Error::Conflict("source changed during copy".into())
+                }
+                error => error,
             });
         self.publish(staged, &patch_resources(id, &movement), || {
             self.check_snapshot(&previous, "container changed during move preparation")?;
@@ -164,7 +160,7 @@ impl State {
         expected_path: Option<&FolderPath>,
     ) -> Result<Recycled> {
         let tx_id = new_tx_id()?;
-        let (history, path, write) = {
+        let (snapshot, path, write) = {
             let (container, _guard) = self.locked_container(id)?;
             let path = container.folder.child(&container.name)?;
             if expected_path.is_some_and(|expected| expected != &path) {
@@ -176,8 +172,9 @@ impl State {
                 check_expected(container.latest_version, expected)?;
             }
             let write = self.writes.admit(id)?;
-            (self.db.history(container)?, path, write)
+            (container, path, write)
         };
+        let history = self.indexed_history(&snapshot)?;
         let container = &history.container;
         self.store.paths.data_disk(&container.folder)?;
         let entry = Recycled {
@@ -230,7 +227,7 @@ impl State {
         ];
         {
             let _guard = self.lock_resources(&keys)?;
-            self.db.recycled(recycle_id)?;
+            self.db.require_recycle(recycle_id)?;
             self.available((&container.folder, &container.name), None)?;
         }
         let disk = self.store.paths.data_disk(&container.folder)?;
@@ -247,11 +244,11 @@ impl State {
             })
             .or_else(|error| {
                 let _guard = self.lock_resources(&[Resource::Archive(recycle_id)])?;
-                self.db.recycled(recycle_id)?;
+                self.db.require_recycle(recycle_id)?;
                 Err(error)
             })?;
         self.publish(stage, &keys, || {
-            self.db.recycled(recycle_id)?;
+            self.db.require_recycle(recycle_id)?;
             self.available((&container.folder, &container.name), None)?;
             container.latest_blake3 = versions.last().map(|version| version.blake3.clone());
             let detail = Detail {

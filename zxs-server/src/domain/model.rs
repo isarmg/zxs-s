@@ -275,7 +275,7 @@ pub enum Change {
     },
     Prune {
         container: Container,
-        first_retained_version: VersionNum,
+        retired_versions: std::ops::Range<VersionNum>,
     },
     CreateFolder {
         folder: FolderPath,

@@ -427,6 +427,72 @@ class TransferBehavior(ServerCase):
                     items = t.http("GET", "/recycle", 200)[0]["entries"]
                     self.assertEqual([entry["container"]["container_id"] for entry in items], [a])
 
+    def test_folder_writes_reject_receipts_for_a_different_path(self):
+        t = self.zxs
+        writes = []
+
+        def wrong_path(request, response, _):
+            if urlsplit(request.path).path != "/folders" or request.command == "GET":
+                return True
+            writes.append((request.command, response.status))
+            content = b'{"folder":"/disk1/unrelated"}'
+            request.send_response(response.status)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(content)))
+            request.end_headers()
+            request.wfile.write(content)
+            return False
+
+        with proxy_requests(t.port, wrong_path) as endpoint:
+            t.cli(t.a, "login", endpoint)
+            t.cli(t.a, "mkdir", "/disk1/first", expected=1)
+            t.cli(t.a, "mv-folder", "/disk1/first", "/disk1/second", expected=1)
+            t.cli(t.a, "rmdir", "/disk1/second", expected=1)
+        self.assertEqual(writes, [("POST", 201), ("PATCH", 200), ("DELETE", 200)])
+        self.assertEqual(t.http("GET", "/folders?folder=/disk1", 200)[0]["folders"], [])
+
+    def test_prune_requires_a_publication_receipt(self):
+        t = self.zxs
+        cid = self.create("/disk1", "history.txt", b"first")["container"]["container_id"]
+        self.append(cid, 1, b"latest")
+        path = f"/containers/{cid}/prune"
+        prune = {"first_retained_version": 2, "expected_latest_version": 2,
+                 "expected_first_retained_version": 1}
+        unconfirmed = True
+        upstream = []
+
+        def body(request, length):
+            original = request.rfile.read(length)
+            return b" " * length if unconfirmed and request.path == path else original
+
+        def reply(request, response, _):
+            if request.path != path:
+                return True
+            upstream.append(response.status)
+            if not unconfirmed:
+                return True
+            content = b"<html>service temporarily unavailable</html>"
+            request.send_response(200)
+            request.send_header("Content-Type", "text/html")
+            request.send_header("Content-Length", str(len(content)))
+            request.end_headers()
+            request.wfile.write(content)
+            return False
+
+        with proxy_requests(t.port, reply, body) as endpoint, ui(t.a, t.config) as action:
+            action("login", server=endpoint, password=t.env["ZXS_PASSWORD"])
+            with self.assertRaises(AssertionError) as error:
+                action("prune", id=cid, prune=prune)
+            _, _, response = error.exception.args[0]
+            self.assertIn("服务器未确认裁剪", json.loads(response)["message"])
+            self.assertEqual(upstream, [400])
+            self.assertEqual([v["version"] for v in self.detail(cid)["versions"]], [1, 2])
+
+            unconfirmed = False
+            action("prune", id=cid, prune=prune)
+        self.assertEqual(upstream, [400, 204])
+        self.assertEqual([v["version"] for v in self.detail(cid)["versions"]], [2])
+
     def test_prune_rejects_an_inflight_upload_and_rechecks_the_cut_on_retry(self):
         t = self.zxs
         first = self.create("/disk1", "cut.txt", b"oldest")

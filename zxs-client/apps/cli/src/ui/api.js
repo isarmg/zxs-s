@@ -69,7 +69,7 @@ async function update(app, action, args, shouldRefresh = () => true, refreshMiss
     if (origin === target) throw error;
   });
   const acknowledged = result && origin === target &&
-    (["recycle", "restore", "move_folder", "delete_folder"].includes(action) || (action === "patch" && changesFilePath(args.patch)));
+    (["recycle", "restore", "purge", "move_folder", "delete_folder"].includes(action) || (action === "patch" && changesFilePath(args.patch)));
   if (origin === target && !result?.password_rejected &&
       (action !== "checkout" || app.state.view === "workspace") && shouldRefresh(result)) {
     const keepCurrentRead = action === "checkout" || action === "commit_directory" ||
@@ -212,6 +212,8 @@ export function deleteFolder(app, folder, button) {
   });
 }
 
+const canShowPurgeReceipt = (origin, version) => target === origin ? canReportOwnDialog(version) : target?.recoveredFrom === origin;
+
 export async function purge(app, entry = null) {
   const title = entry ? "彻底删除" : "清空回收站";
   const origin = target;
@@ -234,7 +236,7 @@ export async function purge(app, entry = null) {
       const version = getDialogVersion();
       if (!entry) return purgeSelection(app, ids, origin, version);
       const receipt = await update(app, "purge", { id: entry.recycle.recycle_id });
-      if (receipt && canReportOwnDialog(version)) show(`已彻底删除 ${receipt.purged} 项。`);
+      if (receipt && canShowPurgeReceipt(origin, version)) show(`已彻底删除 ${receipt.purged} 项。`);
     },
   });
 }
@@ -249,12 +251,11 @@ async function purgeSelection(app, ids, origin, version) {
     }
     --remaining;
   }
-  if (target !== origin) return;
-  if (failure?.status !== 401) await app.load(false, null);
-  if (target !== origin || !canReportOwnDialog(version)) return;
+  if (target === origin && failure?.status !== 401) await app.load(false, null);
+  if (!canShowPurgeReceipt(origin, version)) return;
   const message = failure ? `已彻底删除 ${purged} 项，剩余 ${remaining} 项未确认。${failure.message}` : `已彻底删除 ${purged} 项。`;
   if (failure && version === getDialogVersion()) dialog("清理未完成", [create("p", message)], { dismiss: "关闭" });
-  else show(message, failure ? "error" : "success");
+  else show(message, failure ? "partial" : "success");
 }
 
 export function connect(app, server = app.state.server) {

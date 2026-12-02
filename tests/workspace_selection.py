@@ -66,7 +66,8 @@ def ui(cwd, config, *args):
         def action(operation, **fields):
             nonlocal target
             data, _ = post("/api", {"action": operation, **fields}, session_cookie, target)
-            target = data.get("target", target)
+            if isinstance(data, dict):
+                target = data.get("target", target)
             return data
 
         yield action

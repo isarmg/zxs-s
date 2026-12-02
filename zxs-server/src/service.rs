@@ -106,10 +106,20 @@ impl State {
     }
 
     fn indexed_history(&self, container: &Container) -> Result<Detail> {
-        self.db
+        let detail = self
+            .db
             .detail(&container.id)?
-            .filter(|detail| &detail.container == container)
-            .ok_or_else(|| Error::Conflict("container changed during storage preparation".into()))
+            .ok_or(Error::Missing("container not found"))?;
+        compare_snapshot(
+            container,
+            &detail.container,
+            "container changed during storage preparation",
+        )?;
+        Ok(detail)
+    }
+
+    fn check_snapshot(&self, previous: &Container, message: &str) -> Result<()> {
+        compare_snapshot(previous, &self.container(&previous.id)?, message)
     }
 
     fn mark_on_error<T>(&self, result: Result<T>) -> Result<T> {
@@ -209,6 +219,18 @@ impl State {
     }
 }
 
+fn compare_snapshot(previous: &Container, current: &Container, message: &str) -> Result<()> {
+    if current.folder != previous.folder || current.name != previous.name {
+        Err(Error::PathChanged(message.into()))
+    } else if current.latest_version != previous.latest_version {
+        Err(Error::VersionChanged(message.into()))
+    } else if current != previous {
+        Err(Error::Conflict(message.into()))
+    } else {
+        Ok(())
+    }
+}
+
 fn elapsed() -> std::time::Duration {
     std::time::UNIX_EPOCH.elapsed().unwrap_or_default()
 }
@@ -275,6 +297,65 @@ mod tests {
     use crate::test_support::{TestDir, prepare_disk};
 
     use super::{Db, Error, FolderPath, Result, open_index, sync_disks};
+
+    #[test]
+    fn history_preparation_preserves_path_version_and_missing_errors() -> Result<()> {
+        use super::{
+            FileName, NewContainer, NewVersion, Patch, State, UploadHeaders, UploadIntent,
+        };
+
+        let root = TestDir::create()?;
+        let store = root.store()?;
+        let state = State::open(store.clone(), TestDir::config(&store), store.lock()?, true)?;
+        let upload = |intent| -> Result<_> {
+            let upload = state.begin_upload(
+                &intent,
+                UploadHeaders {
+                    size: 0,
+                    expected: None,
+                },
+            )?;
+            let (sender, receiver) = tokio::sync::mpsc::channel(1);
+            drop(sender);
+            let hash = upload.receive(receiver)?;
+            Ok(state.finish_upload(*upload, hash)?.container)
+        };
+        let original = upload(UploadIntent::Create(NewContainer {
+            folder: FolderPath::parse("/disk1")?,
+            name: FileName::parse("before.txt")?,
+            tags: Vec::new(),
+        }))?;
+        let moved = state.patch(
+            &original.id,
+            Patch {
+                expected_path: Some(original.folder.child(&original.name)?),
+                name: Some(FileName::parse("after.txt")?),
+                folder: None,
+                tags: None,
+            },
+        )?;
+        assert!(matches!(
+            state.indexed_history(&original),
+            Err(Error::PathChanged(_))
+        ));
+        let latest = upload(UploadIntent::Append(
+            moved.id.clone(),
+            NewVersion {
+                expected_version: moved.latest_version,
+                expected_path: moved.folder.child(&moved.name)?,
+            },
+        ))?;
+        assert!(matches!(
+            state.indexed_history(&moved),
+            Err(Error::VersionChanged(_))
+        ));
+        state.recycle(&latest.id, None, None)?;
+        assert!(matches!(
+            state.indexed_history(&latest),
+            Err(Error::Missing(_))
+        ));
+        Ok(())
+    }
 
     #[test]
     fn rebuilding_replaces_a_corrupt_disposable_index() -> Result<()> {

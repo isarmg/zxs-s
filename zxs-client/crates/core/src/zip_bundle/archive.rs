@@ -241,7 +241,12 @@ fn archive_member(
     raw: &str,
     index: usize,
 ) -> Result<(LocalPath, ArchiveMember)> {
-    let directory = raw.ends_with('/');
+    let directory = match file.unix_mode().unwrap_or_default() & 0o170_000 {
+        0o040_000 => true,
+        0 | 0o100_000 => raw.ends_with('/'),
+        0o120_000 => return Err(invalid(format!("unsafe ZIP entry: {raw}"))),
+        _ => return Err(invalid(format!("unsupported ZIP entry: {raw}"))),
+    };
     let path = LocalPath::parse(raw.strip_suffix('/').unwrap_or(raw))?;
     if path.is_root() {
         return Err(invalid(format!(
@@ -256,15 +261,6 @@ fn archive_member(
     } else {
         EntryKind::File
     };
-    if file.is_symlink() {
-        return Err(invalid(format!("unsafe ZIP entry: {raw}")));
-    }
-    if file
-        .unix_mode()
-        .is_some_and(|mode| !matches!(mode & 0o170_000, 0 | 0o100_000 | 0o040_000))
-    {
-        return Err(invalid(format!("unsupported ZIP entry: {raw}")));
-    }
     let member = ArchiveMember {
         index,
         size: file.size(),

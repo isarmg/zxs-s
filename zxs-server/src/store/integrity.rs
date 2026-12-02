@@ -10,8 +10,10 @@ use super::{
 };
 
 impl Store {
-    pub fn verify_versions(path: &Path) -> Result<usize> {
-        Ok(verified_versions(path, &container_meta(path)?, None)?.len())
+    pub fn verify_versions(path: &Path) -> Result<(ContainerId, usize)> {
+        let meta = container_meta(path)?;
+        let count = verified_versions(path, &meta, None)?.len();
+        Ok((meta.id, count))
     }
 
     // Rewrite identity only on a verified staged copy; recycle keeps the original ID.
