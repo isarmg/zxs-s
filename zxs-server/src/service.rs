@@ -170,15 +170,28 @@ impl State {
         lookup: impl Fn() -> Result<T>,
         location: impl Fn(&T) -> (&FolderPath, &FileName),
     ) -> Result<(T, ResourceGuard<'_>)> {
+        let (value, (), guard) = self.lock_at(lookup, location, |folder, name| {
+            let path = folder.child(name.as_str())?;
+            let guard = self.lock_resources(&[Resource::Container(id), Resource::Path(&path)])?;
+            Ok(((), guard))
+        })?;
+        Ok((value, guard))
+    }
+
+    fn lock_at<'state, T, Plan>(
+        &'state self,
+        lookup: impl Fn() -> Result<T>,
+        location: impl Fn(&T) -> (&FolderPath, &FileName),
+        acquire: impl Fn(&FolderPath, &FileName) -> Result<(Plan, ResourceGuard<'state>)>,
+    ) -> Result<(T, Plan, ResourceGuard<'state>)> {
         self.healthy()?;
         let mut before = lookup()?;
         loop {
             let (folder, name) = location(&before);
-            let path = folder.child(name.as_str())?;
-            let guard = self.lock_resources(&[Resource::Container(id), Resource::Path(&path)])?;
+            let (plan, guard) = acquire(folder, name)?;
             let current = lookup()?;
             if location(&current) == (folder, name) {
-                return Ok((current, guard));
+                return Ok((current, plan, guard));
             }
             before = current;
         }

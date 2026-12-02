@@ -310,7 +310,8 @@ fn cross_disk_move_rejects_a_corrupt_historical_payload_in_the_staged_copy() -> 
     let op = tx(8)?;
     let staged = store.paths.staged_tree(&target.folder.disk()?, &op);
     let affected = Layout::payload(&staged, version);
-    let (stage, result) = store.prepare_move(&movement, &op, |copied| {
+    let mut stage = None;
+    let result = store.prepare_move(&movement, &op, &mut stage, |copied| {
         // Alter only the destination after copy and keep its recorded size and permissions.
         let file = Layout::payload(copied, version);
         fs::remove_file(&file)?;
@@ -319,6 +320,7 @@ fn cross_disk_move_rejects_a_corrupt_historical_payload_in_the_staged_copy() -> 
         Store::prepare_copy(copied, &expected, &target.id)
     });
     assert!(matches!(result, Err(Error::CorruptPayload(path)) if path == affected));
+    assert!(staged.is_dir());
     drop(stage);
     assert!(!staged.exists());
     assert!(!store.paths.container(&target).exists());

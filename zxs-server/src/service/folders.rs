@@ -6,7 +6,7 @@ use crate::{
 };
 
 use super::{
-    Change, FolderPath, Resource, Result, StageGuard, State, new_tx_id, now,
+    Change, FolderPath, Resource, Result, StageGuard, State, new_tx_id, now, publication::Staged,
     writes::FolderOperation,
 };
 
@@ -40,11 +40,9 @@ impl State {
         let FolderMove { from, to } = &movement;
         let cross_disk = self.folder_disk(from)? != self.folder_disk(to)?;
         let tx_id = new_tx_id()?;
-        // Keep failed staging until the path registrations have dropped.
-        let mut _stage = None;
         let mut replacements = Vec::new();
         let resources = [Resource::Path(from), Resource::Target(to)];
-        let (write, frozen) = if cross_disk {
+        let staged = if cross_disk {
             {
                 let _guard = self.lock_resources(&resources)?;
                 self.db.require_folder(from)?;
@@ -52,14 +50,13 @@ impl State {
                 self.store.require_vacant_target(to, missing.as_ref())?;
             }
             let (write, frozen) = self.writes.freeze_move(&tx_id, from, to)?;
-            let (staging, prepared) = self.copy_folder(&movement, &tx_id, &mut replacements)?;
-            _stage = staging;
-            prepared?;
-            (write, Some(frozen))
+            let mut staged = Staged::new((Some(frozen), write), None);
+            self.copy_folder(&movement, &tx_id, &mut staged.stages, &mut replacements)?;
+            staged
         } else {
-            (self.writes.admit(&tx_id, &[from, to])?, None)
+            Staged::new((None, self.writes.admit(&tx_id, &[from, to])?), None)
         };
-        self.publish((frozen, write), &resources, || {
+        self.publish(staged, &resources, || {
             if from == to {
                 self.db.require_folder(from)?;
                 return Ok(((), Vec::new()));
@@ -89,8 +86,9 @@ impl State {
         &self,
         movement: &FolderMove,
         tx: &TxId,
+        stage: &mut Option<StageGuard>,
         replacements: &mut Vec<(super::ContainerId, super::ContainerId)>,
-    ) -> Result<(Option<StageGuard>, Result<()>)> {
+    ) -> Result<()> {
         let containers = {
             let _guard = self.lock_resources(&[
                 Resource::Path(&movement.from),
@@ -103,7 +101,7 @@ impl State {
         };
         let source = self.store.paths.folder(&movement.from);
         self.store.check_subtree(&source, &containers)?;
-        Ok(self.store.prepare_move(movement, tx, |target| {
+        self.store.prepare_move(movement, tx, stage, |target| {
             for container in containers {
                 let original = self.store.paths.container(&container);
                 let relative = original
@@ -117,7 +115,7 @@ impl State {
                 replacements.push((old, new));
             }
             Ok(())
-        }))
+        })
     }
 
     fn prepare_recycle_tree(
@@ -171,16 +169,15 @@ impl State {
         }
         self.healthy()?;
         self.db.require_folder(&folder)?;
-        // Drop the freeze before cleaning up staging left by a failed copy.
-        let mut stages = Vec::new();
         let frozen = self.writes.freeze(&folder, FolderOperation::Recycle)?;
-        let archives = self.prepare_recycle_tree(&folder, &tx_id, &mut stages)?;
+        let mut staged = Staged::new(frozen, Vec::new());
+        let archives = self.prepare_recycle_tree(&folder, &tx_id, &mut staged.stages)?;
         let change = Change::Recycle {
             source: folder.clone(),
             entries: archives,
         };
         self.publish(
-            frozen,
+            staged,
             &[Resource::Path(&folder), Resource::ArchiveWrite],
             || {
                 let cleanup = self.transact(&tx_id, &change)?;

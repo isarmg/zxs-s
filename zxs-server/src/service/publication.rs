@@ -7,6 +7,21 @@ use crate::{
 
 use super::{Change, Db, Resource, Result, State, Store, TxId, db};
 
+// Field order releases writes before recursively removing partial copies.
+pub(super) struct Staged<P, S> {
+    _permit: P,
+    pub(super) stages: S,
+}
+
+impl<P, S> Staged<P, S> {
+    pub(super) fn new(permit: P, stages: S) -> Self {
+        Self {
+            _permit: permit,
+            stages,
+        }
+    }
+}
+
 pub(super) fn recover(store: &Store, db: &Db, rebuild: bool, indexed: bool) -> Result<()> {
     let dirty = store.dirty_disks()?;
     if let Some(required) = &dirty {
@@ -21,11 +36,7 @@ pub(super) fn recover(store: &Store, db: &Db, rebuild: bool, indexed: bool) -> R
             rustix::fs::syncfs(File::open(root)?).map_err(io::Error::from)?;
         }
     }
-    let online = serde_json::to_string(&(
-        "raw-names-v1",
-        &store.paths.data_disks,
-        &store.paths.recycle_disks,
-    ))?;
+    let online = serde_json::to_string(&(&store.paths.data_disks, &store.paths.recycle_disks))?;
     if rebuild || dirty.is_some() || !db.online_matches(&online)? {
         super::maintenance::rebuild(
             store,
@@ -49,11 +60,7 @@ impl State {
             let _lock = self.lock_resources(resources)?;
             operation()
         })();
-        // Clean staging only after releasing publication and path locks.
-        drop(permits);
-        let (value, cleanup) = result?;
-        Store::finish(cleanup);
-        Ok(value)
+        finish_publication(permits, result)
     }
 
     pub(super) fn transact(&self, tx_id: &TxId, change: &Change) -> Result<Vec<PathBuf>> {
@@ -68,17 +75,63 @@ impl State {
     }
 }
 
+pub(super) fn finish_publication<T>(
+    guards: impl Sized,
+    result: Result<(T, Vec<PathBuf>)>,
+) -> Result<T> {
+    // Release publication and path locks before recursive cleanup.
+    drop(guards);
+    let (value, cleanup) = result?;
+    Store::finish(cleanup);
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use std::{cell::Cell, fs, net::SocketAddr, path::Path};
 
     use crate::{
         domain::{Error, FolderPath},
-        store::Config,
+        store::{Config, DiskKind},
         test_support::TestDir,
     };
 
-    use super::{Resource, Result, State};
+    use super::{Resource, Result, Staged, State};
+
+    #[test]
+    fn partial_preparation_releases_the_permit_before_its_stages() -> Result<()> {
+        struct CheckOnRelease<'a>(&'a [std::path::PathBuf]);
+        impl Drop for CheckOnRelease<'_> {
+            fn drop(&mut self) {
+                assert!(self.0.iter().all(|path| path.is_dir()));
+            }
+        }
+
+        let root = TestDir::create()?;
+        let store = root.store()?;
+        let data = &store.paths.data_disks[0].name;
+        let recycle = &store.paths.recycle_disks[0].name;
+        let tx = super::super::new_tx_id()?;
+        let paths = [
+            store.paths.stage(DiskKind::Data, data, &tx),
+            store.paths.stage(DiskKind::Recycle, recycle, &tx),
+        ];
+        let writes = std::sync::Arc::new(super::super::writes::Writes::default());
+        let folder = FolderPath::parse("/disk1/working")?;
+        let prepare = || -> Result<()> {
+            let permit = writes.admit(&tx, &[&folder])?;
+            let mut staged = Staged::new((permit, CheckOnRelease(&paths)), Vec::new());
+            staged.stages.push(store.stage(data, &tx)?);
+            staged.stages.push(store.stage_recycle(recycle, &tx)?);
+            staged.stages.push(store.stage_recycle(recycle, &tx)?);
+            Ok(())
+        };
+        assert!(
+            matches!(prepare(), Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists)
+        );
+        assert!(paths.iter().all(|path| !path.exists()));
+        Ok(())
+    }
 
     struct ReleaseCheck<'a> {
         state: &'a State,

@@ -11,9 +11,7 @@ use crate::domain::{
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct IndexedContainer<Id, Tags> {
-    #[serde(rename = "container_id")]
-    id: Id,
+struct IndexedContainer<Tags> {
     tags: Tags,
     latest_version: VersionNum,
     created_at: u64,
@@ -78,7 +76,6 @@ pub(super) fn json(value: &impl Serialize) -> Result<String> {
 
 pub(super) fn container_data(container: &Container) -> Result<String> {
     json(&IndexedContainer {
-        id: &container.id,
         tags: &container.tags,
         latest_version: container.latest_version,
         created_at: container.created_at,
@@ -116,9 +113,9 @@ fn location(row: &Row<'_>) -> Result<(FolderPath, FileName)> {
 pub(super) fn container_row(row: &Row<'_>) -> Result<Container> {
     let (folder, name) = location(row)?;
     let hash = Blake3Hash::parse(row.get::<_, String>(2)?)?;
-    let metadata: IndexedContainer<ContainerId, Vec<TagName>> = decode_json(row, 3)?;
+    let metadata: IndexedContainer<Vec<TagName>> = decode_json(row, 3)?;
     Ok(Container {
-        id: metadata.id,
+        id: ContainerId::parse(row.get::<_, String>(4)?)?,
         folder,
         name,
         tags: metadata.tags,

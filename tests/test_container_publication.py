@@ -237,6 +237,39 @@ class ContainerPublication(ServerCase):
         self.assertEqual(self.payload(cid, 1), b"original")
         self.assertEqual(self.payload(cid, 2), b"new revision")
 
+    def test_queued_edits_relocate_by_id_after_a_parent_folder_moves(self):
+        t = self.zxs
+        original, moved = "/disk1/team", "/disk1/archive/team"
+        first = self.create(original + "/nested", "draft", b"original", tags=["before"])
+        cid = first["container"]["container_id"]
+        latest = self.append(cid, 1, b"revision")
+        t.http("POST", "/folders", 201, {"folder": "/disk1/archive"})
+        listener = self.watch_sync(t.data / "disk1/archive")
+        with ThreadPoolExecutor(1) as pool:
+            move = pool.submit(t.http, "PATCH", "/folders", 200, {"from": original, "to": moved})
+            with self.at_sync(listener):
+                self.assertTrue((t.data / "disk1/archive/team/nested/draft/v000002/draft").is_file())
+                route = f"/containers/{cid}"
+                tagging = self.send_patch(route, {"tags": ["after"]})
+                stale = self.send_patch(route, {"expected_path": original + "/nested/draft", "name": "other"})
+                indexed, = self.listing(ids=cid)["containers"]
+                self.assertEqual(indexed["folder"], original + "/nested")
+                self.assertFalse(select([tagging.sock, stale.sock], [], [], .25)[0])
+            self.assertEqual(move.result()[0]["folder"], moved)
+        response = tagging.getresponse()
+        data = response.read()
+        self.assertEqual(response.status, 200, data)
+        updated = json.loads(data)
+        self.assertEqual((updated["container_id"], updated["folder"], updated["name"], updated["tags"]),
+                         (cid, moved + "/nested", "draft", ["after"]))
+        response = stale.getresponse()
+        self.assertEqual(response.status, 409)
+        self.assertEqual(json.loads(response.read())["reason"], "path_changed")
+        self.assertEqual(self.detail(cid),
+                         {"container": updated, "versions": [first["version"], latest["version"]]})
+        self.assertEqual(self.payload(cid, 1), b"original")
+        self.assertEqual(self.payload(cid, 2), b"revision")
+
     def test_crash_mid_publication_recovers_without_losing_acknowledged_sibling(self):
         t = self.zxs
         first = self.create("/disk1/team", "first", b"original")["container"]

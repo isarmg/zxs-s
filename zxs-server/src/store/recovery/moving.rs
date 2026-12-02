@@ -31,30 +31,26 @@ impl Store {
         Ok(())
     }
 
-    // Return a partial stage so the caller can release its write permit before cleanup.
     pub fn prepare_move(
         &self,
         FolderMove { from, to }: &FolderMove,
         tx: &TxId,
+        stage: &mut Option<StageGuard>,
         verify: impl FnOnce(&Path) -> Result<()>,
-    ) -> (Option<StageGuard>, Result<()>) {
-        let mut stage = None;
-        let prepared = (|| {
-            let destination = self.paths.data_disk(to)?;
-            if self.paths.data_disk(from)? == destination {
-                return Ok(());
+    ) -> Result<()> {
+        let destination = self.paths.data_disk(to)?;
+        if self.paths.data_disk(from)? == destination {
+            return Ok(());
+        }
+        *stage = Some(self.stage(&destination, tx)?);
+        let source = self.paths.folder(from);
+        let target = self.paths.staged_tree(&destination, tx);
+        match copy_tree(&source, &target).and_then(|()| verify(&target)) {
+            Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound => {
+                Err(Error::Conflict("source changed during copy".into()))
             }
-            stage = Some(self.stage(&destination, tx)?);
-            let source = self.paths.folder(from);
-            let target = self.paths.staged_tree(&destination, tx);
-            match copy_tree(&source, &target).and_then(|()| verify(&target)) {
-                Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound => {
-                    Err(Error::Conflict("source changed during copy".into()))
-                }
-                result => result,
-            }
-        })();
-        (stage, prepared)
+            result => result,
+        }
     }
 
     pub(super) fn install_move(

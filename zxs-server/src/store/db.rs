@@ -23,7 +23,6 @@ use crate::domain::{
 };
 use rows::json;
 
-const INDEX_VERSION: u32 = 1;
 const REBUILD_SCHEMA: &str = "
 DROP TABLE IF EXISTS main.versions; DROP TABLE IF EXISTS main.tags; DROP TABLE IF EXISTS main.containers;
 DROP TABLE IF EXISTS main.folders; DROP TABLE IF EXISTS main.recycle_bin;
@@ -45,7 +44,7 @@ CREATE INDEX by_tag ON tags(tag,id);
 CREATE TABLE recycle_bin(id TEXT PRIMARY KEY, recycled_at INTEGER NOT NULL, recycle_disk TEXT NOT NULL, data TEXT NOT NULL) STRICT;
 CREATE INDEX recycle_time ON recycle_bin(recycled_at DESC,id DESC);";
 
-const FIND_CONTAINER: &str = "SELECT folder,name,latest_blake3,data FROM containers WHERE id=?1";
+const FIND_CONTAINER: &str = "SELECT folder,name,latest_blake3,data,id FROM containers WHERE id=?1";
 const FIND_PAYLOAD: &str = "SELECT c.folder,c.name,v.data FROM containers c LEFT JOIN versions v
     ON v.id=c.id AND v.version=?2 WHERE c.id=?1";
 const FIND_VERSIONS: &str = "SELECT data FROM versions WHERE id=?1 ORDER BY version";
@@ -73,7 +72,7 @@ const LIST_FOLDERS: &str = "SELECT path FROM folders WHERE parent_key=?1 ORDER B
 const LIST_DESCENDANTS: &str =
     "SELECT path FROM folders WHERE path>?1 AND path>=?2 AND path<?3 ORDER BY path";
 const LOOKUP_CONTAINERS: &str = "
-    SELECT folder,name,latest_blake3,data FROM containers
+    SELECT folder,name,latest_blake3,data,id FROM containers
     WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY folder,name,id";
 const SUBTREE_CONTAINERS: &str = "SELECT folder,name,latest_blake3,data,id FROM containers WHERE folder=?1
     UNION ALL SELECT folder,name,latest_blake3,data,id FROM containers WHERE folder>=?2 AND folder<?3
@@ -130,9 +129,8 @@ impl Db {
     pub fn online_matches(&self, online: &str) -> Result<bool> {
         let db = self.read()?;
         Ok(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM online_disks WHERE snapshot=?1)
-             AND (SELECT user_version FROM pragma_user_version)=?2",
-            params![online, INDEX_VERSION],
+            "SELECT EXISTS(SELECT 1 FROM online_disks WHERE snapshot=?1)",
+            [online],
             |r| r.get(0),
         )?)
     }
@@ -266,11 +264,7 @@ fn remove_recycle(tx: &Transaction<'_>, entry: &Recycled) -> Result<()> {
 fn reidentify(tx: &Transaction<'_>, old: &ContainerId, new: &ContainerId) -> Result<()> {
     tx.execute_batch("PRAGMA defer_foreign_keys=ON")?;
     let ids = [new.as_str(), old.as_str()];
-    execute(
-        tx,
-        "UPDATE containers SET id=?1,data=json_set(data,'$.container_id',?1) WHERE id=?2",
-        ids,
-    )?;
+    execute(tx, "UPDATE containers SET id=?1 WHERE id=?2", ids)?;
     execute(tx, "UPDATE versions SET id=?1 WHERE id=?2", ids)?;
     execute(tx, "UPDATE tags SET id=?1 WHERE id=?2", ids)
 }

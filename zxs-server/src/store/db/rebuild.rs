@@ -2,7 +2,7 @@ use std::{collections::HashMap, fs, path::PathBuf};
 
 use rusqlite::{Connection, OpenFlags, Row, Transaction};
 
-use super::{Db, INDEX_VERSION, REBUILD_SCHEMA, rows, write_index};
+use super::{Db, REBUILD_SCHEMA, rows, write_index};
 use crate::{
     domain::{
         DiskName, Error, FileName, FolderPath, RecycleId, RecycleInfo, Recycled, Result, VersionNum,
@@ -25,7 +25,6 @@ impl Db {
         }
         let result = write_index(&writer, |tx| {
             tx.execute_batch(REBUILD_SCHEMA)?;
-            tx.pragma_update(None, "user_version", INDEX_VERSION)?;
             build(tx)?;
             compare.map_or(Ok(()), |paths| compare_indexed_paths(paths, tx, true))
         });

@@ -1711,7 +1711,7 @@ class ServerBehavior(ServerCase):
         t.path(first).rename(t.root / "missing-container")
         t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
 
-    def test_old_index_upgrades_automatically_and_preserves_history_on_failed_upgrade(self):
+    def test_failed_startup_rebuild_preserves_history_and_disk_snapshot(self):
         t = self.zxs
         saved = self.create("/disk1/文档", "Note.txt", b"live", tags=("kept",))
         container = saved["container"]
@@ -1719,24 +1719,8 @@ class ServerBehavior(ServerCase):
         t.stop()
         index = t.data / ".zxs/index.sqlite"
         with open_database(index) as db:
-            # Reproduce the v0.2.0 tables. Its disk snapshot and other tables already match.
-            db.executescript("""
-                PRAGMA foreign_keys=OFF;
-                CREATE TABLE old_folders(path_key TEXT PRIMARY KEY, parent_key TEXT NOT NULL, path TEXT NOT NULL) STRICT;
-                INSERT INTO old_folders SELECT path,parent_key,path FROM folders;
-                CREATE TABLE old_containers(
-                    id TEXT PRIMARY KEY, folder TEXT NOT NULL, folder_key TEXT NOT NULL, name TEXT NOT NULL,
-                    name_key TEXT NOT NULL, path_key TEXT NOT NULL UNIQUE, latest_blake3 TEXT NOT NULL, data TEXT NOT NULL
-                ) STRICT;
-                INSERT INTO old_containers SELECT id,folder,folder,name,name,path_key,latest_blake3,data FROM containers;
-                DROP TABLE containers;
-                DROP TABLE folders;
-                ALTER TABLE old_containers RENAME TO containers;
-                ALTER TABLE old_folders RENAME TO folders;
-                CREATE INDEX folder_parent ON folders(parent_key,path_key);
-                CREATE INDEX by_folder_key ON containers(folder_key,name_key,id);
-                PRAGMA user_version=0;
-            """)
+            snapshot = db.execute("SELECT snapshot FROM online_disks").fetchone()
+        (t.data / "disk2").rename(t.root / "offline-disk")
         original = t.path(container)
         hidden = t.root / "missing"
         original.rename(hidden)
@@ -1744,8 +1728,8 @@ class ServerBehavior(ServerCase):
             t.start()
         t.stop()
         with open_database(index) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (0,))
-            self.assertEqual(db.execute("SELECT folder_key FROM containers WHERE id=?", (cid,)).fetchone(),
+            self.assertEqual(db.execute("SELECT snapshot FROM online_disks").fetchone(), snapshot)
+            self.assertEqual(db.execute("SELECT folder FROM containers WHERE id=?", (cid,)).fetchone(),
                              (container["folder"],))
             self.assertEqual(db.execute("SELECT version FROM versions WHERE id=?", (cid,)).fetchall(), [(1,)])
         hidden.rename(original)
@@ -1754,10 +1738,35 @@ class ServerBehavior(ServerCase):
         self.assertEqual(self.detail(cid), {"container": container, "versions": [saved["version"]]})
         self.assertEqual(self.listing(tag="kept")["containers"], [container])
         with open_database(index) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (1,))
+            self.assertNotEqual(db.execute("SELECT snapshot FROM online_disks").fetchone(), snapshot)
+
+    def test_container_index_uses_primary_key_through_cross_disk_reidentification(self):
+        t = self.zxs
+        first = self.create("/disk1/Work", "history.txt", b"one", tags=("project",))
+        cid = first["container"]["container_id"]
+        latest = self.append(cid, 1, b"two")
+        versions = [first["version"], latest["version"]]
+        other = self.create("/disk1", "archived.txt")["container"]
+        archived = t.http("DELETE", f"/containers/{other['container_id']}", 200)[0]
+        index = t.data / ".zxs/index.sqlite"
+        self.assertEqual(self.detail(cid), {"container": latest["container"], "versions": versions})
+        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [archived])
+        with open_database(index) as db:
             self.assertEqual([r[1] for r in db.execute("PRAGMA table_info(folders)")], ["path", "parent_key"])
             self.assertEqual([r[1] for r in db.execute("PRAGMA table_info(containers)")],
                              ["id", "folder", "name", "path_key", "latest_blake3", "data"])
+            data, = db.execute("SELECT data FROM containers WHERE id=?", (cid,)).fetchone()
+            self.assertNotIn("container_id", json.loads(data))
+        t.http("PATCH", "/folders", 200, {"from": "/disk1/Work", "to": "/disk2/Moved"})
+        moved, = self.listing(folder="/disk2", recursive="true", tag="project")["containers"]
+        new_id = moved["container_id"]
+        self.assertNotEqual(new_id, cid)
+        self.assertEqual(self.listing(ids=f"{cid},{new_id}")["containers"], [moved])
+        self.assertEqual(self.detail(new_id), {"container": moved, "versions": versions})
+        self.assertEqual(json.loads((t.path(moved) / ".zxs").read_bytes())["container_id"], new_id)
+        with open_database(index) as db:
+            data, = db.execute("SELECT data FROM containers WHERE id=?", (new_id,)).fetchone()
+            self.assertNotIn("container_id", json.loads(data))
 
     def test_rebuild_keeps_the_previous_index_when_online_history_moves_on_disk(self):
         t = self.zxs
