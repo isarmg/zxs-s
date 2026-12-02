@@ -62,12 +62,9 @@ impl Store {
         atomic_bytes_limited(&self.paths.config(), text.as_bytes(), METADATA_LIMIT)
     }
 
-    pub fn stage(&self, disk: &DiskName, tx: &TxId) -> Result<StageGuard> {
-        StageGuard::create(self.paths.stage(DiskKind::Data, disk, tx))
-    }
-
-    pub fn stage_recycle(&self, disk: &DiskName, tx: &TxId) -> Result<StageGuard> {
-        StageGuard::create(self.paths.stage(DiskKind::Recycle, disk, tx))
+    pub fn stage(&self, kind: DiskKind, disk: &DiskName, tx: &TxId) -> Result<StageGuard> {
+        self.require_disk(kind, disk)?;
+        StageGuard::create(self.paths.stage(kind, disk, tx))
     }
 
     pub fn discard_index(&self) -> Result<()> {
@@ -317,10 +314,8 @@ pub fn mkdir(path: &Path) -> Result<()> {
 }
 
 pub(super) fn mkdir_new(path: &Path) -> Result<()> {
-    let parent = parent(path)?;
-    mkdir(parent)?;
     fs::create_dir(path).map_err(target_io_error)?;
-    sync(parent)
+    sync_parent(path)
 }
 
 pub fn sync(path: &Path) -> Result<()> {
@@ -331,9 +326,7 @@ pub fn sync_parent(path: &Path) -> Result<()> {
     sync(parent(path)?)
 }
 
-// Make missing destination ancestors durable before publishing the renamed entry.
 pub(super) fn rename_into(from: &Path, to: &Path) -> Result<()> {
-    mkdir(parent(to)?)?;
     rename_noreplace(from, to)?;
     sync_renamed(from, to)
 }

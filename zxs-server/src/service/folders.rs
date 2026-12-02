@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     domain::{DiskName, Error, Folder, FolderMove, FolderPage, Recycled, TxId},
-    store::{Store, require_directory},
+    store::{DiskKind, Store, require_directory},
 };
 
 use super::{
@@ -20,13 +20,14 @@ impl State {
         self.folder_disk(&folder)?;
         let tx_id = new_tx_id()?;
         let write = self.writes.admit(&tx_id, &[&folder])?;
-        let created = self.publish(write, &[Resource::Target(&folder)], || {
+        let created = self.publish(write, &[Resource::Path(&folder)], || {
+            self.require_parent(&folder.parent().ok_or(Error::Recovery)?)?;
             if self.db.has_folder(&folder)? {
-                return Ok((false, Vec::new()));
+                self.store.require_folder_on_disk(&folder)?;
+                return Ok((false, None));
             }
-            let missing = self.db.check_new_folder(&folder)?;
-            self.store
-                .require_vacant_target(&folder, missing.as_ref())?;
+            self.db.check_new_folder(&folder)?;
+            self.store.require_vacant_target(&folder)?;
             let change = Change::CreateFolder {
                 folder: folder.clone(),
             };
@@ -40,14 +41,13 @@ impl State {
         let FolderMove { from, to } = &movement;
         let cross_disk = self.folder_disk(from)? != self.folder_disk(to)?;
         let tx_id = new_tx_id()?;
-        let resources = [Resource::Path(from), Resource::Target(to)];
+        let resources = [Resource::Path(from), Resource::Path(to)];
         let (staged, replacements) = if cross_disk {
             // Fail fast before freezing; `copy_folder` re-checks authoritatively under the freeze.
             {
                 let _guard = self.lock_resources(&resources)?;
                 self.db.require_folder(from)?;
-                let missing = self.db.check_new_folder(to)?;
-                self.store.require_vacant_target(to, missing.as_ref())?;
+                self.check_folder_target(to, None)?;
             }
             let (write, frozen) = self.writes.freeze_move(&tx_id, from, to)?;
             let mut staged = Staged::new((Some(frozen), write), None);
@@ -62,16 +62,14 @@ impl State {
         self.publish(staged, &resources, || {
             if from == to {
                 self.db.require_folder(from)?;
-                return Ok(((), Vec::new()));
+                self.require_parent(&to.parent().ok_or(Error::Recovery)?)?;
+                self.store.require_folder_on_disk(from)?;
+                return Ok(((), None));
             }
-            let missing = if cross_disk {
-                self.db.check_new_folder(to)?
-            } else {
-                let missing = self.db.check_move_folder(from, to)?;
+            self.check_folder_target(to, (!cross_disk).then_some(from))?;
+            if !cross_disk {
                 require_directory(&self.store.paths.folder(from))?;
-                missing
-            };
-            self.store.require_vacant_target(to, missing.as_ref())?;
+            }
             let change = Change::MoveFolder {
                 from: from.clone(),
                 to: to.clone(),
@@ -85,6 +83,16 @@ impl State {
         })
     }
 
+    fn check_folder_target(&self, to: &FolderPath, from: Option<&FolderPath>) -> Result<()> {
+        if let Some(source) = from {
+            self.db.check_move_folder(source, to)?;
+        } else {
+            self.db.check_new_folder(to)?;
+        }
+        self.require_parent(&to.parent().ok_or(Error::Recovery)?)?;
+        self.store.require_vacant_target(to)
+    }
+
     fn copy_folder(
         &self,
         movement: &FolderMove,
@@ -92,15 +100,13 @@ impl State {
         stage: &mut Option<StageGuard>,
     ) -> Result<Vec<(ContainerId, ContainerId)>> {
         let containers = {
-            let _guard = self.lock_resources(&[
-                Resource::Path(&movement.from),
-                Resource::Target(&movement.to),
-            ])?;
-            let missing = self.db.check_move_folder(&movement.from, &movement.to)?;
-            self.store
-                .require_vacant_target(&movement.to, missing.as_ref())?;
+            let _guard = self
+                .lock_resources(&[Resource::Path(&movement.from), Resource::Path(&movement.to)])?;
+            self.check_folder_target(&movement.to, Some(&movement.from))?;
             self.db.subtree_containers(&movement.from)?
         };
+        self.store
+            .require_disk(DiskKind::Data, &movement.from.disk()?)?;
         let source = self.store.paths.folder(&movement.from);
         self.store.check_subtree(&source, &containers)?;
         let mut replacements = Vec::with_capacity(containers.len());
@@ -131,6 +137,7 @@ impl State {
         self.healthy()?;
         self.db.require_folder(folder)?;
         let containers = self.db.subtree_containers(folder)?;
+        self.store.require_disk(DiskKind::Data, &folder.disk()?)?;
         self.store
             .check_subtree(&self.store.paths.folder(folder), &containers)?;
         let mut selection = self.store.recycle_targets()?;
@@ -141,7 +148,7 @@ impl State {
             let history = self.db.frozen_history(container)?;
             let disk = selection.select(history.payload_size())?;
             if disks.insert(disk.clone()) {
-                stages.push(self.store.stage_recycle(&disk, tx)?);
+                stages.push(self.store.stage(DiskKind::Recycle, &disk, tx)?);
             }
             let entry = super::changes::recycle_entry(at, &history.container, disk)?;
             self.store.prepare_archive(tx, &entry, &history)?;
@@ -181,14 +188,10 @@ impl State {
             source: folder.clone(),
             entries: archives,
         };
-        self.publish(
-            staged,
-            &[Resource::Path(&folder), Resource::ArchiveWrite],
-            || {
-                let cleanup = self.transact(&tx_id, &change)?;
-                Ok(((), cleanup))
-            },
-        )?;
+        self.publish(staged, &[Resource::Path(&folder)], || {
+            let cleanup = self.transact(&tx_id, &change)?;
+            Ok(((), cleanup))
+        })?;
         Ok(Folder { folder })
     }
 }

@@ -93,7 +93,7 @@ class ContainerPublication(ServerCase):
         return self.zxs.http("GET", f"/containers/{cid}/versions/{version}/payload", 200)[0]
 
     def history_tree(self, folder):
-        self.zxs.http("POST", "/folders", 201, {"folder": folder + "/empty/deeper"})
+        self.zxs.make_folders(folder + "/empty/deeper")
         files = {}
         for parent, name in [("", "notes"), ("/nested", "photo")]:
             first = self.create(folder + parent, name, name.encode(), tags=["preserved"])
@@ -164,6 +164,7 @@ class ContainerPublication(ServerCase):
         entries = t.http("GET", "/recycle", 200)[0]["entries"]
         self.assertEqual(len(entries), len(files))
         archived = {entry["container"]["container_id"]: entry for entry in entries}
+        t.make_folders("/disk2/restored")
         for (parent, name), (cid, versions) in files.items():
             row, = self.listing(folder=source + parent)["containers"]
             self.assertEqual(row["container_id"], cid)
@@ -200,7 +201,8 @@ class ContainerPublication(ServerCase):
             with self.at_sync(listener):
                 self.assertTrue((t.path(first) / "v000002/first").is_file())
                 competing = pool.submit(t.http, "POST", f"/containers/{cid}/versions", 409,
-                                        b"stale", upload_headers({"expected_version": 1}))
+                                        b"stale", upload_headers({"expected_version": 1,
+                                                                  "expected_path": "/disk1/team/first"}))
                 for other in others:
                     committed = pool.submit(self.append, other, 1, b"new").result(timeout=5)
                     self.assertEqual(committed["version"]["version"], 2)
@@ -294,32 +296,23 @@ class ContainerPublication(ServerCase):
             self.assertEqual(self.payload(item, 2), new)
         self.assertEqual(self.append(sibling, 2, b"after recovery")["version"]["version"], 3)
 
-    def test_parallel_creates_share_the_first_missing_parent(self):
+    def test_parallel_creates_in_explicit_sibling_directories(self):
         t = self.zxs
-        disk = t.data / "disk1"
-        listener = self.watch_sync(disk)
-        fields = {"name": "right", "folder": "/disk1/new/right", "tags": []}
-        with context_connection(t.port) as upload, ThreadPoolExecutor(2) as pool:
-            upload.putrequest("POST", "/containers")
-            headers = upload_headers(fields) | {"Authorization": f"Bearer {t.token}", "Content-Length": "2"}
-            for name, value in headers.items():
-                upload.putheader(name, value)
-            upload.endheaders(b"v")
-            staged = self.wait_for_stage(disk, ".zxs/staging/*/v000001/right").parents[1]
-            first = pool.submit(self.create, "/disk1/new/left", "left", b"v1")
+        left, right = "/disk1/new/left", "/disk1/new/right"
+        t.make_folders(left)
+        t.make_folders(right)
+        listener = self.watch_sync(t.data / left.lstrip("/"))
+        with ThreadPoolExecutor(1) as pool:
+            first = pool.submit(t.http, "POST", "/containers", 201, b"v1",
+                                upload_headers({"name": "left", "folder": left}))
             with self.at_sync(listener):
-                self.assertTrue((disk / "new").is_dir())
-                upload.send(b"2")
-                self.wait_for_stage(staged, ".zxs")
-                folder = pool.submit(t.http, "POST", "/folders", 201, {"folder": "/disk1/new/empty"})
-            reply = upload.getresponse()
-            contents = reply.read()
-            self.assertEqual(reply.status, 201, contents)
-            second_id = json.loads(contents)["container"]["container_id"]
-            first_id = first.result()["container"]["container_id"]
-            self.assertEqual(folder.result()[0]["folder"], "/disk1/new/empty")
+                second = t.http("POST", "/containers", 201, b"v2",
+                                upload_headers({"name": "right", "folder": right}))[0]
+                t.http("POST", "/folders", 201, {"folder": "/disk1/new/empty"})
+                self.assertFalse(first.done())
+            first_id = first.result()[0]["container"]["container_id"]
         self.assertEqual(self.payload(first_id, 1), b"v1")
-        self.assertEqual(self.payload(second_id, 1), b"v2")
+        self.assertEqual(self.payload(second["container"]["container_id"], 1), b"v2")
         children = t.http("GET", "/folders?folder=/disk1/new", 200)[0]["folders"]
         self.assertEqual({child["folder"] for child in children},
                          {"/disk1/new/left", "/disk1/new/right", "/disk1/new/empty"})

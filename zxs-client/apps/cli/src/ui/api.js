@@ -176,18 +176,49 @@ export function deleteFolder(app, folder) {
   });
 }
 
-export function purge(app, entry = null) {
+export async function purge(app, entry = null) {
   const title = entry ? "彻底删除" : "清空回收站";
+  const origin = target;
+  let ids;
+  if (!entry) {
+    dialog(title, [create("p", "正在读取在线回收盘中的项目…")]);
+    const reading = getDialogVersion();
+    try { ids = await api("recycle_ids", {}, origin); }
+    catch (error) {
+      if (target === origin && reading === getDialogVersion()) dialog(title, [], { warning: error.message, dismiss: "关闭" });
+      return;
+    }
+    if (target !== origin || reading !== getDialogVersion()) return;
+  }
   const item = entry?.container;
   const summary = item && [item.name, `v${item.latest_version}`, time(entry.recycle.recycled_at), ...item.tags].join(" · ");
-  const message = summary ? `将彻底删除「${summary}」的全部版本。` : "将彻底删除在线回收盘中的所有项目及其版本。";
+  const message = summary ? `将彻底删除「${summary}」的全部版本。` : `将彻底删除本次从在线回收盘列出的 ${ids.length} 项及其全部版本。`;
   dialog(title, [create("p", message)], { label: title, danger: true,
     submit: async () => {
       const version = getDialogVersion();
-      const receipt = await update(app, "purge", { id: entry?.recycle.recycle_id ?? null });
+      if (!entry) return purgeSelection(app, ids, origin, version);
+      const receipt = await update(app, "purge", { id: entry.recycle.recycle_id });
       if (receipt && canReportOwnDialog(version)) show(`已彻底删除 ${receipt.purged} 项。`);
     },
   });
+}
+
+async function purgeSelection(app, ids, origin, version) {
+  let purged = 0, remaining = ids.length, failure;
+  for (const id of ids) {
+    if (target !== origin) return;
+    try { purged += (await api("purge", { id }, origin)).purged; }
+    catch (error) {
+      if (error.status !== 404) { failure = error; break; }
+    }
+    --remaining;
+  }
+  if (target !== origin) return;
+  if (failure?.status !== 401) await app.load(false, null);
+  if (target !== origin || !canReportOwnDialog(version)) return;
+  const message = failure ? `已彻底删除 ${purged} 项，剩余 ${remaining} 项未确认。${failure.message}` : `已彻底删除 ${purged} 项。`;
+  if (failure && version === getDialogVersion()) dialog("清理未完成", [create("p", message)], { dismiss: "关闭" });
+  else show(message, Boolean(failure));
 }
 
 export function connect(app, server = app.state.server) {

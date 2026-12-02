@@ -77,9 +77,12 @@ impl FolderPath {
         Self("/".into())
     }
 
-    pub fn child(&self, name: &str) -> Result<Self> {
-        validate_component(name)?;
-        Self::parse(format!("{}/{}", self.0.trim_end_matches('/'), name))
+    pub fn child(&self, name: &FileName) -> Result<Self> {
+        let path = format!("{}/{name}", self.0.trim_end_matches('/'));
+        if path.len() > MAX_PATH_BYTES {
+            return Err(Error::InvalidName("invalid folder path".into()));
+        }
+        Ok(Self(path))
     }
 
     pub fn parent(&self) -> Option<Self> {
@@ -210,10 +213,24 @@ mod tests {
             assert!(FileName::parse(file).is_err(), "{file}");
         }
         assert_ne!(FileName::parse("Photo.JPG")?, FileName::parse("photo.jpg")?);
-        assert_eq!(FolderPath::parse("/")?.child("文档")?.as_str(), "/文档");
-        assert!(FolderPath::parse("/")?.child("文档/分支").is_err());
+        let name = FileName::parse("文档")?;
+        assert_eq!(FolderPath::root().child(&name)?.as_str(), "/文档");
+        assert!(FileName::parse("文档/分支").is_err());
         assert!(VersionNum::new(0).is_err());
         assert!(VersionNum::new(u32::MAX)?.next().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn child_counts_the_complete_path_in_utf8_bytes() -> Result<()> {
+        let segment = FileName::parse("文".repeat(85))?;
+        let mut parent = FolderPath::root();
+        for _ in 0..3 {
+            parent = parent.child(&segment)?;
+        }
+        let parent = parent.child(&FileName::parse("a".repeat(252))?)?;
+        assert_eq!(parent.child(&FileName::parse("ab")?)?.as_str().len(), 1024);
+        assert!(parent.child(&FileName::parse("文")?).is_err());
         Ok(())
     }
 }

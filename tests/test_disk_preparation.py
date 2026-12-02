@@ -10,7 +10,7 @@ from unittest import TestCase, skipUnless
 from zipfile import ZipFile
 
 from behavior_support import tracing_available
-from smoke import PREPARE, SERVER, Test
+from smoke import PREPARE, SERVER, Test, open_database, upload_headers
 from workspace_selection import ui
 
 
@@ -110,6 +110,73 @@ class DiskPreparation(TestCase):
         self.assertEqual([entry["name"] for entry in entries], ["fresh.txt"])
         payload = t.http("GET", f"/containers/{entries[0]['container_id']}/versions/1/payload", 200)[0]
         self.assertEqual(payload, b"ready data")
+
+    def test_sync_disks_uses_one_final_inventory_when_a_disk_leaves_and_another_arrives(self):
+        t = self.zxs
+        t.start()
+        t.login_session()
+        saved, _ = t.http("POST", "/containers", 201, b"kept",
+                          upload_headers({"folder": "/disk1", "name": "kept.txt"}))
+        t.stop()
+        cfg = t.data / ".zxs/config.toml"
+        previous_config = cfg.read_bytes()
+        index = t.data / ".zxs/index.sqlite"
+        with open_database(index) as db:
+            previous_snapshot = db.execute("SELECT snapshot FROM online_disks").fetchone()
+        (t.data / "disk2").rename(t.root / "detached")
+        ready = t.data / "ready"
+        ready.mkdir()
+        (ready / "incoming.txt").write_bytes(b"incoming")
+        t.local(PREPARE, ["prepare", ready])
+        version = ready / "incoming.txt/v000001"
+        hidden = version.rename(t.root / "missing-version")
+        t.local(SERVER, ["--data-dir", t.data, "sync-disks"], expected=1)
+        self.assertEqual(cfg.read_bytes(), previous_config)
+        with open_database(index) as db:
+            self.assertEqual(db.execute("SELECT snapshot FROM online_disks").fetchone(), previous_snapshot)
+            self.assertEqual(db.execute("SELECT path FROM folders WHERE path='/disk2'").fetchone(), ("/disk2",))
+        hidden.rename(version)
+
+        if tracing_available():
+            trace = t.root / "sync-disks.trace"
+            result = t.local("strace", ["-f", "-s", "1024", "-e", "trace=openat", "-o", trace,
+                                        SERVER, "--data-dir", t.data, "sync-disks"])
+            metadata = t.path(saved["container"]) / "v000001/.zxs"
+            self.assertEqual(trace.read_text().count(f'"{metadata}"'), 1)
+        else:
+            result = t.offline("sync-disks")
+        self.assertIn("Disk registrations updated", result)
+        t.start()
+        t.login_session()
+        folders = t.http("GET", "/folders?folder=/", 200)[0]["folders"]
+        self.assertEqual({row["folder"] for row in folders}, {"/disk1", "/ready"})
+        self.assertEqual(t.http("GET", "/containers?folder=/disk1", 200)[0]["containers"], [saved["container"]])
+        incoming, = t.http("GET", "/containers?folder=/ready", 200)[0]["containers"]
+        self.assertEqual(t.http("GET", f"/containers/{incoming['container_id']}/versions/1/payload", 200)[0],
+                         b"incoming")
+
+    def test_sync_disks_keeps_registrations_and_dirty_marker_until_the_required_disk_returns(self):
+        t = self.zxs
+        added = t.data / "incoming"
+        added.mkdir()
+        t.prepare_disk(added, "data")
+        config = t.data / ".zxs/config.toml"
+        previous = config.read_bytes()
+        dirty = t.mark_dirty(t.data / "disk2")
+        saved_marker = dirty.read_bytes()
+        detached = (t.data / "disk2").rename(t.root / "detached")
+        failed = run([SERVER, "--data-dir", t.data, "sync-disks"], env=t.env,
+                     capture_output=True, text=True, timeout=60)
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("reconnect disk", failed.stderr)
+        self.assertEqual(dirty.read_bytes(), saved_marker)
+        self.assertEqual(config.read_bytes(), previous)
+        detached.rename(t.data / "disk2")
+        self.assertIn("Disk registrations updated", t.offline("sync-disks"))
+        self.assertFalse(dirty.exists())
+        dirty = t.mark_dirty(t.data / "disk1")
+        self.assertIn("No new disks to register", t.offline("sync-disks"))
+        self.assertFalse(dirty.exists())
 
     def test_manifest_named_directory_can_be_searched_and_committed_from_its_parent(self):
         t = self.zxs
@@ -366,6 +433,7 @@ class DiskPreparation(TestCase):
         t.start()
         t.login_session()
         t.cli(t.a, "login", t.endpoint)
+        t.make_folders(f"/{mount}/{parent}")
         for length in (1024, 1025):
             with self.subTest(length=length):
                 leaf = "p" * (length - len(prefix.encode()) - 4) + ".zip"

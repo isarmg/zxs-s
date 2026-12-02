@@ -32,6 +32,7 @@ class ScopedSync(ServerCase):
         orphan.write_bytes(b"locally edited content")
         t.http("DELETE", f"/containers/{ids['recycled.txt']}", 200)
         t.http("DELETE", f"/containers/{ids['outside.txt']}", 200)
+        t.make_folders("/disk1/moved")
         t.http("PATCH", f"/containers/{ids['moved.txt']}", 200,
                {"expected_path": f"{scope}/moved.txt", "folder": "/disk1/moved"})
 
@@ -175,6 +176,7 @@ class ScopedSync(ServerCase):
             recycled, _ = t.http("DELETE", f"/containers/{cid}", 200)
             self.assertEqual(t.cli(t.b, "sync")["remote_missing"], [old_path])
             rid = recycled["recycle"]["recycle_id"]
+            t.make_folders(destination)
             restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": destination})
             new_id = restored["container_id"]
             self.assertNotEqual(new_id, cid)
@@ -339,6 +341,7 @@ class ScopedSync(ServerCase):
                         self.assertEqual([row["folder"] for row in json.loads(body)["folders"]], [late])
                         t.http("PATCH", f"/containers/{holder}", 200,
                                {"expected_path": f"{scope}/middle", "folder": late})
+                        t.make_folders(parent)
                         t.http("PATCH", f"/containers/{child}", 200,
                                {"expected_path": f"{scope}/a-child.txt", "folder": parent})
                         moved = True
@@ -591,6 +594,7 @@ class ScopedSync(ServerCase):
             t.cli(t.b, "login", endpoint)
             t.cli(t.b, "checkout", cid)
             self.assertEqual(original.read_bytes(), b"current")
+            t.make_folders(new_folder)
             t.http("PATCH", f"/containers/{cid}", 200,
                    {"expected_path": f"{old_folder}/{name}", "folder": new_folder})
             destination.parent.mkdir(parents=True)
@@ -647,6 +651,7 @@ class ScopedSync(ServerCase):
         backup = t.cli(t.b, "checkout", moving, "--backup")["backup"]
         explicit = Path(backup).relative_to(t.b)
         self.assertEqual((t.b / explicit).read_bytes(), b"my first draft")
+        t.make_folders(target)
         t.http("PATCH", f"/containers/{moving}", 200, {"expected_path": f"{source}/report.txt", "folder": target})
         self.append(moving, 1, b"remote v2")
         self.append(ready, 1, b"ready v2")

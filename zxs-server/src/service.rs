@@ -25,7 +25,7 @@ use crate::{
         sort_tags,
     },
     store::{
-        Config, StageGuard, Store,
+        Config, DiskKind, StageGuard, Store,
         db::{self, Db},
     },
 };
@@ -51,16 +51,18 @@ pub struct State {
     _disk_lock: File,
 }
 
-impl State {
-    pub fn initialize(mut store: Store, mut config: Config, lock: File) -> Result<()> {
-        store.extend_registrations(&mut config)?;
-        store.bind_online(&config)?;
-        let state = Self::open(store, config, lock, true)?;
-        state.store.save_config(&state.config)
+pub fn sync_disks(mut store: Store, mut config: Config, _lock: File) -> Result<bool> {
+    let added = store.extend_registrations(&mut config)?;
+    store.bind_online(&config)?;
+    open_index(&store, added)?;
+    if added {
+        store.save_config(&config)?;
     }
+    Ok(added)
+}
 
+impl State {
     pub fn open(store: Store, config: Config, lock: File, rebuild: bool) -> Result<Self> {
-        store.prepare()?;
         let db = open_index(&store, rebuild)?;
         Ok(Self {
             store,
@@ -77,18 +79,6 @@ impl State {
         })
     }
 
-    pub fn sync_disks(mut self) -> Result<bool> {
-        if !self.store.extend_registrations(&mut self.config)? {
-            return Ok(false);
-        }
-        self.store.bind_online(&self.config)?;
-        self.store.prepare()?;
-        drop(self.db);
-        open_index(&self.store, true)?;
-        self.store.save_config(&self.config)?;
-        Ok(true)
-    }
-
     pub async fn freeze_slot(&self) -> Result<OwnedSemaphorePermit> {
         Arc::clone(&self.freeze_jobs)
             .acquire_owned()
@@ -96,13 +86,17 @@ impl State {
             .map_err(|_| Error::Recovery)
     }
 
-    pub async fn transfer(&self, download_size: Option<u64>) -> Result<OwnedSemaphorePermit> {
+    pub fn transfer_slots(&self, download_size: Option<u64>) -> Arc<Semaphore> {
         let permits = if download_size.is_some_and(|size| size <= 64 * 1024) {
             &self.short_reads
         } else {
             &self.transfers
         };
         Arc::clone(permits)
+    }
+
+    pub async fn transfer(&self, download_size: Option<u64>) -> Result<OwnedSemaphorePermit> {
+        self.transfer_slots(download_size)
             .acquire_owned()
             .await
             .map_err(|_| Error::Recovery)
@@ -135,29 +129,9 @@ impl State {
     }
 
     fn lock_resources(&self, resources: &[Resource<'_>]) -> Result<ResourceGuard<'_>> {
-        let mut ancestors = Vec::new();
-        loop {
-            let keys = resources
-                .iter()
-                .copied()
-                .chain(ancestors.iter().map(Resource::Path));
-            let guard = self.writes.lock(keys)?;
-            self.healthy()?;
-            // Two independent files may both need to create the same absent directory.
-            let previous = ancestors.len();
-            for resource in resources {
-                if let Resource::Target(path) = resource
-                    && let Some(missing) = self.db.missing_parent(path)?
-                    && !ancestors.contains(&missing)
-                {
-                    ancestors.push(missing);
-                }
-            }
-            if ancestors.len() == previous {
-                return Ok(guard);
-            }
-            // Reacquire the whole set together; never wait with a partial set held.
-        }
+        let guard = self.writes.lock(resources.iter().copied())?;
+        self.healthy()?;
+        Ok(guard)
     }
 
     fn locked_container(&self, id: &ContainerId) -> Result<(Container, ResourceGuard<'_>)> {
@@ -171,7 +145,7 @@ impl State {
         location: impl Fn(&T) -> (&FolderPath, &FileName),
     ) -> Result<(T, ResourceGuard<'_>)> {
         let (value, (), guard) = self.lock_at(lookup, location, |folder, name| {
-            let path = folder.child(name.as_str())?;
+            let path = folder.child(name)?;
             let guard = self.lock_resources(&[Resource::Container(id), Resource::Path(&path)])?;
             Ok(((), guard))
         })?;
@@ -203,24 +177,42 @@ impl State {
             .ok_or(Error::Missing("container not found"))
     }
 
+    fn require_parent(&self, folder: &FolderPath) -> Result<()> {
+        let disk = self.store.paths.data_disk(folder)?;
+        self.store.require_disk(DiskKind::Data, &disk)?;
+        match self.db.require_parent(folder) {
+            Ok(()) => self.store.require_folder_on_disk(folder),
+            Err(Error::Missing(_)) => {
+                // A missing suffix can sit below an unindexed container, file or physical alias.
+                for path in std::iter::successors(Some(folder.clone()), FolderPath::parent) {
+                    match self.store.require_folder_on_disk(&path) {
+                        Ok(()) if self.db.has_folder(&path)? => break,
+                        Ok(()) => {
+                            return Err(Error::TargetOccupied(format!(
+                                "target folder already exists on disk: {path}"
+                            )));
+                        }
+                        Err(Error::Missing(_)) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                Err(Error::Missing("folder not found"))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn available(
         &self,
         target: (&FolderPath, &FileName),
         previous: Option<&Container>,
-        require_folder: bool,
     ) -> Result<()> {
-        self.store.paths.data_disk(target.0)?;
-        let missing = self.db.check_container(
-            target,
-            previous.map(|container| &container.id),
-            require_folder,
-        )?;
-        if require_folder {
-            self.store.require_folder_on_disk(target.0)?;
-        }
+        self.require_parent(target.0)?;
+        self.db
+            .check_container(target, previous.map(|container| &container.id))?;
         if previous.is_none_or(|container| (&container.folder, &container.name) != target) {
             self.store
-                .require_vacant_target(&target.0.child(target.1.as_str())?, missing.as_ref())?;
+                .require_vacant_target(&target.0.child(target.1)?)?;
         }
         Ok(())
     }
@@ -263,7 +255,8 @@ fn new_container_id() -> Result<ContainerId> {
     ContainerId::parse(hex(bytes))
 }
 
-fn open_index(store: &Store, rebuild: bool) -> Result<Db> {
+pub fn open_index(store: &Store, rebuild: bool) -> Result<Db> {
+    store.prepare()?;
     let recover = || {
         let (db, missing) = Db::open(&store.paths.index())?;
         publication::recover(store, &db, rebuild || missing, !missing)?;
@@ -290,7 +283,7 @@ mod tests {
 
     use crate::test_support::{TestDir, prepare_disk};
 
-    use super::{Db, Error, FolderPath, Result, State, open_index};
+    use super::{Db, Error, FolderPath, Result, open_index, sync_disks};
 
     #[test]
     fn rebuilding_replaces_a_corrupt_disposable_index() -> Result<()> {
@@ -331,8 +324,7 @@ mod tests {
         let added = FolderPath::parse("/disk2/added")?;
         prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
         fs::create_dir(store.paths.folder(&added))?;
-        let state = State::open(store.clone(), config, store.lock()?, false)?;
-        assert!(state.sync_disks()?);
+        assert!(sync_disks(store.clone(), config, store.lock()?)?);
         assert_eq!(store.config()?.data_disks[1].name.as_str(), "disk2");
         let (db, _) = Db::open(&store.paths.index())?;
         assert!(db.has_folder(&existing)?);

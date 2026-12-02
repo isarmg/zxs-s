@@ -4,11 +4,11 @@ use serde::Serialize;
 
 use crate::{
     domain::{
-        Blake3Hash, CommitTarget, ConflictReason, ContainerId, ContentHashes, MemberHashes,
-        NewVersion, Stamp, Status,
+        Blake3Hash, CommitTarget, ConflictReason, ContainerId, ContentHashes, InterruptedCheckout,
+        MemberHashes, NewVersion, Stamp, Status,
     },
     store::layout::{TempDir, stamp},
-    transport::UploadFile,
+    transport::{KnownFolders, UploadFile},
 };
 
 use super::{
@@ -75,6 +75,7 @@ impl Contents {
 
 struct CommitJob<'a> {
     remote: &'a Remote,
+    checkouts: &'a [InterruptedCheckout],
     contents: &'a Contents,
     local: &'a LocalPath,
     prior: Option<&'a Track>,
@@ -98,7 +99,14 @@ impl Workspace {
     /// # Errors
     /// Returns an error if preparation, upload, tracking, or the selected conflict resolution fails.
     pub fn commit(&self, remote: &Remote, request: &CommitRequest) -> Result<CommitOutcome> {
-        self.commit_entry(remote, request, None)
+        self.commit_entry(
+            remote,
+            request,
+            None,
+            &self.db.all_checkouts()?,
+            &mut KnownFolders::default(),
+            |track| remote.summary(&track.container_id),
+        )
     }
 
     fn commit_entry(
@@ -106,6 +114,9 @@ impl Workspace {
         remote: &Remote,
         request: &CommitRequest,
         scanned: Option<&Status>,
+        checkouts: &[InterruptedCheckout],
+        folders: &mut KnownFolders,
+        summary: impl FnOnce(&Track) -> Result<Container>,
     ) -> Result<CommitOutcome> {
         let local = scanned.map_or_else(
             || self.layout.local(&request.path),
@@ -113,7 +124,8 @@ impl Workspace {
         )?;
         let path = self.layout.path(&local)?;
         self.require_outside_bundle(local.parent().as_ref())?;
-        let tracked = self.commit_track(remote, &local, request.expected_container.as_ref())?;
+        let expected = request.expected_container.as_ref();
+        let tracked = self.commit_track(remote, &local, expected, checkouts, summary)?;
         let choice = request.on_conflict;
         let save_as = matches!(choice, ConflictChoice::New);
         if save_as && request.name.is_none() && request.folder.is_none() {
@@ -149,6 +161,7 @@ impl Workspace {
         let contents = self.prepare(&path, &local, scanned.is_none().then_some(remote), prior)?;
         let mut job = CommitJob {
             remote,
+            checkouts,
             contents: &contents,
             local: &local,
             prior,
@@ -173,6 +186,14 @@ impl Workspace {
             )
         {
             return self.handle_conflict(&mut job, request, &target, None, false);
+        }
+        if let Target::New(new) = &target {
+            crate::domain::validate_tags(&new.tags)?;
+            new.folder.child(&new.name)?;
+            if let Some((_, original)) = &tracked {
+                folders.remember(original.folder.clone());
+            }
+            folders.ensure(remote, &new.folder)?;
         }
         match self.send(&mut job, &target) {
             Err(error)
@@ -206,6 +227,8 @@ impl Workspace {
         remote: &Remote,
         local: &LocalPath,
         expected: Option<&CommitTarget>,
+        checkouts: &[InterruptedCheckout],
+        summary: impl FnOnce(&Track) -> Result<Container>,
     ) -> Result<Option<(Track, Container)>> {
         let expected_id = match expected {
             Some(CommitTarget::Tracked(id) | CommitTarget::At { tracked: id, .. }) => Some(id),
@@ -215,7 +238,7 @@ impl Workspace {
         if matches!(expected, Some(CommitTarget::SameName { .. })) && track.is_some() {
             return Err(invalid("本地追踪对象已更换，请刷新工作区后重试"));
         }
-        if self.db.all_checkouts()?.iter().any(|entry| {
+        if checkouts.iter().any(|entry| {
             *local == entry.path
                 || local.below(&entry.path)
                 || entry.path.below(local)
@@ -228,7 +251,8 @@ impl Workspace {
         let Some(mut track) = track else {
             return Ok(None);
         };
-        match self.tracked_container(remote, &mut track) {
+        let summary = summary(&track);
+        match self.bind_tracked_summary(remote, &mut track, summary) {
             Err(Error::Remote { status: 404, .. }) => Err(self.mark_missing(local)?),
             result => Ok(Some((track, result?))),
         }
@@ -387,10 +411,5 @@ fn new_container(
     let tags = original
         .filter(|_| request.tags.is_empty())
         .map_or_else(|| request.tags.clone(), |entry| entry.tags.clone());
-    Ok(NewContainer {
-        folder,
-        name,
-        tags,
-        require_folder: false,
-    })
+    Ok(NewContainer { folder, name, tags })
 }

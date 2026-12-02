@@ -136,6 +136,10 @@ impl Db {
         self.all("SELECT data FROM tracks ORDER BY key", [])
     }
 
+    pub fn has_tracks(&self) -> Result<bool> {
+        Ok(self.0.prepare("SELECT 1 FROM tracks")?.exists([])?)
+    }
+
     pub fn tracks_in(&self, directory: &LocalPath) -> Result<Vec<Track>> {
         self.in_directory(directory, "data")
     }

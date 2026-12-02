@@ -1,12 +1,10 @@
-use std::{collections::HashMap, fs, path::PathBuf};
+use std::{fs, path::PathBuf};
 
 use rusqlite::{Connection, OpenFlags, Row, Transaction};
 
 use super::{Db, REBUILD_SCHEMA, rows, write_index};
 use crate::{
-    domain::{
-        DiskName, Error, FileName, FolderPath, RecycleId, RecycleInfo, Recycled, Result, VersionNum,
-    },
+    domain::{DiskName, Error, FileName, FolderPath, RecycleId, RecycleInfo, Result, VersionNum},
     store::{DiskKind, Layout, fs_ops::container_meta},
 };
 
@@ -34,12 +32,6 @@ impl Db {
             writer.execute_batch("DETACH DATABASE previous;")
         });
         result.and(detached.map_err(Error::from))
-    }
-
-    pub fn check_purge(&self, paths: &Layout, planned: &HashMap<PathBuf, Recycled>) -> Result<()> {
-        check_archives(paths, &*self.read()?, INDEXED_ARCHIVES, |batch| {
-            ensure(planned.contains_key(&batch), batch)
-        })
     }
 }
 
@@ -83,9 +75,9 @@ fn compare_indexed_paths(paths: &Layout, index: &Connection, audit: Audit) -> Re
     let mut versions = index.prepare(versions)?;
     let rows = versions.query_and_then([], |row| check_version(paths, row, audit))?;
     rows.collect::<Result<()>>()?;
-    check_archives(paths, index, archives, |batch| {
-        check_path(Layout::metadata(&batch), audit, fs::Metadata::is_file)
-    })
+    let mut archives = index.prepare(archives)?;
+    let rows = archives.query_and_then([], |row| check_archive(paths, row, audit))?;
+    rows.collect()
 }
 
 fn check_version(paths: &Layout, row: &Row<'_>, audit: Audit) -> Result<()> {
@@ -103,25 +95,17 @@ fn check_version(paths: &Layout, row: &Row<'_>, audit: Audit) -> Result<()> {
     check_path(version, audit, fs::Metadata::is_dir)
 }
 
-fn check_archives(
-    paths: &Layout,
-    index: &Connection,
-    sql: &str,
-    check: impl Fn(PathBuf) -> Result<()>,
-) -> Result<()> {
-    let mut query = index.prepare(sql)?;
-    let rows = query.query_and_then([], |row| {
-        let disk = DiskName::parse(row.get::<_, String>(2)?)?;
-        if !paths.is_online(DiskKind::Recycle, &disk) {
-            return Ok(());
-        }
-        let recycle = RecycleInfo {
-            recycle_id: RecycleId::parse(row.get::<_, String>(0)?)?,
-            recycled_at: row.get(1)?,
-        };
-        check(paths.recycle_batch(&disk, &recycle))
-    })?;
-    rows.collect()
+fn check_archive(paths: &Layout, row: &Row<'_>, audit: Audit) -> Result<()> {
+    let disk = DiskName::parse(row.get::<_, String>(2)?)?;
+    if !paths.is_online(DiskKind::Recycle, &disk) {
+        return Ok(());
+    }
+    let recycle = RecycleInfo {
+        recycle_id: RecycleId::parse(row.get::<_, String>(0)?)?,
+        recycled_at: row.get(1)?,
+    };
+    let batch = paths.recycle_batch(&disk, &recycle);
+    check_path(Layout::metadata(&batch), audit, fs::Metadata::is_file)
 }
 
 fn check_path(path: PathBuf, audit: Audit, matches: fn(&fs::Metadata) -> bool) -> Result<()> {

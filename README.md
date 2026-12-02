@@ -22,7 +22,9 @@
 
 上表提供 `v0.2.0` 的固定下载链接。磁盘准备工具有 Linux x86_64、Windows x64 和 macOS ARM64 免安装包。 [所有版本](https://github.com/isarmg/zxs-s/releases) · [v0.2.0 校验清单](https://github.com/isarmg/zxs-s/releases/download/v0.2.0/SHA256SUMS) · [下载磁盘准备工具](https://github.com/isarmg/zxs-s/releases/tag/prepare-v0.1.7)
 
-升级到 v0.2.0 时请一并更新服务端和桌面客户端。自建客户端移动或重命名文件时须携带用户确认的完整原路径。 [升级说明与 HTTP 契约][manual]
+升级到 v0.2.0 时请一并更新服务端和桌面客户端。自建客户端移动或重命名文件时须携带用户确认的完整原路径。 [v0.2.0 使用手册](https://github.com/isarmg/zxs-s/blob/v0.2.0/docs/manual.md) · [当前源码的 HTTP 契约][manual]
+
+存量库切换到当前源码时，先用原程序完成事务恢复并正常停机，再用新版运行一次 `zxs --data-dir <数据目录> rebuild-index` 后启动，并更新桌面客户端。 [存量库升级说明][manual]
 
 ## 快速开始
 

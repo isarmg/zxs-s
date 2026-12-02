@@ -20,7 +20,7 @@ impl State {
         let tx = new_tx_id()?;
         self.healthy()?;
         let before = self.container(id)?;
-        let path = before.folder.child(before.name.as_str())?;
+        let path = before.folder.child(&before.name)?;
         let lock = self.writes.freeze(&path, FolderOperation::Prune)?;
         self.publish(
             lock,
@@ -36,7 +36,7 @@ impl State {
                 }
                 let current = self.store.retained(&c)?;
                 if current == first {
-                    return Ok(((), Vec::new()));
+                    return Ok(((), None));
                 }
                 if current != request.expected_first {
                     return Err(Error::VersionChanged("retained boundary changed".into()));
@@ -108,7 +108,7 @@ mod tests {
             folder: FolderPath::parse("/disk1/pending")?,
         };
         let tx = super::new_tx_id()?;
-        store.start(&tx, &change)?;
+        store.mark_dirty(&tx, &store.publication_disks(&change)?)?;
         assert!(
             matches!(verify(&store), Err(Error::Invalid(message)) if message.contains("rebuild-index"))
         );

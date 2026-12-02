@@ -100,16 +100,13 @@ pub struct NewContainer {
     pub name: FileName,
     #[serde(default)]
     pub tags: Vec<TagName>,
-    #[serde(default)]
-    pub require_folder: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewVersion {
     pub expected_version: VersionNum,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected_path: Option<FolderPath>,
+    pub expected_path: FolderPath,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -258,20 +255,6 @@ pub struct Session {
     pub token: SessionToken,
 }
 
-pub enum Purge {
-    One(Box<Recycled>),
-    All(Vec<Recycled>),
-}
-
-impl Purge {
-    pub fn entries(&self) -> &[Recycled] {
-        match self {
-            Self::One(entry) => std::slice::from_ref(entry),
-            Self::All(entries) => entries,
-        }
-    }
-}
-
 pub enum Change {
     Publish {
         commit: Box<Commit>,
@@ -304,7 +287,7 @@ pub enum Change {
     DeleteFolder {
         folder: FolderPath,
     },
-    Purge(Purge),
+    Purge(Recycled),
 }
 
 #[cfg(test)]

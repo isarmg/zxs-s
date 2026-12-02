@@ -39,52 +39,59 @@ impl Store {
     }
 
     pub fn dirty_disks(&self) -> Result<Option<Vec<DiskId>>> {
-        let mut dirty = None;
+        let mut dirty = BTreeSet::new();
         let inflight = self.paths.inflight();
         if !inflight.try_exists()? {
             return Ok(None);
         }
         for path in entries(&inflight)? {
-            match path.extension().and_then(OsStr::to_str) {
-                None if path.file_name() == Some(OsStr::new("dirty")) => {}
-                Some("dirty") => {
-                    TxId::parse(path.file_stem().and_then(OsStr::to_str).unwrap_or(""))?;
-                }
-                Some("tmp") => continue,
-                Some("json" | "items") => {
-                    return Err(invalid(
-                        "unfinished legacy transaction: run the previous server's rebuild-index before upgrading",
-                    ));
-                }
-                _ => {
-                    return Err(invalid(format!(
-                        "unexpected transaction file {}",
-                        path.display()
-                    )));
-                }
+            if path.extension() == Some(OsStr::new("tmp")) {
+                continue;
             }
-            dirty
-                .get_or_insert_with(BTreeSet::new)
-                .extend(read_json::<Vec<DiskId>>(&path)?);
+            let tx = path
+                .file_name()
+                .and_then(OsStr::to_str)
+                .and_then(|name| name.strip_suffix(".dirty"));
+            if tx.is_none_or(|id| TxId::parse(id).is_err()) {
+                return Err(invalid(format!(
+                    "unexpected transaction file {} (expected <tx_id>.dirty). Preserve it and use the server version that created it for recovery",
+                    path.display()
+                )));
+            }
+            let disks: Vec<DiskId> = read_json(&path)?;
+            if disks.is_empty() {
+                return Err(invalid(format!(
+                    "transaction file {} lists no disks",
+                    path.display()
+                )));
+            }
+            dirty.extend(disks);
         }
-        Ok(dirty.map(|ids| ids.into_iter().collect()))
+        Ok((!dirty.is_empty()).then(|| dirty.into_iter().collect()))
     }
 
     pub fn retained(&self, c: &Container) -> Result<VersionNum> {
+        self.require_disk(DiskKind::Data, &c.folder.disk()?)?;
         Ok(require_container(&self.paths.container(c), &c.id)?.first_retained_version)
     }
 
     pub fn prepare_publication(&self, tx: &TxId, change: &Change) -> Result<()> {
         let (c, first) = match change {
             Change::Publish { commit } if commit.version.number != VersionNum::FIRST => {
-                (&commit.container, self.retained(&commit.container)?)
+                let c = &commit.container;
+                let old = require_container(&self.paths.container(c), &c.id)?;
+                if commit.version.number != old.latest_version.next()? {
+                    return Err(Error::Recovery);
+                }
+                (c, old.first_retained_version)
             }
             Change::Patch {
                 previous,
                 container,
                 staged: false,
             } => {
-                let first = self.retained(previous)?;
+                let first = require_container(&self.paths.container(previous), &previous.id)?
+                    .first_retained_version;
                 if previous.tags == container.tags {
                     return Ok(());
                 }
@@ -100,59 +107,55 @@ impl Store {
         write_staged_json(&self.pointer_temp(&disk, tx), &c.metadata(first))
     }
 
-    pub fn start(&self, tx: &TxId, change: &Change) -> Result<()> {
+    pub fn publication_disks(&self, change: &Change) -> Result<BTreeSet<DiskId>> {
+        use DiskKind::{Data, Recycle};
+
         let mut disks = BTreeSet::new();
         let mut add = |kind, name: &DiskName| {
-            let group = match kind {
-                DiskKind::Data => &self.paths.data_disks,
-                DiskKind::Recycle => &self.paths.recycle_disks,
-            };
-            let disk = group
-                .iter()
-                .find(|d| &d.name == name)
-                .ok_or(Error::Recovery)?;
+            let disk = self
+                .paths
+                .online_disk(kind, name)
+                .ok_or_else(|| Error::DiskUnavailable(name.clone()))?;
             if disks.insert(disk.disk_id.clone()) {
-                self.check_disk(kind, disk)?;
+                self.check_online_disk(kind, disk)?;
             }
             Ok::<_, Error>(())
         };
-        let data = DiskKind::Data;
-        let recycle = DiskKind::Recycle;
         match change {
-            Change::Publish { commit } => add(data, &commit.container.folder.disk()?)?,
+            Change::Publish { commit } => add(Data, &commit.container.folder.disk()?)?,
             Change::Patch {
                 previous,
                 container,
                 ..
             } => {
-                add(data, &previous.folder.disk()?)?;
-                add(data, &container.folder.disk()?)?;
+                add(Data, &previous.folder.disk()?)?;
+                add(Data, &container.folder.disk()?)?;
             }
             Change::Restore { detail, entry } => {
-                add(data, &detail.container.folder.disk()?)?;
-                add(recycle, &entry.recycle_disk)?;
+                add(Data, &detail.container.folder.disk()?)?;
+                add(Recycle, &entry.recycle_disk)?;
             }
             Change::CreateFolder { folder } | Change::DeleteFolder { folder } => {
-                add(data, &folder.disk()?)?;
+                add(Data, &folder.disk()?)?;
             }
             Change::Recycle { source, entries } => {
-                add(data, &source.disk()?)?;
+                add(Data, &source.disk()?)?;
                 for entry in entries {
-                    add(recycle, &entry.recycle_disk)?;
+                    add(Recycle, &entry.recycle_disk)?;
                 }
             }
-            Change::Prune { container, .. } => add(data, &container.folder.disk()?)?,
+            Change::Prune { container, .. } => add(Data, &container.folder.disk()?)?,
             Change::MoveFolder { from, to, .. } => {
-                add(data, &from.disk()?)?;
-                add(data, &to.disk()?)?;
+                add(Data, &from.disk()?)?;
+                add(Data, &to.disk()?)?;
             }
-            Change::Purge(purge) => {
-                for entry in purge.entries() {
-                    add(recycle, &entry.recycle_disk)?;
-                }
-            }
+            Change::Purge(entry) => add(Recycle, &entry.recycle_disk)?,
         }
-        atomic_json(&self.dirty_path(tx), &disks)
+        Ok(disks)
+    }
+
+    pub fn mark_dirty(&self, tx: &TxId, disks: &BTreeSet<DiskId>) -> Result<()> {
+        atomic_json(&self.dirty_path(tx), disks)
     }
 
     pub fn clean_stages(&self) -> Result<()> {
@@ -175,24 +178,25 @@ impl Store {
         Ok(())
     }
 
-    pub fn apply(&self, tx: &TxId, change: &Change) -> Result<Vec<PathBuf>> {
-        let mut cleanup = Vec::new();
-        match change {
-            Change::Publish { commit } => self.publish(commit, tx)?,
+    pub fn apply(&self, tx: &TxId, change: &Change) -> Result<Option<PathBuf>> {
+        Ok(match change {
+            Change::Publish { commit } => {
+                self.publish(commit, tx)?;
+                None
+            }
             Change::Patch {
                 previous,
                 container,
                 staged,
-            } => cleanup.extend(self.patch(previous, container, tx, *staged)?),
-            Change::Recycle { source, entries } => {
-                cleanup.push(self.apply_archives(source, tx, entries)?);
-            }
+            } => self.patch(previous, container, tx, *staged)?,
+            Change::Recycle { source, entries } => Some(self.apply_archives(source, tx, entries)?),
             Change::Restore { detail, entry } => {
-                return self.install_restore(&detail.container, entry, tx);
+                Some(self.install_restore(&detail.container, entry, tx)?)
             }
-            Change::Purge(purge) => return self.move_recycle_batches(tx, purge.entries(), false),
+            Change::Purge(entry) => Some(self.detach_archive(entry, tx)?),
             Change::CreateFolder { folder } => {
                 mkdir_new(&self.paths.folder(folder))?;
+                None
             }
             Change::MoveFolder {
                 from,
@@ -200,20 +204,21 @@ impl Store {
                 replacements,
             } => {
                 if replacements.is_some() {
-                    cleanup.push(self.install_move(from, to, tx)?);
+                    Some(self.install_move(from, to, tx)?)
                 } else {
                     self.move_folder(from, to)?;
+                    None
                 }
             }
             Change::DeleteFolder { folder } => {
                 remove_empty_folder(&self.paths.folder(folder))?;
+                None
             }
             Change::Prune {
                 container,
                 first_retained_version,
-            } => cleanup.push(self.apply_prune(container, *first_retained_version, tx)?),
-        }
-        Ok(cleanup)
+            } => Some(self.apply_prune(container, *first_retained_version, tx)?),
+        })
     }
 
     fn install_pointer(&self, path: &Path, c: &Container, tx: &TxId) -> Result<()> {
@@ -260,10 +265,6 @@ impl Store {
         if n == VersionNum::FIRST {
             rename_into(&stage, &path)
         } else {
-            let old = require_container(&path, &c.id)?;
-            if n != old.latest_version.next()? {
-                return Err(Error::Recovery);
-            }
             rename_into(&Layout::version(&stage, n), &Layout::version(&path, n))?;
             self.install_pointer(&path, c, tx)
         }
@@ -277,11 +278,10 @@ impl Store {
         staged: bool,
     ) -> Result<Option<PathBuf>> {
         if staged {
-            let from = previous.folder.child(previous.name.as_str())?;
-            let to = container.folder.child(container.name.as_str())?;
+            let from = previous.folder.child(&previous.name)?;
+            let to = container.folder.child(&container.name)?;
             return Ok(Some(self.install_move(&from, &to, tx)?));
         }
-        self.paths.data_disk(&container.folder)?;
         let source = self.paths.container(previous);
         let target = self.paths.container(container);
         if source == target {
@@ -293,7 +293,6 @@ impl Store {
     }
 
     fn move_folder(&self, from: &FolderPath, to: &FolderPath) -> Result<()> {
-        self.paths.data_disk(to)?;
         rename_into(&self.paths.folder(from), &self.paths.folder(to))
     }
 }

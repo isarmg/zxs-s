@@ -41,6 +41,7 @@ pub struct WorkspaceStatus {
 }
 
 pub(super) struct DirectoryScan {
+    pub(super) checkouts: Vec<InterruptedCheckout>,
     pub(super) status: WorkspaceStatus,
     pub(super) empty_directories: Vec<LocalPath>,
     pub(super) invalid_names: Vec<(String, String)>,
@@ -117,7 +118,7 @@ impl Workspace {
         }
         let tracks = self.db.tracks_in(directory)?;
         let (mut entries, mut links, mut warnings) =
-            inspect::status(self, &tracks, checkouts, (directory, committing))?;
+            inspect::status(self, &tracks, &checkouts, (directory, committing))?;
         // An interrupted checkout hides the old status row but still owns its source.
         let paths = tracks.iter().map(|track| &track.path).chain(
             entries
@@ -138,6 +139,7 @@ impl Workspace {
             .collect();
         invalid_names.sort_unstable();
         Ok(DirectoryScan {
+            checkouts,
             empty_directories: scanner.directories,
             invalid_names,
             status: WorkspaceStatus {
@@ -180,13 +182,13 @@ impl Workspace {
         {
             return self.bundle_contents(&directory, root, children);
         }
-        self.changes(&directory, checkouts)
+        self.changes(&directory, &checkouts)
     }
 
     fn changes(
         &self,
         directory: &LocalPath,
-        checkouts: Vec<InterruptedCheckout>,
+        checkouts: &[InterruptedCheckout],
     ) -> Result<WorkspacePage> {
         let track_paths = self.db.track_paths_in(directory)?;
         let paths = track_paths

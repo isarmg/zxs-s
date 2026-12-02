@@ -74,7 +74,7 @@ impl Db {
         {
             return Err(invalid("cursor does not belong to this directory"));
         }
-        let (limit, read_limit) = page_limits(filter.limit);
+        let (limit, read_limit) = page_limits(filter.limit)?;
         let parameters = params![
             cursor_folder,
             cursor.map_or("", |c| c.name.as_str()),
@@ -151,7 +151,7 @@ impl Db {
     }
 
     pub fn recycle(&self, filter: &RecycleFilter) -> Result<RecyclePage> {
-        let (limit, read_limit) = page_limits(filter.limit);
+        let (limit, read_limit) = page_limits(filter.limit)?;
         let (at, id) = match &filter.cursor {
             Some(cursor) => (
                 i64::try_from(cursor.at).map_err(|_| invalid("invalid recycle cursor time"))?,
@@ -178,7 +178,7 @@ impl Db {
         })
     }
 
-    pub fn check_new_folder(&self, folder: &FolderPath) -> Result<Option<FolderPath>> {
+    pub fn check_new_folder(&self, folder: &FolderPath) -> Result<()> {
         paths::folder_target(&*self.read()?, folder, None)
     }
 
@@ -204,10 +204,11 @@ impl Db {
     }
 }
 
-fn page_limits(requested: Option<u64>) -> (usize, i64) {
-    let requested = requested.unwrap_or(100);
-    let items = usize::try_from(requested).unwrap_or(usize::MAX);
-    // SQLite uses LIMIT -1 when the count cannot be represented by a signed value.
-    let read_limit = i64::try_from(requested.saturating_add(1)).unwrap_or(-1);
-    (items, read_limit)
+fn page_limits(requested: Option<u64>) -> Result<(usize, i64)> {
+    const MAX_PAGE_SIZE: u64 = 256;
+    if requested == Some(0) {
+        return Err(invalid("limit must be positive"));
+    }
+    let items = u16::try_from(requested.unwrap_or(100).min(MAX_PAGE_SIZE)).unwrap_or_default();
+    Ok((usize::from(items), i64::from(items) + 1))
 }

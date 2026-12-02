@@ -125,6 +125,15 @@ impl FolderPath {
         })
     }
 
+    pub(crate) fn within(&self, scope: &Self) -> bool {
+        scope.0 == "/"
+            || self == scope
+            || self
+                .0
+                .strip_prefix(&scope.0)
+                .is_some_and(|tail| tail.starts_with('/'))
+    }
+
     pub(crate) fn root() -> Self {
         Self("/".into())
     }
@@ -138,8 +147,12 @@ impl FolderPath {
         DiskName::parse(self.0[1..].split('/').next().unwrap_or_default())
     }
 
+    pub(crate) fn is_subfolder(&self) -> bool {
+        self.0[1..].contains('/')
+    }
+
     pub(crate) fn require_child(&self) -> Result<()> {
-        if self.parent().is_none_or(|parent| parent == Self::root()) {
+        if !self.is_subfolder() {
             return Err(invalid("此操作只可在数据盘内的子目录执行"));
         }
         Ok(())

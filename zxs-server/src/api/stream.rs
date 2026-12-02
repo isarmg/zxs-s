@@ -1,7 +1,7 @@
 use std::{
     fs::File,
     future::poll_fn,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read},
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -65,7 +65,7 @@ impl Stream for Download {
     }
 }
 
-pub fn download(mut file: File, start: u64, remaining: u64, permit: OwnedSemaphorePermit) -> Body {
+pub fn download(file: File, size: u64, permit: OwnedSemaphorePermit) -> Body {
     let (sender, receiver) = mpsc::channel(1);
     let permit = Arc::new(permit);
     let download = Download {
@@ -74,10 +74,7 @@ pub fn download(mut file: File, start: u64, remaining: u64, permit: OwnedSemapho
     };
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let result = file
-            .seek(SeekFrom::Start(start))
-            .and_then(|_| send_file(file, remaining, &sender));
-        if let Err(error) = result {
+        if let Err(error) = send_file(file, size, &sender) {
             let _ = sender.blocking_send(Err(error));
         }
     });

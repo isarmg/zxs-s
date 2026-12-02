@@ -98,23 +98,25 @@ fn run(args: &Args) -> Result<()> {
         .num_threads(threads)
         .build_global()
         .map_err(|error| Error::Config(error.to_string()))?;
-    store.bind_online(&config)?;
-    // `open` owns the lock, so it is held until the command finishes even if unused.
-    let open = |store, rebuild| State::open(store, config, lock, rebuild);
     match command {
         OnlineCommand::Serve { listen } => {
-            return run_online(open(store, false)?, *listen, threads);
+            store.bind_online(&config)?;
+            return run_online(State::open(store, config, lock, false)?, *listen, threads);
         }
         OnlineCommand::SyncDisks => {
-            if open(store, false)?.sync_disks()? {
+            if service::sync_disks(store, config, lock)? {
                 println!("Disk registrations updated");
             } else {
                 println!("No new disks to register");
             }
         }
-        OnlineCommand::Verify => println!("Verified {} versions", service::verify(&store)?),
+        OnlineCommand::Verify => {
+            store.bind_online(&config)?;
+            println!("Verified {} versions", service::verify(&store)?);
+        }
         OnlineCommand::RebuildIndex => {
-            let _state = open(store, true)?;
+            store.bind_online(&config)?;
+            service::open_index(&store, true)?;
             println!("Index rebuilt");
         }
     }
@@ -158,7 +160,7 @@ fn init(data: &Path, recycle: Option<&Path>) -> Result<()> {
         data_disks: Vec::new(),
         recycle_disks: Vec::new(),
     };
-    State::initialize(store, config, lock)?;
+    service::sync_disks(store, config, lock)?;
     println!("Storage initialized");
     Ok(())
 }

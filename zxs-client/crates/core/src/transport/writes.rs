@@ -104,6 +104,8 @@ fn exact_destination(
 }
 
 impl Remote {
+    /// Uploads a first version into an existing directory.
+    ///
     /// # Errors
     ///
     /// Returns an error if the server rejects the upload or the outcome cannot be confirmed.
@@ -144,6 +146,9 @@ impl Remote {
             return Err(invalid("移动或改名须提供原完整路径，标签须单独更新"));
         }
         validate_tags(patch.tags.iter().flatten())?;
+        if let (Some(from), Some(folder)) = (&patch.expected_path, &patch.folder) {
+            self.prepare_move_parent(from, folder)?;
+        }
         let container = self
             .send_change(Method::PATCH, &format!("/containers/{id}"), Some(patch))
             .and_then(decode)?;
@@ -167,6 +172,7 @@ impl Remote {
     ///
     /// Returns an error if the recycle entry cannot be restored or the outcome is unknown.
     pub fn restore(&self, id: &RecycleId, restore: &Restore) -> Result<Container> {
+        super::KnownFolders::default().ensure(self, &restore.folder)?;
         let container = self
             .send_change(
                 Method::POST,
@@ -190,7 +196,7 @@ impl Remote {
         .map(drop)
     }
 
-    fn send_change<P: Serialize>(
+    pub(super) fn send_change<P: Serialize>(
         &self,
         method: Method,
         path: &str,
@@ -223,21 +229,10 @@ impl Remote {
         self.agent.run(request).map_err(Into::into)
     }
 
-    /// # Errors
-    /// Returns an error if the directory cannot be created.
-    pub fn create_folder(&self, folder: &super::Folder) -> Result<(super::Folder, bool)> {
-        let response = self.send_change(Method::POST, "/folders", Some(folder))?;
-        let created = response.status().as_u16() == 201;
-        let received: super::Folder = decode(response)?;
-        if received.folder != folder.folder {
-            return Err(Error::LocalConflict(
-                "服务器返回的目录与请求目标不一致".into(),
-            ));
-        }
-        Ok((received, created))
-    }
-
     pub(crate) fn move_folder(&self, change: &super::FolderMove) -> Result<super::Folder> {
+        if let Some(parent) = change.to.parent() {
+            self.prepare_move_parent(&change.from, &parent)?;
+        }
         let received: super::Folder = self
             .send_change(Method::PATCH, "/folders", Some(change))
             .and_then(decode)?;
@@ -263,15 +258,45 @@ impl Remote {
 
     /// # Errors
     /// Returns an error if the recycle items cannot be removed or the result cannot be confirmed.
-    pub fn purge(&self, id: Option<&RecycleId>) -> Result<crate::domain::Purged> {
-        let path = id.map_or_else(|| "/recycle".into(), |id| format!("/recycle/{id}"));
-        self.send_change(Method::DELETE, &path, None::<&()>)
-            .and_then(decode)
+    pub fn purge(&self, id: &RecycleId) -> Result<crate::domain::Purged> {
+        let result: crate::domain::Purged = self
+            .send_change(Method::DELETE, &format!("/recycle/{id}"), None::<&()>)
+            .and_then(decode)?;
+        if result.purged != 1 {
+            return Err(invalid("服务器未确认删除该回收项"));
+        }
+        Ok(result)
+    }
+
+    /// # Errors
+    /// Returns a listing error or reports how many selected items were purged before an error.
+    pub fn purge_all(&self) -> Result<crate::domain::Purged> {
+        let ids = self.recycle_ids()?;
+        let mut purged = 0;
+        for (index, id) in ids.iter().enumerate() {
+            match self.purge(id) {
+                Ok(_) => purged += 1,
+                Err(error) if error.status() == 404 => {}
+                Err(error) => {
+                    let remaining = ids.len() - index;
+                    return Err(invalid(format!(
+                        "已彻底删除 {purged} 项，剩余 {remaining} 项未确认。{error}"
+                    )));
+                }
+            }
+        }
+        Ok(crate::domain::Purged { purged })
     }
 
     fn upload(&self, path: &str, params: &impl Serialize, file: &mut UploadFile) -> Result<Commit> {
+        const UPLOAD_PARAMS_LIMIT: usize = 120 * 1024;
         let size = file.size;
         let params = URL_SAFE_NO_PAD.encode(serde_json::to_vec(params)?);
+        if params.len() > UPLOAD_PARAMS_LIMIT {
+            return Err(invalid(
+                "Zxs-Params exceeds 120 KiB after Base64URL encoding",
+            ));
+        }
         let result = self.authorized(Method::POST, path, |request| {
             let request = request
                 .header("zxs-params", &params)

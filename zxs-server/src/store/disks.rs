@@ -93,6 +93,21 @@ impl Store {
         Ok(())
     }
 
+    pub fn require_disk(&self, kind: DiskKind, name: &DiskName) -> Result<()> {
+        let disk = self
+            .paths
+            .online_disk(kind, name)
+            .ok_or_else(|| Error::DiskUnavailable(name.clone()))?;
+        self.check_online_disk(kind, disk)
+    }
+
+    pub(super) fn check_online_disk(&self, kind: DiskKind, disk: &RegisteredDisk) -> Result<()> {
+        self.check_disk(kind, disk).map_err(|error| {
+            tracing::warn!(?kind, disk = %disk.name, %error, "disk is unavailable");
+            Error::DiskUnavailable(disk.name.clone())
+        })
+    }
+
     pub fn extend_registrations(&self, config: &mut Config) -> Result<bool> {
         let data = self.register_disks(DiskKind::Data, &config.data_disks)?;
         let recycle = self.register_disks(DiskKind::Recycle, &config.recycle_disks)?;
@@ -168,8 +183,11 @@ impl Store {
     pub fn recycle_targets(&self) -> Result<RecycleTargets> {
         let mut targets = Vec::new();
         for disk in &self.paths.recycle_disks {
+            if self.check_online_disk(DiskKind::Recycle, disk).is_err() {
+                continue;
+            }
             let path = self.paths.disk_root(DiskKind::Recycle, &disk.name);
-            let stats = rustix::fs::statvfs(&path).map_err(std::io::Error::from)?;
+            let stats = rustix::fs::statvfs(&path).map_err(io::Error::from)?;
             let free = stats.f_bavail.saturating_mul(stats.f_frsize);
             targets.push((disk.name.clone(), free));
         }

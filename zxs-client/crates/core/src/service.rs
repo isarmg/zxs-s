@@ -111,7 +111,17 @@ impl Workspace {
     }
 
     fn tracked_container(&self, remote: &Remote, track: &mut Track) -> Result<Container> {
-        match remote.summary(&track.container_id) {
+        let summary = remote.summary(&track.container_id);
+        self.bind_tracked_summary(remote, track, summary)
+    }
+
+    fn bind_tracked_summary(
+        &self,
+        remote: &Remote,
+        track: &mut Track,
+        summary: Result<Container>,
+    ) -> Result<Container> {
+        match summary {
             Ok(container) => {
                 self.bind_container(remote, &container, (Some(track), None))?;
                 Ok(container)

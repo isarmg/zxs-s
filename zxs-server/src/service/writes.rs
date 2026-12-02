@@ -25,11 +25,8 @@ struct Active {
 #[derive(Clone, Copy)]
 pub(super) enum Resource<'a> {
     Path(&'a FolderPath),
-    Target(&'a FolderPath),
     Container(&'a ContainerId),
     Archive(&'a RecycleId),
-    RecycleBin,
-    ArchiveWrite,
 }
 
 #[derive(PartialEq, Eq)]
@@ -37,18 +34,14 @@ enum Key {
     Path(FolderPath),
     Container(ContainerId),
     Archive(RecycleId),
-    RecycleBin,
-    ArchiveWrite,
 }
 
 impl Resource<'_> {
     fn key(self) -> Key {
         match self {
-            Self::Path(p) | Self::Target(p) => Key::Path(p.clone()),
+            Self::Path(p) => Key::Path(p.clone()),
             Self::Container(id) => Key::Container(id.clone()),
             Self::Archive(id) => Key::Archive(id.clone()),
-            Self::RecycleBin => Key::RecycleBin,
-            Self::ArchiveWrite => Key::ArchiveWrite,
         }
     }
 }
@@ -57,9 +50,6 @@ impl Key {
     fn conflicts(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Path(a), Self::Path(b)) => overlaps(a.as_str(), b.as_str()),
-            (Self::RecycleBin, Self::Archive(_) | Self::ArchiveWrite)
-            | (Self::Archive(_) | Self::ArchiveWrite, Self::RecycleBin) => true,
-            (Self::ArchiveWrite, Self::ArchiveWrite) => false,
             _ => self == other,
         }
     }
@@ -260,7 +250,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use crate::service::new_tx_id;
+    use crate::{domain::FileName, service::new_tx_id};
 
     use super::*;
 
@@ -269,8 +259,8 @@ mod tests {
         use Resource::*;
 
         let parent = FolderPath::parse("/disk/目录")?;
-        let child = parent.child("a")?;
-        let sibling = parent.child("b")?;
+        let child = parent.child(&FileName::parse("a")?)?;
+        let sibling = parent.child(&FileName::parse("b")?)?;
         let neighbor = FolderPath::parse("/disk/目录-old/a")?;
         let id = ContainerId::parse("a".repeat(32))?;
         let archive = RecycleId::parse("a".repeat(32))?;
@@ -280,21 +270,17 @@ mod tests {
         let other_disk = FolderPath::parse("/DATA/foo/bar")?;
         let distinct = FolderPath::parse("/data/Foobar")?;
         for (a, b, conflict) in [
-            (Path(&parent), Target(&child), true),
-            (Target(&mixed), Path(&alias), true),
-            (Target(&mixed), Path(&other_disk), false),
-            (Path(&mixed), Target(&distinct), false),
+            (Path(&parent), Path(&child), true),
+            (Path(&mixed), Path(&alias), true),
+            (Path(&mixed), Path(&other_disk), false),
+            (Path(&mixed), Path(&distinct), false),
             (Path(&parent), Path(&neighbor), false),
-            (Path(&child), Target(&sibling), false),
+            (Path(&child), Path(&sibling), false),
             (Container(&id), Container(&id), true),
             (Container(&id), Archive(&archive), false),
             (Archive(&archive), Archive(&archive), true),
             (Archive(&archive), Archive(&other), false),
-            (RecycleBin, Archive(&archive), true),
-            (RecycleBin, ArchiveWrite, true),
-            (ArchiveWrite, ArchiveWrite, false),
-            (ArchiveWrite, Archive(&archive), false),
-            (RecycleBin, Path(&parent), false),
+            (Archive(&archive), Path(&parent), false),
         ] {
             assert_eq!(a.key().conflicts(&b.key()), conflict);
             assert_eq!(b.key().conflicts(&a.key()), conflict);
@@ -315,11 +301,11 @@ mod tests {
             let (moved, movement) = mpsc::channel();
             let target = &second;
             threads.spawn(move || {
-                let permit = writes.lock([Resource::Container(&id), Resource::Target(target)]);
+                let permit = writes.lock([Resource::Container(&id), Resource::Path(target)]);
                 let _ = moved.send(permit.is_ok());
             });
             let deadline = Instant::now() + timeout;
-            while !writes.held(Resource::Target(target)) {
+            while !writes.held(Resource::Path(target)) {
                 assert!(
                     Instant::now() < deadline,
                     "the move did not queue for its source container"
@@ -328,7 +314,7 @@ mod tests {
             }
             let (done, independent) = mpsc::channel();
             threads.spawn(move || {
-                let permit = writes.lock([Resource::Target(&other)]);
+                let permit = writes.lock([Resource::Path(&other)]);
                 let _ = done.send(permit.is_ok());
             });
             assert_eq!(independent.recv_timeout(timeout), Ok(true));

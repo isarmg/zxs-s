@@ -69,6 +69,9 @@ impl Workspace {
                     "请同步目标文件夹；本地原件保留。".into(),
                 ));
             }
+            if !workspace.db.has_tracks()? {
+                return Ok(());
+            }
             let mut filter = Filter {
                 recursive: true,
                 folder: Some(moved.folder.clone()),

@@ -53,10 +53,10 @@ impl Workspace {
                 );
                 return Err(Error::CommitConflict(message, conflict_target));
             }
-            if self
-                .db
-                .interrupted_checkout(&current.container_id)?
-                .is_some()
+            if job
+                .checkouts
+                .iter()
+                .any(|entry| entry.container_id == current.container_id)
             {
                 return Err(Error::CheckoutInterrupted);
             }

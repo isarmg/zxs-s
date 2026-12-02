@@ -4,9 +4,9 @@ use serde::{Deserialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
 
 use super::{
-    Arc, AxState, Blake3Hash, ContainerId, HeaderMap, Json, METADATA_LIMIT, Path, QueryInput,
-    RecycleId, Response, Result, ResultJson, Shared, StatusCode, VersionNum, blocking,
-    blocking_change, checked, checked_query, header, input_error, invalid, token,
+    Arc, AxState, Blake3Hash, ContainerId, HeaderMap, Json, Path, QueryInput, RecycleId, Response,
+    Result, ResultJson, Shared, StatusCode, VersionNum, blocking, blocking_change, checked,
+    checked_query, header, input_error, invalid, token,
 };
 use crate::{
     domain::{Commit, Container, Patch, Prune, Recycled, Restore},
@@ -87,10 +87,10 @@ pub async fn restore(
 
 pub async fn purge(
     AxState(state): AxState<Shared>,
-    id: Option<Path<RecycleId>>,
+    Path(id): Path<RecycleId>,
 ) -> Result<Json<serde_json::Value>> {
-    let purged = blocking(move || state.purge(id.as_deref())).await?;
-    Ok(Json(serde_json::json!({"purged": purged})))
+    blocking(move || state.purge(&id)).await?;
+    Ok(Json(serde_json::json!({"purged": 1})))
 }
 
 pub async fn upload(
@@ -157,17 +157,16 @@ fn required<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str> {
 }
 
 fn params<T: DeserializeOwned>(headers: &HeaderMap) -> Result<T> {
+    const UPLOAD_PARAMS_LIMIT: usize = 120 * 1024;
     let encoded = required(headers, "zxs-params")?;
-    // Reject oversized input before decoding it, then check the exact decoded size.
-    if encoded.len() > METADATA_LIMIT.div_ceil(3) * 4 {
-        return Err(invalid("Zxs-Params metadata exceeds 1 MiB"));
+    if encoded.len() > UPLOAD_PARAMS_LIMIT {
+        return Err(invalid(
+            "Zxs-Params exceeds 120 KiB after Base64URL encoding",
+        ));
     }
     let bytes = URL_SAFE_NO_PAD
         .decode(encoded)
         .map_err(|_| invalid("invalid Zxs-Params encoding"))?;
-    if bytes.len() > METADATA_LIMIT {
-        return Err(invalid("Zxs-Params metadata exceeds 1 MiB"));
-    }
     serde_json::from_slice(&bytes)
         .map_err(|error| input_error::<serde_json::Error>(&error, format!("Zxs-Params: {error}")))
 }

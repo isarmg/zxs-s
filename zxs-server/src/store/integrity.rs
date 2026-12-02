@@ -1,9 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet},
-    fs::File,
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::{fs::File, io::Read, path::Path};
 
 use crate::domain::{
     BUFFER, ContainerId, ContainerMeta, Detail, DiskName, Error, Recycled, Result, Version,
@@ -33,17 +28,6 @@ impl Store {
         entry.container.tags = sort_tags(entry.container.tags);
         entry.container.latest_blake3 = versions.last().map(|version| version.blake3.clone());
         Ok(entry)
-    }
-
-    pub fn prepare_purge(&self) -> Result<HashMap<PathBuf, Recycled>> {
-        let mut ids = HashSet::new();
-        self.recycle_paths()?
-            .into_iter()
-            .map(|(disk, path)| match self.archive_entry(&disk, &path) {
-                Ok((entry, _)) if ids.insert(entry.recycle.recycle_id.clone()) => Ok((path, entry)),
-                _ => Err(Error::IncompleteHistory(path)),
-            })
-            .collect()
     }
 
     fn archive_entry(&self, disk: &DiskName, batch: &Path) -> Result<(Recycled, ContainerMeta)> {
@@ -105,9 +89,18 @@ pub(super) fn verified_versions(
     if expected.is_some_and(|expected| versions.as_slice() != expected) {
         return Err(Error::IncompleteHistory(path.into()));
     }
+    let largest = versions
+        .iter()
+        .map(|version| version.size)
+        .max()
+        .unwrap_or(0);
+    let capacity = usize::try_from(largest)
+        .unwrap_or(BUFFER)
+        .clamp(8192, BUFFER);
+    let mut buffer = vec![0; capacity];
     for version in &versions {
         let payload = Layout::payload(path, version);
-        let (size, hash) = hash_file(File::open(&payload)?, version.size)?;
+        let (size, hash) = hash_file(File::open(&payload)?, &mut buffer)?;
         if size != version.size || hash.finalize().to_hex().as_str() != version.blake3.as_str() {
             return Err(Error::CorruptPayload(payload));
         }
@@ -115,13 +108,11 @@ pub(super) fn verified_versions(
     Ok(versions)
 }
 
-fn hash_file(mut input: impl Read, size: u64) -> Result<(u64, blake3::Hasher)> {
-    let capacity = usize::try_from(size).unwrap_or(BUFFER).clamp(8192, BUFFER);
-    let mut buffer = vec![0; capacity];
+fn hash_file(mut input: impl Read, buffer: &mut [u8]) -> Result<(u64, blake3::Hasher)> {
     let mut total = 0;
     let mut hasher = blake3::Hasher::new();
     loop {
-        let n = input.read(&mut buffer)?;
+        let n = input.read(buffer)?;
         if n == 0 {
             break;
         }
@@ -129,4 +120,20 @@ fn hash_file(mut input: impl Read, size: u64) -> Result<(u64, blake3::Hasher)> {
         update_hash(&mut hasher, &buffer[..n]);
     }
     Ok((total, hasher))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Result, hash_file};
+
+    #[test]
+    fn reused_buffer_hashes_each_payload_through_eof() -> Result<()> {
+        let mut buffer = [0; 4];
+        for bytes in [b"first payload".as_slice(), b"x", b""] {
+            let (size, hasher) = hash_file(bytes, &mut buffer)?;
+            assert_eq!(size, bytes.len() as u64);
+            assert_eq!(hasher.finalize(), blake3::hash(bytes));
+        }
+        Ok(())
+    }
 }

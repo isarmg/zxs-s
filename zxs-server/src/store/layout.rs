@@ -36,13 +36,15 @@ impl Layout {
     pub fn disk_marker(&self, kind: DiskKind, name: &DiskName) -> PathBuf {
         self.disk_root(kind, name).join(".zxs/disk.toml")
     }
-    /// Whether a registered disk of this kind is currently online.
     pub fn is_online(&self, kind: DiskKind, name: &DiskName) -> bool {
+        self.online_disk(kind, name).is_some()
+    }
+    pub(super) fn online_disk(&self, kind: DiskKind, name: &DiskName) -> Option<&RegisteredDisk> {
         let disks = match kind {
             DiskKind::Data => &self.data_disks,
             DiskKind::Recycle => &self.recycle_disks,
         };
-        disks.iter().any(|disk| &disk.name == name)
+        disks.iter().find(|disk| &disk.name == name)
     }
     pub fn data_disk(&self, folder: &FolderPath) -> Result<DiskName> {
         let name = folder.disk()?;

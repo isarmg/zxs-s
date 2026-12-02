@@ -45,6 +45,32 @@ pub(super) fn restoration_baseline(
 }
 
 impl Workspace {
+    pub(super) fn check_install_target(
+        &self,
+        request: &CheckoutRequest,
+        target: &Selection<'_>,
+        local: &LocalPath,
+        path: &Path,
+    ) -> Result<(Option<PathBuf>, bool)> {
+        self.check_local_target(local, Some(&target.container.container_id))?;
+        let source = target
+            .prior
+            .as_ref()
+            .map(|track| self.layout.path(&track.path))
+            .transpose()?;
+        let permit_untracked = request.choice == Checkout::Backup
+            && request.version.is_none()
+            && request.destination.is_some();
+        if kind(path)?.is_some()
+            && source.as_deref() != Some(path)
+            && target.interrupted.is_none()
+            && !permit_untracked
+        {
+            return Err(occupied_path(path));
+        }
+        Ok((source, permit_untracked))
+    }
+
     pub(super) fn prepare_install(
         &self,
         request: &CheckoutRequest,
@@ -61,20 +87,8 @@ impl Workspace {
             zip_bundle::require_bundle_suffix(target.container.name.as_str())?;
         }
         let path = self.layout.path(&local)?;
-        self.check_local_target(&local, Some(&target.container.container_id))?;
-        let source = prior
-            .map(|track| self.layout.path(&track.path))
-            .transpose()?;
-        let permit_untracked = request.choice == Checkout::Backup
-            && request.version.is_none()
-            && request.destination.is_some();
-        if kind(&path)?.is_some()
-            && source.as_deref() != Some(path.as_path())
-            && target.interrupted.is_none()
-            && !permit_untracked
-        {
-            return Err(occupied_path(&path));
-        }
+        let (source, permit_untracked) =
+            self.check_install_target(request, &target, &local, &path)?;
         let saved_mirror = target.interrupted.as_ref().and_then(|entry| entry.mirrored);
         let mirrored = match saved_mirror.or(prior.map(|track| track.mirrored)) {
             Some(mirrored) => mirrored,

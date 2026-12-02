@@ -88,7 +88,7 @@ class Test:
         assert self.process is None
         disk_ids = [tomllib.loads((disk / ".zxs/disk.toml").read_text())["disk_id"] for disk in disks]
         assert disk_ids and len(set(disk_ids)) == len(disk_ids)
-        marker = self.data / ".zxs/inflight/dirty"
+        marker = self.data / ".zxs/inflight" / (os.urandom(16).hex() + ".dirty")
         with marker.open("x", encoding="utf-8") as record:
             json.dump(disk_ids, record)
         return marker
@@ -104,6 +104,10 @@ class Test:
 
     def start(self):
         log = self.root / "server.log"
+        # Recovery syncs the entire affected filesystem before announcing the listener.
+        pending = self.data / ".zxs/inflight"
+        recovering = any(pending.glob("*.dirty"))
+        timeout = 60 if recovering else 5
         with log.open("ab") as output, log.open("rb") as reader:
             reader.seek(0, os.SEEK_END)
             self.process = subprocess.Popen(
@@ -111,15 +115,21 @@ class Test:
                 stdout=output, stderr=output, env=dict(self.env, NO_COLOR="1"),
             )
             startup = b""
-            for _ in range(200):
-                if self.process.poll() is not None:
-                    break
+            deadline = time.monotonic() + timeout
+            while True:
+                status = self.process.poll()
                 startup += reader.read()
+                if status is not None:
+                    break
                 if listening := LISTENING.search(startup):
                     self.port = int(listening[1])
                     return
+                if time.monotonic() >= deadline:
+                    break
                 time.sleep(.025)
-        raise AssertionError("server did not start\n" + log.read_text(encoding="utf-8"))
+        reason = f"still running after {timeout}s" if status is None else f"exited with status {status}"
+        details = startup.decode("utf-8", errors="replace")
+        raise AssertionError(f"server did not start ({reason})\n{details}")
 
     def stop(self, crash=False):
         if self.process:
@@ -142,12 +152,20 @@ class Test:
             conn.request(method, path, body=body, headers=headers)
             response = conn.getresponse()
             payload = response.read()
-            assert response.status == status, (method, path, status, response.status, payload[:300])
+            expected = (status,) if isinstance(status, int) else status
+            assert response.status in expected, (method, path, status, response.status, payload[:300])
             if method != "HEAD" and response.getheader("Content-Type", "").startswith("application/json"):
                 payload = json.loads(payload)
             return payload, response.headers
         finally:
             conn.close()
+
+    def make_folders(self, folder):
+        parts = folder.strip("/").split("/")
+        for end in range(2, len(parts) + 1):
+            path = "/" + "/".join(parts[:end])
+            created, _ = self.http("POST", "/folders", (200, 201), {"folder": path})
+            assert created == {"folder": path}, created
 
     def partial(self, params, length):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)
@@ -242,7 +260,7 @@ def session_and_versions(t):
     assert restored["restored_from"] == 1
     assert t.cli(t.b, "commit", "stale.txt")["data"]["version"]["version"] == 4
     t.http("POST", f"/containers/{cid}/versions", 400, b"",
-           upload_headers({"expected_version": 4, "revert_to_version": 1}))
+           upload_headers({"expected_version": 4, "expected_path": "/disk1/文档/demo.txt", "revert_to_version": 1}))
     renamed = t.cli(t.b, "patch", cid, "--name", "发布.txt", "--folder", "/disk1/文档/已归档")
     assert renamed["name"] == "发布.txt" and renamed["container_id"] == cid
     updated = t.cli(t.b, "patch", cid, "--tags", "work,archive")
@@ -272,12 +290,11 @@ def session_and_versions(t):
 
 def payload_and_recycle(t, cid):
     url = f"/containers/{cid}/versions/4/payload"
-    payload, headers = t.http("GET", url, 206, headers={"Range": "bytes=1-2"})
-    assert payload == b"bc" and headers["Content-Range"] == "bytes 1-2/3"
-    assert t.http("GET", url, 206, headers={"Range": "bytes=-2"})[0] == b"bc"
+    payload, headers = t.http("GET", url, 200, headers={"Range": "bytes=1-2"})
+    assert payload == b"abc" and headers["Content-Length"] == "3"
+    assert "Content-Range" not in headers and "Accept-Ranges" not in headers
     assert t.http("HEAD", url, 200)[1]["Content-Length"] == "3"
     assert headers["ETag"].startswith('"') and len(headers["ETag"]) == 66
-    assert t.http("GET", url, 416, headers={"Range": "bytes=0-0,2-2"})[1]["Content-Range"] == "bytes */3"
     t.http("GET", url + "?token=" + t.token, 401, authenticated=False)
     t.http("GET", f"/containers/{cid}?token=" + t.token, 401, authenticated=False)
     live = t.path(t.http("GET", f"/containers/{cid}", 200)[0]["container"])
@@ -308,12 +325,14 @@ def physical_namespace(t):
     t.http("POST", "/folders", 400, {"folder": "/disk4"})
     t.http("PATCH", "/folders", 400, {"from": "/disk1", "to": "/disk2/forbidden"})
     t.http("DELETE", "/folders?folder=/disk1&recursive=true", 400)
+    t.make_folders("/disk1/Case/Docs")
     original = create("/disk1/Case/Docs", "version.json", 201)
     path = t.data / "disk1/Case/Docs/version.json"
     assert (path / "v000001/version.json").read_bytes() == b""
     metadata = json.loads((path / "v000001/.zxs").read_bytes())
     assert set(metadata) == {"version", "created_at", "name_at_commit", "size", "blake3"}
     assert metadata["name_at_commit"] == "version.json"
+    t.make_folders("/disk1/case/Elsewhere")
     create("/disk1/case/Elsewhere", "other.txt", 201)
     create("/disk1/Case", "docs", 201)
     create("/disk1/Case/Docs/version.json/subdir", "child.txt", 409)
@@ -361,15 +380,15 @@ def multiblock_payload(t):
     commit = t.cli(t.a, "commit", source, "--folder", "/disk1")["data"]
     cid = commit["container"]["container_id"]
     url = f"/containers/{cid}/versions/1/payload"
-    start = len(block) - 4
-    received, _ = t.http("GET", url, 206, headers={"Range": f"bytes={start}-{start + 7}"})
-    assert received == block[-4:] + block[:4]
+    received, _ = t.http("GET", url, 200)
+    assert received == source.read_bytes()
     result = t.cli(t.b, "checkout", cid, "--to", "stream.bin")
     assert Path(result["path"]).read_bytes() == source.read_bytes()
 
 
 def upload_integrity_and_retry(t):
     folder = "/disk1/传输核验"
+    t.make_folders(folder)
     name = "payload.bin"
     params = {"folder": folder, "name": name}
     originals = t.data / "disk1/传输核验" / name
@@ -384,7 +403,7 @@ def upload_integrity_and_retry(t):
     first, _ = t.http("POST", "/containers", 201, b"first payload", upload_headers(params))
     cid = first["container"]["container_id"]
     endpoint = f"/containers/{cid}"
-    append = {"expected_version": 1}
+    append = {"expected_version": 1, "expected_path": f"{folder}/{name}"}
     t.http("POST", f"{endpoint}/versions", 400, b"second payload", upload_headers(append, EMPTY_HASH))
     assert t.http("GET", endpoint, 200)[0]["versions"] == [first["version"]]
     assert (originals / "v000001" / name).read_bytes() == b"first payload"
@@ -497,6 +516,7 @@ def bundle_names(t):
 
 def requested_page_sizes_and_tags(t):
     folder = "/disk1/page-size"
+    t.make_folders(folder)
     tags = [f"tag-{index:03}" for index in range(130)] + ["长" * 130, "", "with spaces"]
     for index in range(205):
         params = {"folder": folder, "name": f"{index:03}.txt", "tags": tags if index == 0 else []}
@@ -509,8 +529,7 @@ def requested_page_sizes_and_tags(t):
     assert len(page["containers"]) == 202 and page["next_cursor"]
     tail = t.cli(t.a, "ls", folder, "--limit", 2**64 - 1, "--cursor", page["next_cursor"])
     assert len(tail["containers"]) == 3 and tail["next_cursor"] is None
-    empty = t.cli(t.a, "ls", folder, "--limit", 0)
-    assert empty["containers"] == [] and empty["next_cursor"] is None
+    assert t.cli(t.a, "ls", folder, "--limit", 0, expected=1) is None
     t.cli(t.a, "rmdir", folder, "--recursive")
     recycle = t.cli(t.a, "recycle", "ls", "--limit", 202)
     assert len(recycle["entries"]) == 202 and recycle["next_cursor"]
@@ -600,9 +619,8 @@ def proxy_requests(port, forward, read_body=None):
                     return
                 self.send_response(reply.status)
                 self.send_header("Content-Type", reply.getheader("Content-Type", "text/plain"))
-                for header in ("ETag", "Content-Range"):
-                    if (value := reply.getheader(header)) is not None:
-                        self.send_header(header, value)
+                if (etag := reply.getheader("ETag")) is not None:
+                    self.send_header("ETag", etag)
                 self.send_header("Content-Length", str(len(content)))
                 self.end_headers()
                 self.wfile.write(content)
@@ -901,7 +919,7 @@ def concurrent_uploads(t):
     cid = first["container_id"]
 
     def append_during(expected, change, status):
-        headers = upload_headers({"expected_version": expected})
+        headers = upload_headers({"expected_version": expected, "expected_path": "/disk1/Concurrent/in-progress.txt"})
         with context_connection(t.port) as connection:
             connection.putrequest("POST", f"/containers/{cid}/versions")
             for name, value in headers.items():

@@ -2,7 +2,7 @@ use std::{fs::File, io, path::PathBuf};
 
 use crate::{
     domain::invalid,
-    store::{remove_file, sync},
+    store::{remove_file, remove_tree_if_present, sync},
 };
 
 use super::{Change, Db, Resource, Result, State, Store, TxId, db};
@@ -54,7 +54,7 @@ impl State {
         &self,
         permits: impl Sized,
         resources: &[Resource<'_>],
-        operation: impl FnOnce() -> Result<(T, Vec<PathBuf>)>,
+        operation: impl FnOnce() -> Result<(T, Option<PathBuf>)>,
     ) -> Result<T> {
         let result = (|| {
             let _lock = self.lock_resources(resources)?;
@@ -63,10 +63,11 @@ impl State {
         finish_publication(permits, result)
     }
 
-    pub(super) fn transact(&self, tx_id: &TxId, change: &Change) -> Result<Vec<PathBuf>> {
+    pub(super) fn transact(&self, tx_id: &TxId, change: &Change) -> Result<Option<PathBuf>> {
+        let disks = self.store.publication_disks(change)?;
         self.store.prepare_publication(tx_id, change)?;
-        self.mark_on_error(self.store.start(tx_id, change))?;
         self.mark_on_error((|| {
+            self.store.mark_dirty(tx_id, &disks)?;
             let cleanup = self.store.apply(tx_id, change)?;
             self.db.write(|tx| db::apply_change(tx, change))?;
             remove_file(&self.store.dirty_path(tx_id))?;
@@ -77,12 +78,16 @@ impl State {
 
 pub(super) fn finish_publication<T>(
     guards: impl Sized,
-    result: Result<(T, Vec<PathBuf>)>,
+    result: Result<(T, Option<PathBuf>)>,
 ) -> Result<T> {
     // Release publication and path locks before recursive cleanup.
     drop(guards);
-    let (value, cleanup) = result?;
-    Store::finish(cleanup);
+    let (value, retired) = result?;
+    if let Some(path) = retired
+        && let Err(error) = remove_tree_if_present(&path)
+    {
+        tracing::warn!(path = %path.display(), %error, "temporary storage cleanup deferred");
+    }
     Ok(value)
 }
 
@@ -121,9 +126,13 @@ mod tests {
         let prepare = || -> Result<()> {
             let permit = writes.admit(&tx, &[&folder])?;
             let mut staged = Staged::new((permit, CheckOnRelease(&paths)), Vec::new());
-            staged.stages.push(store.stage(data, &tx)?);
-            staged.stages.push(store.stage_recycle(recycle, &tx)?);
-            staged.stages.push(store.stage_recycle(recycle, &tx)?);
+            staged.stages.push(store.stage(DiskKind::Data, data, &tx)?);
+            staged
+                .stages
+                .push(store.stage(DiskKind::Recycle, recycle, &tx)?);
+            staged
+                .stages
+                .push(store.stage(DiskKind::Recycle, recycle, &tx)?);
             Ok(())
         };
         assert!(
@@ -171,7 +180,7 @@ mod tests {
                 assert!(state.writes.held(resource));
                 assert!(!released.get());
                 if ready {
-                    Ok((8, vec![staging.clone()]))
+                    Ok((8, Some(staging.clone())))
                 } else {
                     Err(Error::Conflict("prepared change was rejected".into()))
                 }

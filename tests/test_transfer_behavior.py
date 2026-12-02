@@ -92,6 +92,26 @@ def slow_payloads(port, block_delay=.035, page_limit=None, paused_payloads=None,
 
 
 class TransferBehavior(ServerCase):
+    def test_cli_upload_honors_the_encoded_header_limit(self):
+        t = self.zxs
+        t.cli(t.a, "login", t.endpoint)
+        source = t.a / "disk1/at-limit.txt"
+        source.write_bytes(b"original")
+        tags = []
+        for number in range(1100):
+            tags.extend(("--tag", f"tag-{number:04d}-" + "x" * 80))
+        accepted = t.cli(t.a, "commit", source, *tags[:2000])
+        self.assertEqual(len(accepted["data"]["container"]["tags"]), 1000)
+
+        source = t.a / "disk1/over-limit.txt"
+        source.write_bytes(b"keep local")
+        refused = run([CLIENT, "--workspace", t.a, "commit", source, *tags],
+                      env=t.env, text=True, capture_output=True, timeout=20)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("Zxs-Params exceeds 120 KiB", refused.stderr)
+        self.assertEqual(source.read_bytes(), b"keep local")
+        self.assertFalse((t.data / "disk1/over-limit.txt").exists())
+
     def test_commit_waits_for_publication_receipt_after_the_last_byte(self):
         t = self.zxs
         original = self.create("/disk1", "draft.txt", b"original")
@@ -157,6 +177,7 @@ class TransferBehavior(ServerCase):
                     nonlocal moved
                     if not moved and request.command == "GET" and request.path == f"/containers?ids={cid}":
                         self.assertEqual(reply.status, 200)
+                        t.make_folders("/disk1/Moved")
                         t.http("PATCH", remote, 200,
                                {"expected_path": f"/disk1/{name}", "folder": "/disk1/Moved", "name": name.upper()})
                         moved = True
@@ -176,11 +197,11 @@ class TransferBehavior(ServerCase):
                 self.assertEqual(self.detail(cid)["versions"], [original["version"]])
                 self.assertEqual(local.read_bytes(), b"unpublished local edit")
 
-    def test_upload_requiring_existing_directory_rechecks_before_publication(self):
+    def test_upload_rechecks_destination_directory_before_publication(self):
         t = self.zxs
         source, target = "/disk1/Selected", "/disk1/Moved"
         cid = self.create(source + "/notes", "existing.txt", b"existing file")["container"]["container_id"]
-        params = {"folder": source + "/notes", "name": "note.txt", "require_folder": True}
+        params = {"folder": source + "/notes", "name": "note.txt"}
         auth = {"Authorization": f"Bearer {t.token}"}
         headers = upload_headers(params) | auth | {"Content-Length": "4"}
         stage = t.data / "disk1/.zxs/staging"
@@ -213,7 +234,8 @@ class TransferBehavior(ServerCase):
         cid = self.create(source, "note.txt", b"original")["container"]["container_id"]
         payload = f"/containers/{cid}/versions"
         auth = {"Authorization": f"Bearer {t.token}"}
-        headers = upload_headers({"expected_version": 1}) | auth | {"Content-Length": "4"}
+        headers = upload_headers({"expected_version": 1, "expected_path": f"{source}/note.txt"})
+        headers |= auth | {"Content-Length": "4"}
         with context_connection(t.port) as upload, context_connection(t.port) as probe:
             upload.putrequest("POST", payload)
             for name, value in headers.items():
@@ -274,7 +296,8 @@ class TransferBehavior(ServerCase):
         with ThreadPoolExecutor(max_workers=1) as workers, context_connection(t.port) as upload, \
              context_connection(t.port) as prune:
             upload.putrequest("POST", base + "/versions")
-            headers = upload_headers({"expected_version": confirmed}) | auth | {"Content-Length": "4"}
+            headers = upload_headers({"expected_version": confirmed, "expected_path": "/disk1/cut.txt"})
+            headers |= auth | {"Content-Length": "4"}
             for name, value in headers.items():
                 upload.putheader(name, value)
             upload.endheaders(b"ne")
@@ -315,7 +338,8 @@ class TransferBehavior(ServerCase):
         cid = self.create(source, "note.txt", b"original")["container"]["container_id"]
         t.cli(t.a, "checkout", cid)
         auth = {"Authorization": f"Bearer {t.token}"}
-        headers = upload_headers({"expected_version": 1}) | auth | {"Content-Length": "4"}
+        headers = upload_headers({"expected_version": 1, "expected_path": f"{source}/note.txt"})
+        headers |= auth | {"Content-Length": "4"}
         stage = t.data / "disk1/.zxs/staging"
 
         with ui(t.a, t.config) as action, ThreadPoolExecutor() as tasks, context_connection(t.port) as upload:
@@ -376,6 +400,37 @@ class TransferBehavior(ServerCase):
         self.assertEqual(retry["updated"], 1)
         for path in paths:
             self.assertEqual((t.a / path).read_bytes(), b"published v2")
+
+    def test_directory_commit_does_not_recreate_parent_moved_after_first_upload(self):
+        t = self.zxs
+        source, moved = "/disk1/batch", "/disk1/moved"
+        t.make_folders(source)
+        local = t.b / source[1:]
+        (local / "empty").mkdir(parents=True)
+        for name in ("A.txt", "B.txt"):
+            (local / name).write_text(name)
+        writes = []
+
+        def move_after_first_upload(request, response, _):
+            if request.command == "POST" and request.path in ("/containers", "/folders"):
+                writes.append((request.path, response.status))
+                if writes == [("/containers", 201)]:
+                    t.http("PATCH", "/folders", 200, {"from": source, "to": moved})
+            return True
+
+        with proxy_requests(t.port, move_after_first_upload) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            with ui(t.b, t.config) as action:
+                report = action("commit_directory", directory=source[1:])
+
+        self.assertEqual(writes, [("/containers", 201), ("/containers", 404), ("/folders", 404)])
+        self.assertEqual((report["committed"], report["created_folders"]), (1, 0))
+        self.assertEqual([item["path"] for item in report["issues"]],
+                         ["disk1/batch/B.txt", "disk1/batch/empty"])
+        t.http("GET", "/folders?folder=/disk1/batch", 404)
+        entry, = self.listing(folder=moved)["containers"]
+        self.assertEqual((entry["name"], entry["latest_version"]), ("A.txt", 1))
+        self.assertEqual((local / "B.txt").read_text(), "B.txt")
 
     def test_inflight_directory_commit_reports_reconnect_without_replaying_completed_writes(self):
         t = self.zxs

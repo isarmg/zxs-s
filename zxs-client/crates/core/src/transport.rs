@@ -1,4 +1,5 @@
 mod auth;
+mod folders;
 mod payload;
 mod progress;
 mod writes;
@@ -23,6 +24,7 @@ use crate::domain::{
     Version, VersionNum, invalid, validate_tags,
 };
 
+pub(crate) use folders::KnownFolders;
 pub(crate) use payload::DownloadVersion;
 pub use progress::{TransferDirection, TransferObserver, TransferProgress};
 pub use writes::UploadFile;
@@ -153,6 +155,26 @@ impl Remote {
             ("limit", limit.as_deref()),
         ]);
         self.get(&format!("/recycle{query}"))
+    }
+
+    /// Collects the IDs on all recycle pages before any item is purged.
+    /// # Errors
+    /// Returns an error if a page cannot be read.
+    pub fn recycle_ids(&self) -> Result<Vec<RecycleId>> {
+        let mut ids = Vec::new();
+        let mut filter = RecycleFilter::default();
+        loop {
+            let page = self.recycle(&filter)?;
+            ids.extend(
+                page.entries
+                    .into_iter()
+                    .map(|entry| entry.recycle.recycle_id),
+            );
+            filter.cursor = page.next_cursor;
+            if filter.cursor.is_none() {
+                return Ok(ids);
+            }
+        }
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {

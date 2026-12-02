@@ -11,18 +11,7 @@ use crate::{
 use super::{DiskKind, Store, copy_tree, entry_exists, rename_into};
 
 impl Store {
-    pub fn require_vacant_target(
-        &self,
-        to: &FolderPath,
-        missing_ancestor: Option<&FolderPath>,
-    ) -> Result<()> {
-        if let Some(ancestor) = missing_ancestor
-            && entry_exists(&self.paths.folder(ancestor))?
-        {
-            return Err(Error::TargetOccupied(format!(
-                "target ancestor already exists on disk: {ancestor}"
-            )));
-        }
+    pub fn require_vacant_target(&self, to: &FolderPath) -> Result<()> {
         if entry_exists(&self.paths.folder(to))? {
             return Err(Error::TargetOccupied(
                 "target already exists on disk".into(),
@@ -39,10 +28,12 @@ impl Store {
         verify: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<()> {
         let destination = self.paths.data_disk(to)?;
-        if self.paths.data_disk(from)? == destination {
+        let source_disk = self.paths.data_disk(from)?;
+        if source_disk == destination {
             return Ok(());
         }
-        *stage = Some(self.stage(&destination, tx)?);
+        self.require_disk(DiskKind::Data, &source_disk)?;
+        *stage = Some(self.stage(DiskKind::Data, &destination, tx)?);
         let source = self.paths.folder(from);
         let target = self.paths.staged_tree(&destination, tx);
         match copy_tree(&source, &target).and_then(|()| verify(&target)) {

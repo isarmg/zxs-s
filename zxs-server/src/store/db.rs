@@ -18,8 +18,8 @@ use std::{
 use rusqlite::{Connection, Params, Transaction, params};
 
 use crate::domain::{
-    Change, Commit, Container, ContainerId, Detail, Error, Filter, FolderPath, Purge, Recycled,
-    Result, Version, VersionNum, invalid,
+    Change, Commit, Container, ContainerId, Detail, Error, Filter, FolderPath, Recycled, Result,
+    Version, VersionNum, invalid,
 };
 use rows::json;
 
@@ -29,17 +29,19 @@ DROP TABLE IF EXISTS main.folders; DROP TABLE IF EXISTS main.recycle_bin;
 CREATE TABLE folders(path TEXT PRIMARY KEY, parent_key TEXT NOT NULL) STRICT;
 CREATE INDEX folder_parent ON folders(parent_key,path);
 CREATE TABLE containers(
-    id TEXT PRIMARY KEY, folder TEXT NOT NULL, name TEXT NOT NULL, path_key TEXT NOT NULL UNIQUE, latest_blake3 TEXT NOT NULL, data TEXT NOT NULL
+    id TEXT PRIMARY KEY, folder TEXT NOT NULL, name TEXT NOT NULL,
+    path_key TEXT GENERATED ALWAYS AS (folder||'/'||name) VIRTUAL NOT NULL UNIQUE,
+    latest_blake3 TEXT NOT NULL, data TEXT NOT NULL
 ) STRICT;
 CREATE INDEX by_folder ON containers(folder,name,id);
 CREATE TABLE versions(
-    id TEXT NOT NULL REFERENCES containers(id) ON DELETE CASCADE,
+    id TEXT NOT NULL REFERENCES containers(id) ON UPDATE CASCADE ON DELETE CASCADE,
     version INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(id,version)
 ) STRICT;
 CREATE TABLE tags(
-    id TEXT NOT NULL REFERENCES containers(id) ON DELETE CASCADE,
+    id TEXT NOT NULL REFERENCES containers(id) ON UPDATE CASCADE ON DELETE CASCADE,
     tag TEXT NOT NULL, PRIMARY KEY(id,tag)
-) STRICT;
+) STRICT, WITHOUT ROWID;
 CREATE INDEX by_tag ON tags(tag,id);
 CREATE TABLE recycle_bin(id TEXT PRIMARY KEY, recycled_at INTEGER NOT NULL, recycle_disk TEXT NOT NULL, data TEXT NOT NULL) STRICT;
 CREATE INDEX recycle_time ON recycle_bin(recycled_at DESC,id DESC);";
@@ -66,14 +68,17 @@ const LIST_CONTAINERS: &str = container_listing_sql!(
     "containers AS c",
     "(?5 IS NULL OR EXISTS(SELECT 1 FROM tags WHERE id=c.id AND tag=?5))"
 );
-const LIST_TAGGED_CONTAINERS: &str =
-    container_listing_sql!("tags AS t JOIN containers AS c ON c.id=t.id", "t.tag=?5");
+// Keep sparse tag matches in the outer loop even for a directory with many unrelated files.
+const LIST_TAGGED_CONTAINERS: &str = container_listing_sql!(
+    "tags AS t CROSS JOIN containers AS c ON c.id=t.id",
+    "t.tag=?5"
+);
 const LIST_FOLDERS: &str = "SELECT path FROM folders WHERE parent_key=?1 ORDER BY path";
 const LIST_DESCENDANTS: &str =
     "SELECT path FROM folders WHERE path>?1 AND path>=?2 AND path<?3 ORDER BY path";
 const LOOKUP_CONTAINERS: &str = "
     SELECT folder,name,latest_blake3,data,id FROM containers
-    WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY folder,name,id";
+    WHERE id IN (SELECT value FROM json_each(?1))";
 const SUBTREE_CONTAINERS: &str = "SELECT folder,name,latest_blake3,data,id FROM containers WHERE folder=?1
     UNION ALL SELECT folder,name,latest_blake3,data,id FROM containers WHERE folder>=?2 AND folder<?3
     ORDER BY folder,name,id";
@@ -169,26 +174,24 @@ fn execute(tx: &Transaction<'_>, sql: &str, parameters: impl Params) -> Result<(
     Ok(())
 }
 
-fn put_container(tx: &Transaction<'_>, c: &Container, update: bool) -> Result<()> {
-    let path = c.folder.child(c.name.as_str())?;
-    let sql = "INSERT INTO containers VALUES(?1,?2,?3,?4,?5,?6)
-        ON CONFLICT(id) DO UPDATE SET folder=excluded.folder,name=excluded.name,path_key=excluded.path_key,
-            latest_blake3=excluded.latest_blake3,data=excluded.data WHERE ?7";
+fn add_container(tx: &Transaction<'_>, c: &Container) -> Result<()> {
+    paths::require_folder(tx, &c.folder)?;
+    paths::container_slot(tx, &c.folder.child(&c.name)?, None)?;
+    let sql = "INSERT INTO containers(id,folder,name,latest_blake3,data) VALUES(?1,?2,?3,?4,?5)
+        ON CONFLICT(id) DO NOTHING";
     let hash = c.latest_blake3.as_ref().ok_or(Error::Recovery)?;
     let parameters = params![
         c.id.as_str(),
         c.folder.as_str(),
         c.name.as_str(),
-        path.as_str(),
         hash.as_str(),
-        rows::container_data(c)?,
-        update
+        rows::container_data(c)?
     ];
     let changed = tx.prepare_cached(sql)?.execute(parameters)?;
     if changed == 0 {
         return Err(invalid(format!("duplicate container ID {}", c.id)));
     }
-    Ok(())
+    put_tags(tx, c)
 }
 
 fn put_tags(tx: &Transaction<'_>, c: &Container) -> Result<()> {
@@ -199,19 +202,8 @@ fn put_tags(tx: &Transaction<'_>, c: &Container) -> Result<()> {
     Ok(())
 }
 
-fn add_container(tx: &Transaction<'_>, c: &Container, create_ancestors: bool) -> Result<()> {
-    if create_ancestors {
-        paths::put_ancestors(tx, &c.folder)?;
-    } else {
-        // Rebuild has already indexed all directories found on disk.
-        paths::container_slot(tx, &c.folder.child(c.name.as_str())?, None)?;
-    }
-    put_container(tx, c, create_ancestors)?;
-    put_tags(tx, c)
-}
-
 pub fn put_detail(tx: &Transaction<'_>, detail: &Detail) -> Result<()> {
-    add_container(tx, &detail.container, false)?;
+    add_container(tx, &detail.container)?;
     put_versions(tx, detail)
 }
 
@@ -244,7 +236,7 @@ pub fn put_recycle(tx: &Transaction<'_>, entry: &Recycled) -> Result<()> {
 fn put_commit(tx: &Transaction<'_>, commit: &Commit) -> Result<()> {
     let c = &commit.container;
     if commit.version.number == VersionNum::FIRST {
-        add_container(tx, c, true)?;
+        add_container(tx, c)?;
     } else {
         tx.prepare_cached("UPDATE containers SET latest_blake3=?1,data=?2 WHERE id=?3")?
             .execute(params![
@@ -262,11 +254,46 @@ fn remove_recycle(tx: &Transaction<'_>, entry: &Recycled) -> Result<()> {
 }
 
 fn reidentify(tx: &Transaction<'_>, old: &ContainerId, new: &ContainerId) -> Result<()> {
-    tx.execute_batch("PRAGMA defer_foreign_keys=ON")?;
     let ids = [new.as_str(), old.as_str()];
-    execute(tx, "UPDATE containers SET id=?1 WHERE id=?2", ids)?;
-    execute(tx, "UPDATE versions SET id=?1 WHERE id=?2", ids)?;
-    execute(tx, "UPDATE tags SET id=?1 WHERE id=?2", ids)
+    update_container(tx, "UPDATE containers SET id=?1 WHERE id=?2", ids)
+}
+
+fn update_container(tx: &Transaction<'_>, sql: &str, parameters: impl Params) -> Result<()> {
+    match tx.prepare_cached(sql)?.execute(parameters)? {
+        1 => Ok(()),
+        _ => Err(Error::Recovery),
+    }
+}
+
+fn patch_container(
+    tx: &Transaction<'_>,
+    previous: &Container,
+    container: &Container,
+) -> Result<()> {
+    let id = previous.id.as_str();
+    if previous.tags != container.tags {
+        update_container(
+            tx,
+            "UPDATE containers SET data=?1 WHERE id=?2",
+            params![rows::container_data(container)?, id],
+        )?;
+        execute(tx, "DELETE FROM tags WHERE id=?1", [id])?;
+        return put_tags(tx, container);
+    }
+    if previous.folder != container.folder {
+        paths::require_folder(tx, &container.folder)?;
+    }
+    let sql = "UPDATE containers SET id=?1,folder=?2,name=?3 WHERE id=?4";
+    update_container(
+        tx,
+        sql,
+        [
+            container.id.as_str(),
+            container.folder.as_str(),
+            container.name.as_str(),
+            id,
+        ],
+    )
 }
 
 pub fn apply_change(tx: &Transaction<'_>, change: &Change) -> Result<()> {
@@ -276,29 +303,14 @@ pub fn apply_change(tx: &Transaction<'_>, change: &Change) -> Result<()> {
             previous,
             container,
             ..
-        } => {
-            if previous.id != container.id {
-                reidentify(tx, &previous.id, &container.id)?;
-            }
-            if previous.folder != container.folder {
-                paths::put_ancestors(tx, &container.folder)?;
-            }
-            put_container(tx, container, true)?;
-            if previous.tags != container.tags {
-                tx.prepare_cached("DELETE FROM tags WHERE id=?1")?
-                    .execute([container.id.as_str()])?;
-                put_tags(tx, container)?;
-            }
-            Ok(())
-        }
+        } => patch_container(tx, previous, container),
         Change::Recycle { source, entries } => {
             remove_subtree(tx, source)?;
             entries.iter().try_for_each(|entry| put_recycle(tx, entry))
         }
         Change::Restore { entry, detail } => {
             remove_recycle(tx, entry)?;
-            add_container(tx, &detail.container, true)?;
-            put_versions(tx, detail)
+            put_detail(tx, detail)
         }
         Change::Prune {
             container,
@@ -308,7 +320,11 @@ pub fn apply_change(tx: &Transaction<'_>, change: &Change) -> Result<()> {
             "DELETE FROM versions WHERE id=?1 AND version<?2",
             params![container.id.as_str(), first_retained_version.get()],
         ),
-        Change::CreateFolder { folder } => paths::put_ancestors(tx, folder),
+        Change::CreateFolder { folder } => {
+            let parent = folder.parent().ok_or(Error::Recovery)?;
+            paths::require_folder(tx, &parent)?;
+            put_folder(tx, folder)
+        }
         Change::MoveFolder {
             from,
             to,
@@ -320,8 +336,7 @@ pub fn apply_change(tx: &Transaction<'_>, change: &Change) -> Result<()> {
             }
             Ok(())
         }
-        Change::Purge(Purge::One(entry)) => remove_recycle(tx, entry),
-        Change::Purge(Purge::All(_)) => execute(tx, "DELETE FROM recycle_bin", []),
+        Change::Purge(entry) => remove_recycle(tx, entry),
         Change::DeleteFolder { folder } => {
             execute(tx, "DELETE FROM folders WHERE path=?1", [folder.as_str()])
         }

@@ -1,8 +1,10 @@
 use std::path::PathBuf;
 
+use rustix::fs::{Mode, OFlags, open};
+
 use crate::{
-    domain::{FolderMove, Purge},
-    store::Layout,
+    domain::FolderMove,
+    store::{DiskKind, Layout},
 };
 
 use super::{
@@ -51,9 +53,19 @@ impl State {
             || self.db.payload(id, version),
             |(folder, name, _)| (folder, name),
         )?;
+        self.store.require_disk(DiskKind::Data, &folder.disk()?)?;
         let container = self.store.paths.container_at(&folder, &name);
-        let file = File::open(Layout::payload(&container, &revision))?;
-        if file.metadata()?.len() != revision.size {
+        let path = Layout::payload(&container, &revision);
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        let file = File::from(open(path, flags, Mode::empty()).map_err(|error| {
+            if error == rustix::io::Errno::LOOP {
+                Error::Recovery
+            } else {
+                Error::Io(error.into())
+            }
+        })?);
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.len() != revision.size {
             return Err(Error::Recovery);
         }
         Ok((revision, file))
@@ -72,7 +84,7 @@ impl State {
         container.folder = patch.folder.unwrap_or(container.folder);
         container.name = patch.name.unwrap_or(container.name);
         container.tags = patch.tags.map_or(container.tags, sort_tags);
-        self.available((&container.folder, &container.name), Some(&previous), false)?;
+        self.available((&container.folder, &container.name), Some(&previous))?;
         let tx_id = new_tx_id()?;
         let write = self.writes.admit(&tx_id, &[&movement.from, &movement.to])?;
         if previous == container {
@@ -96,7 +108,7 @@ impl State {
         self.publish(staged, &patch_resources(id, &movement), || {
             self.check_snapshot(&previous, "container changed during move preparation")?;
             prepared?;
-            self.available((&container.folder, &container.name), Some(&previous), false)?;
+            self.available((&container.folder, &container.name), Some(&previous))?;
             self.transact_patch(&tx_id, previous, container, true)
         })
     }
@@ -110,7 +122,7 @@ impl State {
             || self.container(id),
             |container| (&container.folder, &container.name),
             |folder, name| {
-                let from = folder.child(name.as_str())?;
+                let from = folder.child(name)?;
                 if let Some(expected) = &patch.expected_path
                     && expected != &from
                 {
@@ -122,7 +134,7 @@ impl State {
                 let target_name = patch.name.as_ref().unwrap_or(name);
                 let movement = FolderMove {
                     from,
-                    to: target_folder.child(target_name.as_str())?,
+                    to: target_folder.child(target_name)?,
                 };
                 let guard = self.lock_resources(&patch_resources(id, &movement))?;
                 Ok((movement, guard))
@@ -136,7 +148,7 @@ impl State {
         previous: Container,
         container: Container,
         staged: bool,
-    ) -> Result<(Container, Vec<PathBuf>)> {
+    ) -> Result<(Container, Option<PathBuf>)> {
         let change = Change::Patch {
             previous,
             container: container.clone(),
@@ -152,7 +164,7 @@ impl State {
             if let Some(expected) = expected {
                 check_expected(container.latest_version, expected)?;
             }
-            let path = container.folder.child(container.name.as_str())?;
+            let path = container.folder.child(&container.name)?;
             let write = self.writes.admit(&tx_id, &[&path])?;
             (self.db.frozen_history(container)?, path, write)
         };
@@ -165,7 +177,8 @@ impl State {
         let entry = recycle_entry(now(), container, recycle_disk)?;
         let staged = Staged::new(
             write,
-            self.store.stage_recycle(&entry.recycle_disk, &tx_id)?,
+            self.store
+                .stage(DiskKind::Recycle, &entry.recycle_disk, &tx_id)?,
         );
         let prepared = self.store.prepare_archive(&tx_id, &entry, &history);
         let recycle_id = entry.recycle.recycle_id.clone();
@@ -194,23 +207,23 @@ impl State {
         container.id = super::new_container_id()?;
         container.updated_at = now();
         let id = container.id.clone();
-        let path = container.folder.child(container.name.as_str())?;
+        let path = container.folder.child(&container.name)?;
         let keys = [
             Resource::Archive(recycle_id),
             Resource::Container(&id),
-            Resource::Target(&path),
+            Resource::Path(&path),
         ];
         let write = {
             let _guard = self.lock_resources(&keys)?;
             self.db.recycled(recycle_id)?;
-            self.available((&container.folder, &container.name), None, false)?;
+            self.available((&container.folder, &container.name), None)?;
             self.writes.admit(&tx_id, &[&path])?
         };
         let disk = self.store.paths.data_disk(&container.folder)?;
         let mut staged = Staged::new(write, None);
         let versions = self
             .store
-            .stage(&disk, &tx_id)
+            .stage(DiskKind::Data, &disk, &tx_id)
             .and_then(|stage| {
                 staged.stages = Some(stage);
                 self.store.prepare_restore(
@@ -226,7 +239,7 @@ impl State {
             })?;
         self.publish(staged, &keys, || {
             self.db.recycled(recycle_id)?;
-            self.available((&container.folder, &container.name), None, false)?;
+            self.available((&container.folder, &container.name), None)?;
             container.latest_blake3 = versions.last().map(|version| version.blake3.clone());
             let detail = Detail {
                 container: container.clone(),
@@ -237,24 +250,12 @@ impl State {
         })
     }
 
-    pub fn purge(&self, id: Option<&RecycleId>) -> Result<u64> {
-        let key = id.map_or(Resource::RecycleBin, Resource::Archive);
-        self.publish((), &[key], || {
-            let purge = if let Some(id) = id {
-                let entry = Box::new(self.db.recycled(id)?);
-                self.store.checked_batch(&entry)?;
-                Purge::One(entry)
-            } else {
-                let batches = self.store.prepare_purge()?;
-                self.db.check_purge(&self.store.paths, &batches)?;
-                if batches.is_empty() {
-                    return Ok((0, Vec::new()));
-                }
-                Purge::All(batches.into_values().collect())
-            };
-            let count = purge.entries().len() as u64;
-            let cleanup = self.transact(&new_tx_id()?, &Change::Purge(purge))?;
-            Ok((count, cleanup))
+    pub fn purge(&self, id: &RecycleId) -> Result<()> {
+        self.publish((), &[Resource::Archive(id)], || {
+            let entry = self.db.recycled(id)?;
+            self.store.checked_batch(&entry)?;
+            let cleanup = self.transact(&new_tx_id()?, &Change::Purge(entry))?;
+            Ok(((), cleanup))
         })
     }
 }
@@ -263,7 +264,7 @@ fn patch_resources<'a>(id: &'a ContainerId, movement: &'a FolderMove) -> [Resour
     [
         Resource::Container(id),
         Resource::Path(&movement.from),
-        Resource::Target(&movement.to),
+        Resource::Path(&movement.to),
     ]
 }
 

@@ -19,11 +19,11 @@ use crate::{
 pub(super) fn status(
     workspace: &Workspace,
     tracks: &[Track],
-    checkouts: Vec<InterruptedCheckout>,
+    checkouts: &[InterruptedCheckout],
     (directory, verify_contents): (&LocalPath, bool),
 ) -> Result<(Vec<Status>, Vec<PathBuf>, BTreeSet<LocalPath>)> {
     let warnings = workspace
-        .bundle_warnings_for(tracks, &checkouts)?
+        .bundle_warnings_for(tracks, checkouts)?
         .into_iter()
         .filter(|path| browse::contains(directory, path))
         .collect();
@@ -56,19 +56,20 @@ pub(super) fn status(
         }
     }
     for checkout in checkouts
-        .into_iter()
+        .iter()
         .filter(|entry| browse::contains(directory, &entry.path))
     {
         statuses.push(Status {
-            container_id: Some(checkout.container_id),
+            container_id: Some(checkout.container_id.clone()),
             version: Some(checkout.version),
             state: FileState::Interrupted,
             remote_missing: checkout.remote_missing,
             backup: checkout
                 .backup
+                .as_ref()
                 .map(|path| layout.root.join(path))
                 .filter(|path| path.exists()),
-            ..browse::untracked(checkout.path, checkout.kind == EntryKind::Directory)
+            ..browse::untracked(checkout.path.clone(), checkout.kind == EntryKind::Directory)
         });
     }
     Ok((statuses, links, warnings))

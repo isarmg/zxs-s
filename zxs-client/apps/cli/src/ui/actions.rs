@@ -51,8 +51,9 @@ enum Action {
     RecycleList {
         filter: RecycleFilter,
     },
+    RecycleIds,
     Purge {
-        id: Option<RecycleId>,
+        id: RecycleId,
     },
     Recycle {
         id: ContainerId,
@@ -231,7 +232,8 @@ fn with_remote(remote: &Remote, root: &Path, action: Action) -> Result<Value> {
             Ok(json!({ "container": container, "issues": report.issues }))
         }
         Action::Recycle { id } => serialize(remote.recycle_file(&id, None)?),
-        Action::Purge { id } => serialize(remote.purge(id.as_ref())?),
+        Action::RecycleIds => serialize(remote.recycle_ids()?),
+        Action::Purge { id } => serialize(remote.purge(&id)?),
         Action::DeleteFolder { folder, recursive } => {
             serialize(remote.delete_folder(&folder, recursive)?)
         }

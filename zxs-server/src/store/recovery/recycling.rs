@@ -10,10 +10,7 @@ use crate::{
     store::integrity::verified_versions,
 };
 
-use super::{
-    Layout, RecycleManifest, Store, copy_tree, mkdir, remove_tree_if_present, require_container,
-    sync,
-};
+use super::{Layout, RecycleManifest, Store, copy_tree, rename_into, require_container, sync};
 use crate::store::{
     DiskKind,
     fs_ops::{rename_noreplace, write_staged_json},
@@ -21,6 +18,7 @@ use crate::store::{
 
 impl Store {
     pub fn prepare_archive(&self, tx: &TxId, entry: &Recycled, expected: &Detail) -> Result<()> {
+        self.require_disk(DiskKind::Data, &expected.container.folder.disk()?)?;
         let source = self.paths.container(&expected.container);
         let incoming = self.paths.incoming_entry(tx, entry);
         let container = incoming.join(entry.container.name.as_str());
@@ -56,20 +54,23 @@ impl Store {
         tx: &TxId,
         entries: &[Recycled],
     ) -> Result<PathBuf> {
-        self.move_recycle_batches(tx, entries, true)?;
+        let mut disks = BTreeSet::new();
+        for entry in entries {
+            rename_noreplace(
+                &self.paths.incoming_entry(tx, entry),
+                &self.paths.recycled_entry(entry),
+            )?;
+            disks.insert(&entry.recycle_disk);
+        }
+        for disk in disks {
+            sync(&self.paths.disk_root(DiskKind::Recycle, disk))?;
+            sync(&self.paths.stage(DiskKind::Recycle, disk, tx))?;
+        }
         self.detach_source(source, tx)
     }
 
-    pub fn finish(paths: Vec<PathBuf>) {
-        use rayon::prelude::*;
-        paths.into_par_iter().for_each(|path| {
-            if let Err(error) = remove_tree_if_present(&path) {
-                tracing::warn!(path = %path.display(), %error, "temporary storage cleanup deferred");
-            }
-        });
-    }
-
     pub fn checked_batch(&self, entry: &Recycled) -> Result<PathBuf> {
+        self.require_disk(DiskKind::Recycle, &entry.recycle_disk)?;
         let batch = self.paths.recycled_entry(entry);
         let manifest: RecycleManifest = super::read_json(&Layout::metadata(&batch))
             .map_err(|_| Error::IncompleteHistory(batch.clone()))?;
@@ -120,41 +121,14 @@ impl Store {
         container: &Container,
         entry: &Recycled,
         tx: &TxId,
-    ) -> Result<Vec<PathBuf>> {
-        self.publish_staged_tree(&container.folder.child(container.name.as_str())?, tx)?;
-        self.move_recycle_batches(tx, std::slice::from_ref(entry), false)
+    ) -> Result<PathBuf> {
+        self.publish_staged_tree(&container.folder.child(&container.name)?, tx)?;
+        self.detach_archive(entry, tx)
     }
 
-    pub(super) fn move_recycle_batches(
-        &self,
-        tx: &TxId,
-        entries: &[Recycled],
-        publish: bool,
-    ) -> Result<Vec<PathBuf>> {
-        let mut parents = BTreeSet::new();
-        let mut cleanup = Vec::new();
-        for entry in entries {
-            let disk = &entry.recycle_disk;
-            let root = self.paths.disk_root(DiskKind::Recycle, disk);
-            let batch = self.paths.recycled_entry(entry);
-            let (from, to, src, dst) = if publish {
-                let stage = self.paths.stage(DiskKind::Recycle, disk, tx);
-                (self.paths.incoming_entry(tx, entry), batch, stage, root)
-            } else {
-                let trash = self.paths.trash(DiskKind::Recycle, disk, tx);
-                let staged = trash.join(entry.recycle.recycle_id.as_str());
-                (batch, staged, root, trash)
-            };
-            if parents.insert((dst.clone(), src)) && !publish {
-                mkdir(&dst)?;
-                cleanup.push(dst);
-            }
-            rename_noreplace(&from, &to)?;
-        }
-        for (dst, src) in &parents {
-            sync(dst)?;
-            sync(src)?;
-        }
-        Ok(cleanup)
+    pub(super) fn detach_archive(&self, entry: &Recycled, tx: &TxId) -> Result<PathBuf> {
+        let trash = self.paths.trash(DiskKind::Recycle, &entry.recycle_disk, tx);
+        rename_into(&self.paths.recycled_entry(entry), &trash)?;
+        Ok(trash)
     }
 }

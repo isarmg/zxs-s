@@ -20,7 +20,7 @@ test("an old purge confirmation cannot clear the newly selected server", { timeo
   await button("回收站").click();
   await button("原件.txt").waitFor();
   await button("清空回收站").click();
-  await dialog.getByText(/在线回收盘/).waitFor();
+  await dialog.getByText(/从在线回收盘列出的 1 项/).waitFor();
   first.cli(first.mirror, "login", second.endpoint);
 
   assert.equal(await page.locator("#server").textContent(), first.endpoint);
@@ -37,7 +37,7 @@ test("an old purge confirmation cannot clear the newly selected server", { timeo
     resume();
   }
   await dialog.getByText(/工作区或服务器已切换/).waitFor();
-  await dialog.getByRole("button", { name: "取消", exact: true }).waitFor();
+  await dialog.getByRole("heading", { name: "清理未完成" }).waitFor();
   assert.equal(second.cli(second.mirror, "recycle").entries.length, 1);
   first.cli(first.mirror, "login", first.endpoint);
   assert.equal(first.cli(first.mirror, "recycle").entries.length, 1);
@@ -1063,6 +1063,7 @@ async function checkPurgeReceipt(t, scenario) {
   await button("回收站").click();
   await button(name).waitFor();
   await button(label).click();
+  await dialog.getByRole("button", { name: label, exact: true }).waitFor();
   if (!count) fixture.cli(source, "recycle", "purge", recycle.recycle_id);
   await form.evaluate(element => {
     const submit = element.onsubmit;
@@ -1081,7 +1082,7 @@ async function checkPurgeReceipt(t, scenario) {
   try {
     await dialog.getByRole("button", { name: label, exact: true }).click();
     const { status, body, request } = await purged.promise;
-    assert.deepEqual([status, body.purged, request.id], [200, count, bulk ? null : recycle.recycle_id]);
+    assert.deepEqual([status, body.purged, request.id], [count ? 200 : 404, count || undefined, recycle.recycle_id]);
     assert.deepEqual(fixture.cli(source, "recycle", "ls").entries, []);
     if (!bulk) await dialog.getByRole("button", { name: "关闭", exact: true }).click();
     let stale;
@@ -1139,7 +1140,7 @@ for (const [scenario, title] of [
   ["new-dialog", "a late purge receipt leaves a newer confirmation alone"],
 ]) test(title, { timeout: 30_000 }, t => checkPurgeReceipt(t, scenario));
 
-test("an empty trailing recycle page leaves the remaining entries clearable", { timeout: 30_000 }, async t => {
+test("after an empty trailing page bulk purge confirms every current page and preserves later arrivals", { timeout: 60_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source, mirror } = fixture;
   await rm(join(mirror, folder, ".zxsignore"));
@@ -1179,11 +1180,52 @@ test("an empty trailing recycle page leaves the remaining entries clearable", { 
   assert.equal(await rows.count(), 100);
   assert.ok(await purge.isVisible());
 
+  function archiveAtRoot(name) {
+    const { data: { container } } = fixture.cli(source, "commit", "disk0/" + name);
+    return fixture.cli(source, "recycle", "move", container.container_id);
+  }
+  for (const name of ["before.txt", "after.txt"]) await writeFile(join(source, "disk0", name), name);
+  archiveAtRoot("before.txt");
   await purge.click();
-  await page.getByRole("dialog").getByRole("button", { name: "清空回收站", exact: true }).click();
-  await page.getByText("回收站为空。", { exact: true }).waitFor();
-  assert.ok(await purge.isHidden());
-  assert.deepEqual(fixture.cli(source, "recycle", "ls").entries, []);
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText(/从在线回收盘列出的 101 项/).waitFor();
+  const later = archiveAtRoot("after.txt");
+  await dialog.getByRole("button", { name: "清空回收站", exact: true }).click();
+  await page.getByText("已彻底删除 101 项。", { exact: true }).waitFor();
+  assert.equal(await rows.count(), 1);
+  assert.ok(await button("after.txt").isVisible());
+  assert.deepEqual(fixture.cli(source, "recycle", "ls").entries, [later]);
+});
+
+test("bulk purge stops on the first failed deletion and reports confirmed and remaining entries", { timeout: 30_000 }, async t => {
+  const deletions = [];
+  const fixture = await startFixture(t, { observeServer(request, response) {
+    if (request.method !== "DELETE" || !request.url.startsWith("/recycle/")) return;
+    deletions.push(request.url.slice("/recycle/".length));
+    if (deletions.length === 2) {
+      response.writeHead(503, { "content-type": "application/json" });
+      response.end(JSON.stringify({ message: "fixture purge unavailable" }));
+    }
+  } });
+  const { source, folder, browser, entrance } = fixture;
+  for (const name of ["extra.txt", "last.txt"]) {
+    const path = folder + "/" + name;
+    await writeFile(join(source, path), name);
+    await fixture.cliAsync(source, "commit", path);
+  }
+  await fixture.cliAsync(source, "rmdir", "/" + folder, "--recursive");
+  const ids = async () => (await fixture.cliAsync(source, "recycle", "ls")).entries.map(entry => entry.recycle.recycle_id);
+  const selected = await ids();
+  const page = await browser.newPage();
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "回收站", exact: true }).click();
+  await page.locator("#purge-all").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText(/从在线回收盘列出的 3 项/).waitFor();
+  await dialog.getByRole("button", { name: "清空回收站" }).click();
+  await dialog.getByText(/已彻底删除 1 项，剩余 2 项未确认/).waitFor();
+  assert.deepEqual(deletions, selected.slice(0, 2));
+  assert.deepEqual(await ids(), selected.slice(1));
 });
 
 test("editing the preparation path invalidates both the old plan and a delayed scan", { timeout: 30_000 }, async t => {
@@ -1256,11 +1298,10 @@ test("reading a different empty disk resets the preparation purpose", { timeout:
   const button = name => page.getByRole("button", { name, exact: true });
   const path = page.getByLabel("磁盘目录", { exact: true });
   const data = page.getByRole("radio", { name: "数据盘", exact: true });
-  const recycle = page.getByRole("radio", { name: "回收盘", exact: true });
   const prepare = button("准备磁盘");
   await path.fill(first);
   await button("读取目录").click();
-  await recycle.check();
+  await page.getByText("回收盘", { exact: true }).click();
   await prepare.click();
   assert.equal(await page.locator("#confirm-detail").textContent(), "为此空目录写入回收盘身份。");
   await button("取消").click();

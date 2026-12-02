@@ -147,6 +147,7 @@ impl Workspace {
         let path = self.layout.path(&local)?;
         preflight_creation(&path)?;
         let staged = if inspect_zip {
+            self.check_install_target(&request, &selection, &local, &path)?;
             let stage = self.checkout_stage(&path, true)?;
             let payload = stage.child("payload");
             remote.download_version(&request.id, version, &payload)?;

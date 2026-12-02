@@ -283,15 +283,15 @@ def directory_and_sync(t):
     assert t.http("GET", f"/containers/{cid}/versions/2/payload", 200)[0] == b"after!\n"
 
     for index in range(40):
-        t.http("POST", "/folders", 201, {"folder": f"/disk1/empty-{index}/child"})
+        t.make_folders(f"/disk1/empty-{index}/child")
     calls = []
     folder_posts = []
 
-    def trace(request, response, _data):
+    def trace(request, response, data):
         if request.command == "GET":
             calls.append(request.path)
         if request.command == "POST" and request.path == "/folders":
-            folder_posts.append(response.status)
+            folder_posts.append((response.status, json.loads(data)["folder"]))
         return True
 
     with proxy_requests(t.port, trace) as endpoint:
@@ -323,7 +323,9 @@ def directory_and_sync(t):
         assert created["created_folders"] == 2 and not created["issues"], created
         assert unchanged["created_folders"] == 0 and not unchanged["issues"], unchanged
         assert calls == ["/folders?folder=%2F", "/folders?folder=%2Fdisk1%2Fempty-submission&recursive=true"] * 2, calls
-        assert folder_posts == [201, 201], folder_posts
+        scope = "/disk1/empty-submission"
+        assert folder_posts[:1] == [(201, scope)], folder_posts
+        assert sorted(folder_posts[1:]) == [(201, f"{scope}/{name}") for name in ("first", "second")], folder_posts
 
     t.cli(t.a, "login", t.endpoint)
     mixed = t.a / "disk1/mixed-names"
@@ -431,6 +433,7 @@ def edit_during_upload(t):
 
 def storage_integrity(t):
     folder = "/disk1/integrity"
+    t.make_folders(folder)
     name = "original.txt"
     content = b"original"
     entry = t.http("POST", "/containers", 201, content,
@@ -479,12 +482,13 @@ def storage_integrity(t):
 
 def missing_history(t):
     folder = "/disk1/history"
+    t.make_folders(folder)
     name = "history.txt"
     entry = t.http("POST", "/containers", 201, b"first",
                    headers=upload_headers(dict(folder=folder, name=name, tags=[])))[0]["container"]
     cid = entry["container_id"]
     t.http("POST", f"/containers/{cid}/versions", 201, b"second",
-           headers=upload_headers({"expected_version": 1}))
+           headers=upload_headers({"expected_version": 1, "expected_path": f"{folder}/{name}"}))
     original = t.path(entry) / "v000001"
     hidden = t.root / "v1"
     original.rename(hidden)
@@ -550,6 +554,7 @@ def frozen_folder_move(t):
     target = "/disk2/photos"
 
     def create(folder, name):
+        t.make_folders(folder)
         return t.http("POST", "/containers", 201, b"first",
                       headers=upload_headers(dict(folder=folder, name=name, tags=[])))[0]["container"]
 
@@ -563,7 +568,8 @@ def frozen_folder_move(t):
 
     def start_append(connection, container):
         connection.putrequest("POST", f"/containers/{container['container_id']}/versions")
-        for name, value in upload_headers({"expected_version": 1}).items():
+        params = {"expected_version": 1, "expected_path": f"{container['folder']}/{container['name']}"}
+        for name, value in upload_headers(params).items():
             connection.putheader(name, value)
         connection.putheader("Authorization", f"Bearer {t.token}")
         connection.putheader("Content-Length", "4")
@@ -614,7 +620,7 @@ def frozen_folder_move(t):
         finally:
             blocked.close()
         t.http("POST", f"/containers/{cid}/versions", 423, b"late",
-               headers=upload_headers({"expected_version": 1}))
+               headers=upload_headers({"expected_version": 1, "expected_path": f"{source}/original.txt"}))
         t.http("PATCH", f"/containers/{cid}", 423, {"tags": ["late"]})
         t.http("PATCH", f"/containers/{other}", 423,
                {"expected_path": f"{sibling}/unrelated.txt", "folder": source})
@@ -662,6 +668,7 @@ def frozen_folder_move(t):
     entry = next(entry for entry in t.http("GET", "/recycle", 200)[0]["entries"]
                  if entry["container"]["container_id"] == recovered["container_id"])
     assert entry["container"]["latest_version"] == 2
+    t.make_folders(source)
     restored, _ = t.http("POST", f"/recycle/{entry['recycle']['recycle_id']}/restore", 200, {"folder": source})
     assert restored["container_id"] != recovered["container_id"]
     t.http("GET", f"/containers/{recovered['container_id']}", 404)

@@ -154,7 +154,8 @@ fn execute_remote(root: &Path, remote: &Remote, command: Command) -> Result<()> 
             limit: None,
         }) {
             RecycleCommand::Move { id } => emit(remote.recycle_file(&id, None)?),
-            RecycleCommand::Purge { id, .. } => emit(remote.purge(id.as_ref())?),
+            RecycleCommand::Purge { id: Some(id), .. } => emit(remote.purge(&id)?),
+            RecycleCommand::Purge { id: None, .. } => emit(remote.purge_all()?),
             RecycleCommand::Ls { cursor, limit } => {
                 emit(Catalog::open(remote, root)?.recycle(&RecycleFilter { cursor, limit })?)
             }

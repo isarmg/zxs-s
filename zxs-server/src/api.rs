@@ -76,7 +76,7 @@ pub fn router(state: Shared) -> Router {
             "/containers/{id}/versions/{version}/payload",
             get(payload::send),
         )
-        .route("/recycle", get(recycle).delete(writes::purge))
+        .route("/recycle", get(recycle))
         .route("/recycle/{id}", delete(writes::purge))
         .route("/recycle/{id}/restore", post(writes::restore))
         .route(
@@ -185,6 +185,7 @@ impl Error {
             Self::Missing(_) => (StatusCode::NOT_FOUND, "not_found", None),
             Self::FolderMoving(_) => (StatusCode::LOCKED, "folder_moving", None),
             Self::Recovery => (StatusCode::SERVICE_UNAVAILABLE, "recovery_required", None),
+            Self::DiskUnavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "disk_unavailable", None),
             Self::RecycleFull => full("recycle_storage_full"),
             Self::RecycleOffline => full("recycle_storage_offline"),
             Self::Io(error) if error.kind() == std::io::ErrorKind::StorageFull => {

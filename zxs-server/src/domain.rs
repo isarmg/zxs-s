@@ -29,8 +29,10 @@ pub enum Error {
     FolderNotEmpty,
     #[error("{0}")]
     FolderMoving(String),
-    #[error("storage requires recovery before serving requests")]
+    #[error("storage requires recovery to complete this request")]
     Recovery,
+    #[error("registered disk {0} is unavailable")]
+    DiskUnavailable(DiskName),
     #[error("internal error: {0}")]
     Internal(&'static str),
     #[error("no readable versions in {0}")]

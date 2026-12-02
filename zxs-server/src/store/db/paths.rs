@@ -7,48 +7,28 @@ const MOVE_FOLDERS: &str = "UPDATE folders SET
     path=?2||substr(path,length(?1)+1),
     parent_key=CASE WHEN path=?1 THEN ?5 ELSE ?2||substr(parent_key,length(?1)+1) END
     WHERE path=?1 OR (path>=?3 AND path<?4)";
-const MOVE_CONTAINERS: &str = "UPDATE containers SET
-    folder=?2||substr(folder,length(?1)+1),
-    path_key=?2||substr(path_key,length(?1)+1)
+const MOVE_CONTAINERS: &str = "UPDATE containers SET folder=?2||substr(folder,length(?1)+1)
     WHERE path_key>=?3 AND path_key<?4";
 
 impl Db {
-    pub fn missing_parent(&self, target: &FolderPath) -> Result<Option<FolderPath>> {
-        match ancestors(&*self.read()?, target.parent()) {
-            // The regular target check reports occupied paths after checking request preconditions.
-            Err(Error::TargetOccupied(_)) => Ok(None),
-            result => result,
-        }
-    }
-
     pub fn require_folder(&self, path: &FolderPath) -> Result<()> {
         require_folder(&*self.read()?, path)
+    }
+
+    pub fn require_parent(&self, parent: &FolderPath) -> Result<()> {
+        require_parent(&*self.read()?, parent)
     }
 
     pub fn check_container(
         &self,
         (folder, name): (&FolderPath, &FileName),
         except: Option<&ContainerId>,
-        existing_folder: bool,
-    ) -> Result<Option<FolderPath>> {
-        let read = self.read()?;
-        let tx = read.unchecked_transaction()?;
-        let path = folder.child(name.as_str())?;
-        let missing = if existing_folder {
-            require_folder(&tx, folder)?;
-            None
-        } else {
-            ancestors(&tx, Some(folder.clone()))?
-        };
-        container_slot(&tx, &path, except)?;
-        Ok(missing)
+    ) -> Result<()> {
+        let path = folder.child(name)?;
+        container_slot(&*self.read()?, &path, except)
     }
 
-    pub fn check_move_folder(
-        &self,
-        from: &FolderPath,
-        to: &FolderPath,
-    ) -> Result<Option<FolderPath>> {
+    pub fn check_move_folder(&self, from: &FolderPath, to: &FolderPath) -> Result<()> {
         let from_key = from.as_str();
         let to_key = to.as_str();
         let (start, end) = descendants(from_key);
@@ -59,7 +39,7 @@ impl Db {
         }
         let conn = self.read()?;
         require_folder(&conn, from)?;
-        let missing = folder_target(&conn, to, Some(from))?;
+        folder_target(&conn, to, Some(from))?;
         let (old_len, new_len) = (from.as_str().len(), to.as_str().len());
         if new_len > old_len {
             let longest: usize = conn
@@ -71,7 +51,7 @@ impl Db {
                 ));
             }
         }
-        Ok(missing)
+        Ok(())
     }
 
     pub fn check_delete_folder(&self, folder: &FolderPath) -> Result<()> {
@@ -108,12 +88,11 @@ pub(super) fn folder_target(
     conn: &Connection,
     path: &FolderPath,
     except: Option<&FolderPath>,
-) -> Result<Option<FolderPath>> {
-    let missing = ancestors(conn, path.parent())?;
+) -> Result<()> {
     match occupant(conn, path, (except, None))? {
         Some(true) => Err(conflict("folder already exists as", path)),
         Some(false) => Err(conflict("the path is occupied by a container:", path)),
-        None => Ok(missing),
+        None => Ok(()),
     }
 }
 
@@ -148,22 +127,10 @@ pub fn put_folder(tx: &Transaction<'_>, folder: &FolderPath) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn put_ancestors(tx: &Transaction<'_>, folder: &FolderPath) -> Result<()> {
-    let mut parent = Some(folder.clone());
-    while let Some(folder) = parent {
-        if folder_exists(tx, &folder)? {
-            break;
-        }
-        put_folder(tx, &folder)?;
-        parent = folder.parent();
-    }
-    Ok(())
-}
-
 pub(super) fn move_folder(tx: &Transaction<'_>, from: &FolderPath, to: &FolderPath) -> Result<()> {
     require_folder(tx, from)?;
     let parent = to.parent().ok_or(Error::Recovery)?;
-    put_ancestors(tx, &parent)?;
+    require_folder(tx, &parent)?;
     let key = from.as_str();
     let (start, end) = descendants(key);
     let parameters = params![key, to.as_str(), start, end, parent.as_str()];
@@ -172,21 +139,21 @@ pub(super) fn move_folder(tx: &Transaction<'_>, from: &FolderPath, to: &FolderPa
     Ok(())
 }
 
-fn ancestors(conn: &Connection, mut current: Option<FolderPath>) -> Result<Option<FolderPath>> {
-    let mut missing = None;
-    while let Some(folder) = current {
-        match occupant(conn, &folder, (None, None))? {
-            Some(true) => return Ok(missing),
-            Some(false) => {
-                return Err(conflict("a container occupies ancestor", &folder));
-            }
-            None => {
-                current = folder.parent();
-                missing = Some(folder);
-            }
+pub(super) fn require_parent(conn: &Connection, parent: &FolderPath) -> Result<()> {
+    let mut path = parent;
+    let mut ancestor;
+    loop {
+        match occupant(conn, path, (None, None))? {
+            Some(true) if path == parent => return Ok(()),
+            Some(true) => break,
+            Some(false) => return Err(conflict("a container occupies ancestor", path)),
+            None => {}
         }
+        let Some(next) = path.parent() else { break };
+        ancestor = next;
+        path = &ancestor;
     }
-    Ok(missing)
+    Err(Error::Missing("folder not found"))
 }
 
 pub(super) fn folder_exists(conn: &Connection, folder: &FolderPath) -> Result<bool> {

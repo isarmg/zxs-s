@@ -1,92 +1,49 @@
 use axum::{body::Body, http::Method};
 
 use super::{
-    Arc, AxState, ContainerId, Error, FileName, HeaderMap, Path, Response, Result, Shared,
-    StatusCode, VersionNum, blocking, header,
+    Arc, AxState, ContainerId, Error, FileName, Path, Response, Result, Shared, VersionNum,
+    blocking, header,
 };
 
 pub async fn send(
     AxState(state): AxState<Shared>,
     Path((id, number)): Path<(ContainerId, VersionNum)>,
     method: Method,
-    headers: HeaderMap,
 ) -> Result<Response> {
-    let lookup = Arc::clone(&state);
-    let (version, file) = blocking(move || lookup.open_payload(&id, number)).await?;
-    let etag = format!("\"{}\"", version.blake3);
-    let mut response = Response::builder()
-        .header(header::ETAG, &etag)
-        .header(header::ACCEPT_RANGES, "bytes")
+    let open = || {
+        let lookup = Arc::clone(&state);
+        let id = id.clone();
+        blocking(move || lookup.open_payload(&id, number))
+    };
+    let (mut version, mut file) = open().await?;
+    let body = if method == Method::GET && version.size > 0 {
+        let slots = state.transfer_slots(Some(version.size));
+        let permit = if let Ok(permit) = Arc::clone(&slots).try_acquire_owned() {
+            permit
+        } else {
+            // A queued request must not keep a pruned or recycled payload alive.
+            drop(file);
+            let permit = slots.acquire_owned().await.map_err(|_| Error::Recovery)?;
+            (version, file) = open().await?;
+            permit
+        };
+        super::stream::download(file, version.size, permit)
+    } else {
+        Body::empty()
+    };
+    Response::builder()
+        .header(header::ETAG, format!("\"{}\"", version.blake3))
         .header(header::CACHE_CONTROL, "private, no-store")
         .header(header::REFERRER_POLICY, "no-referrer")
-        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-    let if_range = headers.get(header::IF_RANGE);
-    let partial = method == Method::GET && if_range.is_none_or(|value| value == etag.as_str());
-    let span = if partial {
-        range(&headers, version.size)
-    } else {
-        Ok(None)
-    };
-    let invalid_response = |_| Error::Internal("invalid payload response headers");
-    let (start, length) = match span {
-        Err(()) => {
-            return response
-                .status(StatusCode::RANGE_NOT_SATISFIABLE)
-                .header(header::CONTENT_RANGE, format!("bytes */{}", version.size))
-                .body(Body::empty())
-                .map_err(invalid_response);
-        }
-        Ok(Some((start, end))) => {
-            response = response.status(StatusCode::PARTIAL_CONTENT).header(
-                header::CONTENT_RANGE,
-                format!("bytes {start}-{end}/{}", version.size),
-            );
-            (start, end - start + 1)
-        }
-        Ok(None) => (0, version.size),
-    };
-    let disposition = disposition(&version.name_at_commit);
-    let mut response = response
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CONTENT_TYPE, "application/octet-stream")
-        .header(header::CONTENT_LENGTH, length)
-        .header(header::CONTENT_DISPOSITION, disposition)
-        .body(Body::empty())
-        .map_err(invalid_response)?;
-    if method == Method::GET && length > 0 {
-        let permit = state.transfer(Some(length)).await?;
-        *response.body_mut() = super::stream::download(file, start, length, permit);
-    }
-    Ok(response)
-}
-
-fn range(headers: &HeaderMap, size: u64) -> std::result::Result<Option<(u64, u64)>, ()> {
-    let Some(range) = headers.get(header::RANGE) else {
-        return Ok(None);
-    };
-    if headers.get_all(header::RANGE).iter().count() != 1 {
-        return Err(());
-    }
-    let (unit, value) = range.to_str().map_err(|_| ())?.split_once('=').ok_or(())?;
-    if !unit.eq_ignore_ascii_case("bytes") {
-        return Ok(None);
-    }
-    let last = size.checked_sub(1).ok_or(())?;
-    let (left, right) = value.split_once('-').ok_or(())?;
-    let (start, end) = if left.is_empty() {
-        (size.saturating_sub(number(right)?), last)
-    } else if right.is_empty() {
-        (number(left)?, last)
-    } else {
-        (number(left)?, number(right)?.min(last))
-    };
-    (start <= end).then_some(Some((start, end))).ok_or(())
-}
-
-fn number(text: &str) -> std::result::Result<u64, ()> {
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(());
-    }
-    Ok(text.parse().unwrap_or(u64::MAX))
+        .header(header::CONTENT_LENGTH, version.size)
+        .header(
+            header::CONTENT_DISPOSITION,
+            disposition(&version.name_at_commit),
+        )
+        .body(body)
+        .map_err(|_| Error::Internal("invalid payload response headers"))
 }
 
 fn disposition(name: &FileName) -> String {
@@ -100,45 +57,4 @@ fn disposition(name: &FileName) -> String {
         }
     }
     output
-}
-
-#[cfg(test)]
-mod tests {
-    use axum::http::{HeaderMap, HeaderValue, header};
-
-    use super::range;
-
-    #[test]
-    fn single_ranges_clamp_to_the_payload() {
-        for (range_text, size, expected) in [
-            ("bytes=0-0", 1, Ok(Some((0, 0)))),
-            ("bytes=3-", 6, Ok(Some((3, 5)))),
-            ("bytes=3-20", 6, Ok(Some((3, 5)))),
-            ("bytes=-2", 6, Ok(Some((4, 5)))),
-            ("BYTES=-20", 6, Ok(Some((0, 5)))),
-            ("records=0-1", 6, Ok(None)),
-            ("bytes=6-", 6, Err(())),
-            ("bytes=4-2", 6, Err(())),
-            ("bytes=-0", 6, Err(())),
-            ("bytes=0-0", 0, Err(())),
-            ("bytes=0-1,2-3", 6, Err(())),
-            ("bytes=18446744073709551616-", 6, Err(())),
-            ("bytes=3-18446744073709551616", 6, Ok(Some((3, 5)))),
-            ("bytes=-18446744073709551616", 6, Ok(Some((0, 5)))),
-            ("bytes=-", 6, Err(())),
-        ] {
-            let mut headers = HeaderMap::new();
-            headers.insert(header::RANGE, HeaderValue::from_static(range_text));
-            assert_eq!(range(&headers, size), expected, "{range_text}");
-        }
-    }
-
-    #[test]
-    fn range_header_is_optional_and_single() {
-        let mut headers = HeaderMap::new();
-        assert_eq!(range(&headers, 6), Ok(None));
-        headers.append(header::RANGE, HeaderValue::from_static("bytes=0-0"));
-        headers.append(header::RANGE, HeaderValue::from_static("bytes=2-2"));
-        assert_eq!(range(&headers, 6), Err(()));
-    }
 }

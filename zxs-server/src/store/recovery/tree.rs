@@ -105,6 +105,7 @@ impl Store {
     }
 
     fn recycle_batches(&self, disk: &DiskName) -> Result<Vec<(DiskName, PathBuf)>> {
+        self.require_disk(DiskKind::Recycle, disk)?;
         let mut items = Vec::new();
         for entry in fs::read_dir(self.paths.disk_root(DiskKind::Recycle, disk))? {
             let entry = entry?;
