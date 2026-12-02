@@ -7,7 +7,7 @@ use crate::{
     domain::{
         DiskName, Error, FileName, FolderPath, RecycleId, RecycleInfo, Recycled, Result, VersionNum,
     },
-    store::{Layout, fs_ops::container_meta},
+    store::{DiskKind, Layout, fs_ops::container_meta},
 };
 
 impl Db {
@@ -26,7 +26,9 @@ impl Db {
         let result = write_index(&writer, |tx| {
             tx.execute_batch(REBUILD_SCHEMA)?;
             build(tx)?;
-            compare.map_or(Ok(()), |paths| compare_indexed_paths(paths, tx, true))
+            compare.map_or(Ok(()), |paths| {
+                compare_indexed_paths(paths, tx, Audit::Rebuild)
+            })
         });
         let detached = compare.map_or(Ok(()), |_| {
             writer.execute_batch("DETACH DATABASE previous;")
@@ -36,10 +38,18 @@ impl Db {
 
     pub fn check_purge(&self, paths: &Layout, planned: &HashMap<PathBuf, Recycled>) -> Result<()> {
         check_archives(paths, &*self.read()?, INDEXED_ARCHIVES, |batch| {
-            let present = planned.contains_key(&batch);
-            present.then_some(()).ok_or(Error::IncompleteHistory(batch))
+            ensure(planned.contains_key(&batch), batch)
         })
     }
+}
+
+/// How indexed paths are compared with the disks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Audit {
+    /// Every indexed path must exist on an online disk.
+    Present,
+    /// The queries return only rows lost by the rebuild, so every returned row is an error.
+    Rebuild,
 }
 
 // Check each container's identity once, then check each indexed version directory.
@@ -59,40 +69,38 @@ pub(crate) fn check_indexed_paths(paths: &Layout) -> Result<()> {
     if path.try_exists()? {
         let index = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         if !rows::index_empty(&index)? {
-            return compare_indexed_paths(paths, &index, false);
+            return compare_indexed_paths(paths, &index, Audit::Present);
         }
     }
     Ok(())
 }
 
-fn compare_indexed_paths(paths: &Layout, index: &Connection, rebuilding: bool) -> Result<()> {
-    let (versions, archives) = if rebuilding {
-        (MISSING_VERSIONS, MISSING_ARCHIVES)
-    } else {
-        (INDEXED_VERSIONS, INDEXED_ARCHIVES)
+fn compare_indexed_paths(paths: &Layout, index: &Connection, audit: Audit) -> Result<()> {
+    let (versions, archives) = match audit {
+        Audit::Present => (INDEXED_VERSIONS, INDEXED_ARCHIVES),
+        Audit::Rebuild => (MISSING_VERSIONS, MISSING_ARCHIVES),
     };
     let mut versions = index.prepare(versions)?;
-    let rows = versions.query_and_then([], |row| check_version(paths, row, rebuilding))?;
+    let rows = versions.query_and_then([], |row| check_version(paths, row, audit))?;
     rows.collect::<Result<()>>()?;
     check_archives(paths, index, archives, |batch| {
-        check_path(Layout::metadata(&batch), rebuilding, fs::Metadata::is_file)
+        check_path(Layout::metadata(&batch), audit, fs::Metadata::is_file)
     })
 }
 
-fn check_version(paths: &Layout, row: &Row<'_>, rebuilding: bool) -> Result<()> {
+fn check_version(paths: &Layout, row: &Row<'_>, audit: Audit) -> Result<()> {
     let folder = FolderPath::parse(row.get::<_, String>(0)?)?;
-    let disk = folder.disk()?;
-    if !paths.data_disks.iter().any(|online| online.name == disk) {
+    if !paths.is_online(DiskKind::Data, &folder.disk()?) {
         return Ok(());
     }
     let name = FileName::parse(row.get::<_, String>(1)?)?;
     let path = paths.container_at(&folder, &name);
     if let Some(id) = row.get::<_, Option<String>>(3)? {
         let present = container_meta(&path).is_ok_and(|meta| meta.id.as_str() == id);
-        return present.then_some(()).ok_or(Error::IncompleteHistory(path));
+        return ensure(present, path);
     }
     let version = Layout::version(&path, VersionNum::new(row.get(2)?)?);
-    check_path(version, rebuilding, fs::Metadata::is_dir)
+    check_path(version, audit, fs::Metadata::is_dir)
 }
 
 fn check_archives(
@@ -104,7 +112,7 @@ fn check_archives(
     let mut query = index.prepare(sql)?;
     let rows = query.query_and_then([], |row| {
         let disk = DiskName::parse(row.get::<_, String>(2)?)?;
-        if !paths.recycle_disks.iter().any(|online| online.name == disk) {
+        if !paths.is_online(DiskKind::Recycle, &disk) {
             return Ok(());
         }
         let recycle = RecycleInfo {
@@ -116,7 +124,12 @@ fn check_archives(
     rows.collect()
 }
 
-fn check_path(path: PathBuf, rebuilding: bool, matches: fn(&fs::Metadata) -> bool) -> Result<()> {
-    let present = !rebuilding && fs::symlink_metadata(&path).as_ref().is_ok_and(matches);
+fn check_path(path: PathBuf, audit: Audit, matches: fn(&fs::Metadata) -> bool) -> Result<()> {
+    let present =
+        audit == Audit::Present && fs::symlink_metadata(&path).as_ref().is_ok_and(matches);
+    ensure(present, path)
+}
+
+fn ensure(present: bool, path: PathBuf) -> Result<()> {
     present.then_some(()).ok_or(Error::IncompleteHistory(path))
 }

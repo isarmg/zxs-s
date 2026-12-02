@@ -11,7 +11,7 @@ pub use types::*;
 pub enum Error {
     #[error("{0}")]
     Invalid(String),
-    #[error("invalid_name: {0}")]
+    #[error("{INVALID_NAME_PREFIX}{0}")]
     InvalidName(String),
     #[error("authentication required")]
     Unauthorized,
@@ -58,6 +58,8 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 pub const BUFFER: usize = 2 * 1024 * 1024;
 pub const METADATA_LIMIT: usize = 1024 * 1024;
+pub const MAX_PATH_BYTES: usize = 1024;
+pub const INVALID_NAME_PREFIX: &str = "invalid_name: ";
 
 pub fn update_hash(hasher: &mut blake3::Hasher, bytes: &[u8]) {
     if bytes.len() < 512 * 1024 {

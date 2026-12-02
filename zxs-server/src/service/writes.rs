@@ -5,6 +5,9 @@ use std::{
 
 use super::{ContainerId, Error, FolderPath, RecycleId, Result, TxId};
 
+/// One mutex guards three cooperating mechanisms, because a cross-disk move must
+/// register its destination write and freeze its source atomically:
+/// FIFO resource locks, admitted writes, and frozen folder trees.
 #[derive(Default)]
 pub(super) struct Writes {
     state: Mutex<Active>,
@@ -85,12 +88,17 @@ pub(super) struct FrozenFolder<'a> {
 }
 
 impl Writes {
+    /// A poisoned lock means a writer panicked mid-update, so the service needs recovery.
+    fn active(&self) -> Result<MutexGuard<'_, Active>> {
+        self.state.lock().map_err(|_| Error::Recovery)
+    }
+
     pub(super) fn lock<'r>(
         &self,
         resources: impl IntoIterator<Item = Resource<'r>>,
     ) -> Result<ResourceGuard<'_>> {
         let keys: Arc<[_]> = resources.into_iter().map(Resource::key).collect();
-        let mut state = self.state.lock().map_err(|_| Error::Recovery)?;
+        let mut state = self.active()?;
         state.locks.push(Arc::clone(&keys));
         // Only earlier conflicting requests have priority. No partially held resource set.
         let _ready = self
@@ -109,14 +117,12 @@ impl Writes {
     #[cfg(test)]
     pub(super) fn held(&self, resource: Resource<'_>) -> bool {
         let key = resource.key();
-        self.state
-            .lock()
+        self.active()
             .is_ok_and(|state| state.locks.iter().any(|keys| keys.contains(&key)))
     }
 
     pub(super) fn admit(self: &Arc<Self>, id: &TxId, paths: &[&FolderPath]) -> Result<WritePermit> {
-        let mut state = self.state.lock().map_err(|_| Error::Recovery)?;
-        self.register(&mut state, id, paths)
+        self.register(&mut *self.active()?, id, paths)
     }
 
     fn register(
@@ -150,8 +156,7 @@ impl Writes {
         folder: &FolderPath,
         operation: FolderOperation,
     ) -> Result<FrozenFolder<'_>> {
-        let state = self.state.lock().map_err(|_| Error::Recovery)?;
-        self.freeze_locked(state, folder, operation)
+        self.freeze_locked(self.active()?, folder, operation)
     }
 
     pub(super) fn freeze_move(
@@ -165,7 +170,7 @@ impl Writes {
                 "cross-disk source and target overlap".into(),
             ));
         }
-        let mut state = self.state.lock().map_err(|_| Error::Recovery)?;
+        let mut state = self.active()?;
         let destination = self.register(&mut state, tx, &[to])?;
         // Register both ends before waiting, so a reverse move cannot wait on our destination.
         let frozen = self.freeze_locked(state, from, FolderOperation::Move)?;
@@ -384,15 +389,7 @@ mod tests {
             writes.freeze_move(&new_tx_id()?, &from, &different),
             Err(Error::FolderMoving(_))
         ));
-        assert_eq!(
-            writes
-                .state
-                .lock()
-                .map_err(|_| Error::Recovery)?
-                .writes
-                .len(),
-            2
-        );
+        assert_eq!(writes.active()?.writes.len(), 2);
         Ok(())
     }
 }

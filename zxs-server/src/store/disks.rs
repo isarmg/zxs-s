@@ -193,11 +193,9 @@ impl RecycleTargets {
 
 #[cfg(test)]
 mod tests {
-    use std::net::SocketAddr;
-
     use crate::test_support::{TestDir, prepare_disk};
 
-    use super::{Config, DiskName, Error, RecycleTargets, Result, fs};
+    use super::{DiskName, Error, RecycleTargets, Result, fs};
 
     #[test]
     fn recycle_selects_the_most_space_and_accounts_for_prior_allocations() -> Result<()> {
@@ -220,13 +218,7 @@ mod tests {
     fn missing_recycle_root_does_not_block_registration() -> Result<()> {
         let root = TestDir::create()?;
         let store = root.store()?;
-        let mut config = Config {
-            listen: SocketAddr::from(([127, 0, 0, 1], 0)),
-            recycle_dir: store.paths.recycle.clone(),
-            password_hash: String::new(),
-            data_disks: store.paths.data_disks.clone(),
-            recycle_disks: store.paths.recycle_disks.clone(),
-        };
+        let mut config = TestDir::config(&store);
         fs::rename(&config.recycle_dir, root.0.join("offline"))?;
         prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
 

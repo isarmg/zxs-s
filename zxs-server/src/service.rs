@@ -286,11 +286,11 @@ fn open_index(store: &Store, rebuild: bool) -> Result<Db> {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, net::SocketAddr, os::unix::fs::FileExt, path::Path};
+    use std::{fs, os::unix::fs::FileExt, path::Path};
 
     use crate::test_support::{TestDir, prepare_disk};
 
-    use super::{Config, Db, Error, FolderPath, Result, State, open_index};
+    use super::{Db, Error, FolderPath, Result, State, open_index};
 
     #[test]
     fn rebuilding_replaces_a_corrupt_disposable_index() -> Result<()> {
@@ -322,13 +322,7 @@ mod tests {
     fn syncing_disks_rebuilds_a_partially_corrupt_index() -> Result<()> {
         let root = TestDir::create()?;
         let store = root.store()?;
-        let config = Config {
-            listen: SocketAddr::from(([127, 0, 0, 1], 0)),
-            recycle_dir: store.paths.recycle.clone(),
-            password_hash: String::new(),
-            data_disks: store.paths.data_disks.clone(),
-            recycle_disks: store.paths.recycle_disks.clone(),
-        };
+        let config = TestDir::config(&store);
         let existing = FolderPath::parse("/disk1/existing")?;
         fs::create_dir(store.paths.folder(&existing))?;
         open_index(&store, true)?;

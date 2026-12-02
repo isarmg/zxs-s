@@ -42,12 +42,19 @@ struct Args {
 #[derive(Subcommand)]
 enum Command {
     Init,
+    ResetPassword,
+    #[command(flatten)]
+    Online(OnlineCommand),
+}
+
+/// Commands that need the recycle root and every online disk bound.
+#[derive(Subcommand)]
+enum OnlineCommand {
     Serve {
         #[arg(long)]
         listen: Option<SocketAddr>,
     },
     SyncDisks,
-    ResetPassword,
     Verify,
     RebuildIndex,
 }
@@ -67,21 +74,24 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<()> {
-    if matches!(args.command, Command::Init) {
-        return init(&args.data_dir, args.recycle_dir.as_deref());
-    }
+    let command = match &args.command {
+        Command::Init => return init(&args.data_dir, args.recycle_dir.as_deref()),
+        Command::ResetPassword => None,
+        Command::Online(command) => Some(command),
+    };
+    // The recycle root is only known from the configuration, so it is bound below.
     let mut store = Store {
         paths: Layout::new(args.data_dir.canonicalize()?, PathBuf::new()),
     };
     let lock = store.lock()?;
     let mut config = store.config()?;
-    if matches!(args.command, Command::ResetPassword) {
+    let Some(command) = command else {
         let _lock = lock;
         config.password_hash = service::password_hash(&password()?)?;
         store.save_config(&config)?;
         println!("Password reset");
         return Ok(());
-    }
+    };
     bind_recycle(&mut store, &config, args.recycle_dir.as_deref())?;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     rayon::ThreadPoolBuilder::new()
@@ -89,23 +99,23 @@ fn run(args: &Args) -> Result<()> {
         .build_global()
         .map_err(|error| Error::Config(error.to_string()))?;
     store.bind_online(&config)?;
+    // `open` owns the lock, so it is held until the command finishes even if unused.
     let open = |store, rebuild| State::open(store, config, lock, rebuild);
-    match args.command {
-        Command::Serve { listen } => return run_online(open(store, false)?, listen, threads),
-        Command::SyncDisks => {
+    match command {
+        OnlineCommand::Serve { listen } => {
+            return run_online(open(store, false)?, *listen, threads);
+        }
+        OnlineCommand::SyncDisks => {
             if open(store, false)?.sync_disks()? {
                 println!("Disk registrations updated");
             } else {
                 println!("No new disks to register");
             }
         }
-        Command::Verify => println!("Verified {} versions", service::verify(&store)?),
-        Command::RebuildIndex => {
+        OnlineCommand::Verify => println!("Verified {} versions", service::verify(&store)?),
+        OnlineCommand::RebuildIndex => {
             let _state = open(store, true)?;
             println!("Index rebuilt");
-        }
-        Command::Init | Command::ResetPassword => {
-            return Err(Error::Internal("unexpected maintenance command"));
         }
     }
     Ok(())

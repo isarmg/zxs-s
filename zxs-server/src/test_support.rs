@@ -1,12 +1,13 @@
 use std::{
     fs,
     io::{self, Read},
+    net::SocketAddr,
     path::{Path, PathBuf},
 };
 
 use crate::{
     domain::Result,
-    store::{DiskKind, Layout, Store},
+    store::{Config, DiskKind, Layout, Store},
 };
 
 pub struct TestDir(pub PathBuf);
@@ -33,6 +34,17 @@ impl TestDir {
         store.paths.recycle_disks = store.register_disks(DiskKind::Recycle, &[])?;
         store.prepare()?;
         Ok(store)
+    }
+
+    /// A configuration matching `store`, listening on an ephemeral loopback port.
+    pub fn config(store: &Store) -> Config {
+        Config {
+            listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+            recycle_dir: store.paths.recycle.clone(),
+            password_hash: String::new(),
+            data_disks: store.paths.data_disks.clone(),
+            recycle_disks: store.paths.recycle_disks.clone(),
+        }
     }
 }
 

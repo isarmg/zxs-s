@@ -217,6 +217,13 @@ pub struct FolderMove {
     pub to: FolderPath,
 }
 
+impl FolderMove {
+    /// Whether both ends name valid, different disks, so the move must copy data.
+    pub fn crosses_disks(&self) -> bool {
+        matches!((self.from.disk(), self.to.disk()), (Ok(from), Ok(to)) if from != to)
+    }
+}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prune {
@@ -304,7 +311,7 @@ pub enum Change {
 mod tests {
     use serde_json::json;
 
-    use super::{ArchivedContainer, Container, ContainerMeta, FileName, FolderPath};
+    use super::{ArchivedContainer, Container, ContainerMeta, FileName, FolderMove, FolderPath};
     use crate::domain::Result;
 
     #[test]
@@ -355,6 +362,20 @@ mod tests {
 
         let restore = super::Restore { folder, name: None };
         assert_eq!(archived.restore(restore), live);
+        Ok(())
+    }
+
+    #[test]
+    fn only_moves_between_valid_disks_cross_disks() -> Result<()> {
+        let movement = |from: &str, to: &str| -> Result<FolderMove> {
+            Ok(FolderMove {
+                from: FolderPath::parse(from)?,
+                to: FolderPath::parse(to)?,
+            })
+        };
+        assert!(movement("/a/x", "/b/x")?.crosses_disks());
+        assert!(!movement("/a/x", "/a/y/z")?.crosses_disks());
+        assert!(!movement("/", "/b/x")?.crosses_disks());
         Ok(())
     }
 }

@@ -50,6 +50,8 @@ pub async fn feed(mut body: Body, sender: Sender<Vec<u8>>, size: u64) -> Result<
 
 type Chunk = io::Result<Bytes>;
 
+/// Streams chunks while sharing the transfer permit with the blocking reader thread:
+/// dropping the body closes the channel so the reader exits, and the permit returns once both end.
 struct Download {
     receiver: Receiver<Chunk>,
     _permit: Arc<OwnedSemaphorePermit>,
@@ -83,8 +85,10 @@ pub fn download(mut file: File, start: u64, remaining: u64, permit: OwnedSemapho
 }
 
 fn send_file(mut file: File, mut remaining: u64, sender: &Sender<Chunk>) -> io::Result<()> {
-    // Disk read, one queued chunk and HTTP write can overlap.
-    let mut recent = [const { Bytes::new() }; 3];
+    // Three slots cover the active disk read, the single queued chunk and the chunk hyper is writing,
+    // so the oldest buffer is normally unique again when its slot rotates back to the front.
+    const RECENT_BUFFERS: usize = 3;
+    let mut recent = [const { Bytes::new() }; RECENT_BUFFERS];
     while remaining > 0 {
         let size = usize::try_from(remaining).unwrap_or(BUFFER).min(BUFFER);
         // Hyper may still hold a slice. Only reclaim the original allocation when unique.

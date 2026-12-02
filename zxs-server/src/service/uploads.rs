@@ -16,9 +16,12 @@ pub enum UploadIntent {
 
 pub struct UploadHeaders {
     pub size: u64,
-    pub hash: Option<Blake3Hash>,
+    /// The client's claimed payload hash, checked once the body has been received.
+    pub expected: Option<Blake3Hash>,
 }
 
+/// What the publication re-checks: the folder requirement of a new container,
+/// or the version an append was based on.
 enum Base {
     Create(bool),
     Append(VersionNum),
@@ -42,38 +45,37 @@ impl State {
         headers: UploadHeaders,
     ) -> Result<Box<Upload>> {
         let tx_id = new_tx_id()?;
-        let (container, base, guard) = match intent {
+        let (container, path, base, next, guard) = match intent {
             UploadIntent::Create(params) => {
                 let path = params.folder.child(params.name.as_str())?;
                 let guard = self.lock_resources(&[Resource::Target(&path)])?;
-                (
-                    self.prepare_new(params.clone())?,
-                    Base::Create(params.require_folder),
-                    guard,
-                )
+                let container = self.prepare_new(params.clone())?;
+                let base = Base::Create(params.require_folder);
+                (container, path, base, VersionNum::FIRST, guard)
             }
             UploadIntent::Append(id, params) => {
                 let (container, guard) = self.locked_container(id)?;
-                (container, Base::Append(params.expected_version), guard)
+                let path = container.folder.child(container.name.as_str())?;
+                if let Some(expected) = &params.expected_path
+                    && expected != &path
+                {
+                    return Err(Error::PathChanged(format!(
+                        "container moved or was renamed before upload from {expected} to {path}"
+                    )));
+                }
+                check_expected(container.latest_version, params.expected_version)?;
+                let next = container.latest_version.next()?;
+                (
+                    container,
+                    path,
+                    Base::Append(params.expected_version),
+                    next,
+                    guard,
+                )
             }
         };
-        let path = container.folder.child(container.name.as_str())?;
-        if let UploadIntent::Append(_, params) = intent {
-            if let Some(expected) = &params.expected_path
-                && expected != &path
-            {
-                return Err(Error::PathChanged(format!(
-                    "container moved or was renamed before upload from {expected} to {path}"
-                )));
-            }
-            check_expected(container.latest_version, params.expected_version)?;
-        }
         let write = self.writes.admit(&tx_id, &[&path])?;
         drop(guard);
-        let next = match base {
-            Base::Create(_) => VersionNum::FIRST,
-            Base::Append(_) => container.latest_version.next()?,
-        };
         let disk = self.store.paths.data_disk(&container.folder)?;
         let staging = self.store.stage(&disk, &tx_id)?;
         staging.create_version_dir(next)?;
@@ -103,17 +105,14 @@ impl State {
         })
     }
 
-    pub fn finish_upload(&self, mut upload: Upload) -> Result<Commit> {
+    /// Publishes a received upload; `blake3` is the hash `Upload::receive` computed.
+    pub fn finish_upload(&self, mut upload: Upload, blake3: Blake3Hash) -> Result<Commit> {
         let version = Version {
             number: upload.next,
             created_at: now(),
             name_at_commit: upload.container.name.clone(),
             size: upload.headers.size,
-            blake3: upload
-                .headers
-                .hash
-                .take()
-                .ok_or(Error::Internal("upload completed without a payload hash"))?,
+            blake3,
         };
         upload.container.updated_at = version.created_at;
         upload.staging.prepare_upload(&version, &upload.container)?;
@@ -170,15 +169,15 @@ pub(super) fn check_expected(latest: VersionNum, expected: VersionNum) -> Result
 }
 
 impl Upload {
-    pub fn receive(&mut self, chunks: Receiver<Vec<u8>>) -> Result<()> {
+    /// Writes and seals the payload, returning its verified BLAKE3 hash.
+    pub fn receive(&self, chunks: Receiver<Vec<u8>>) -> Result<Blake3Hash> {
         let path =
             Layout::version(&self.staging.path, self.next).join(self.container.name.as_str());
-        self.headers.hash = Some(transfer::receive(
+        transfer::receive(
             chunks,
             &path,
             self.headers.size,
-            self.headers.hash.as_ref(),
-        )?);
-        Ok(())
+            self.headers.expected.as_ref(),
+        )
     }
 }

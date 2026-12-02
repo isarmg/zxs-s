@@ -1,7 +1,7 @@
 use rusqlite::{Connection, Transaction, params};
 
 use super::{Db, FOLDER_OCCUPIED, LONGEST_PATH, rows};
-use crate::domain::{ContainerId, Error, FileName, FolderPath, Result};
+use crate::domain::{ContainerId, Error, FileName, FolderPath, MAX_PATH_BYTES, Result};
 
 const MOVE_FOLDERS: &str = "UPDATE folders SET
     path=?2||substr(path,length(?1)+1),
@@ -65,7 +65,7 @@ impl Db {
             let longest: usize = conn
                 .prepare_cached(LONGEST_PATH)?
                 .query_row(params![from_key, start, end], |row| row.get(0))?;
-            if longest + (new_len - old_len) > 1024 {
+            if longest + (new_len - old_len) > MAX_PATH_BYTES {
                 return Err(Error::Conflict(
                     "moving the folder would exceed 1024 bytes in a descendant path".into(),
                 ));

@@ -8,7 +8,8 @@ use std::{future::Future, sync::Arc};
 use axum::{
     Json, Router,
     extract::{
-        DefaultBodyLimit, Path, Query, Request, State as AxState, rejection::QueryRejection,
+        DefaultBodyLimit, Path, Query, Request, State as AxState,
+        rejection::{JsonRejection, QueryRejection},
     },
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
@@ -19,19 +20,28 @@ use serde_json::json;
 
 use crate::{
     domain::{
-        BUFFER, Blake3Hash, ContainerId, ContainerPage, Error, FileName, Filter, METADATA_LIMIT,
-        RecycleFilter, RecycleId, RecyclePage, Result, SessionToken, VersionNum, invalid,
+        BUFFER, Blake3Hash, ContainerId, ContainerPage, Detail, Error, FileName, Filter,
+        INVALID_NAME_PREFIX, METADATA_LIMIT, RecycleFilter, RecycleId, RecyclePage, Result,
+        SessionToken, VersionNum, invalid,
     },
     service::State,
 };
 
 type Shared = Arc<State>;
 type QueryInput<T> = std::result::Result<Query<T>, QueryRejection>;
+type ResultJson<T> = std::result::Result<Json<T>, JsonRejection>;
 
+/// Turns a query rejection into the same JSON error body as every other input error.
 fn checked_query<T>(input: QueryInput<T>) -> Result<T> {
     input
         .map(|Query(value)| value)
         .map_err(|error| input_error::<serde::de::value::Error>(&error, error.body_text()))
+}
+
+/// Turns a JSON body rejection into the same JSON error body as every other input error.
+fn checked<T>(json: ResultJson<T>) -> Result<T> {
+    json.map(|Json(value)| value)
+        .map_err(|error| input_error::<serde_json::Error>(&error, error.body_text()))
 }
 
 fn input_error<E: std::error::Error + 'static>(
@@ -46,7 +56,7 @@ fn input_error<E: std::error::Error + 'static>(
             .or_else(|| cause.downcast_ref::<E>())
     });
     if let Some(detail) = detail
-        && let Some(reason) = detail.to_string().strip_prefix("invalid_name: ")
+        && let Some(reason) = detail.to_string().strip_prefix(INVALID_NAME_PREFIX)
     {
         return Error::InvalidName(reason.to_owned());
     }
@@ -144,50 +154,56 @@ async fn list(
 async fn detail(
     AxState(state): AxState<Shared>,
     Path(id): Path<ContainerId>,
-) -> Result<Json<crate::domain::Detail>> {
+) -> Result<Json<Detail>> {
     blocking(move || state.detail(&id)).await.map(Json)
 }
 
 async fn recycle(
     AxState(state): AxState<Shared>,
-    Query(filter): Query<RecycleFilter>,
+    filter: QueryInput<RecycleFilter>,
 ) -> Result<Json<RecyclePage>> {
+    let filter = checked_query(filter)?;
     blocking(move || state.recycle_list(&filter))
         .await
         .map(Json)
 }
 
+impl Error {
+    /// HTTP status, stable machine-readable code and, for conflicts, the specific reason.
+    fn classify(&self) -> (StatusCode, &'static str, Option<&'static str>) {
+        let conflict = |reason| (StatusCode::CONFLICT, "conflict", Some(reason));
+        let full = |code| (StatusCode::INSUFFICIENT_STORAGE, code, None);
+        match self {
+            Self::PathChanged(_) => conflict("path_changed"),
+            Self::VersionChanged(_) => conflict("version_changed"),
+            Self::TargetOccupied(_) => conflict("target_occupied"),
+            Self::FolderNotEmpty => conflict("folder_not_empty"),
+            Self::Conflict(_) => (StatusCode::CONFLICT, "conflict", None),
+            Self::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid_request", None),
+            Self::InvalidName(_) => (StatusCode::BAD_REQUEST, "invalid_name", None),
+            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized", None),
+            Self::Missing(_) => (StatusCode::NOT_FOUND, "not_found", None),
+            Self::FolderMoving(_) => (StatusCode::LOCKED, "folder_moving", None),
+            Self::Recovery => (StatusCode::SERVICE_UNAVAILABLE, "recovery_required", None),
+            Self::RecycleFull => full("recycle_storage_full"),
+            Self::RecycleOffline => full("recycle_storage_offline"),
+            Self::Io(error) if error.kind() == std::io::ErrorKind::StorageFull => {
+                full("storage_full")
+            }
+            _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal", None),
+        }
+    }
+}
+
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        let reason = match &self {
-            Self::PathChanged(_) => Some("path_changed"),
-            Self::VersionChanged(_) => Some("version_changed"),
-            Self::TargetOccupied(_) => Some("target_occupied"),
-            Self::FolderNotEmpty => Some("folder_not_empty"),
-            _ => None,
-        };
-        let (status, code) = match &self {
-            _ if reason.is_some() => (StatusCode::CONFLICT, "conflict"),
-            Self::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid_request"),
-            Self::InvalidName(_) => (StatusCode::BAD_REQUEST, "invalid_name"),
-            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
-            Self::Missing(_) => (StatusCode::NOT_FOUND, "not_found"),
-            Self::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
-            Self::FolderMoving(_) => (StatusCode::LOCKED, "folder_moving"),
-            Self::Recovery => (StatusCode::SERVICE_UNAVAILABLE, "recovery_required"),
-            Self::RecycleFull => (StatusCode::INSUFFICIENT_STORAGE, "recycle_storage_full"),
-            Self::RecycleOffline => (StatusCode::INSUFFICIENT_STORAGE, "recycle_storage_offline"),
-            Self::Io(error) if error.kind() == std::io::ErrorKind::StorageFull => {
-                (StatusCode::INSUFFICIENT_STORAGE, "storage_full")
-            }
-            _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
-        };
-        let message = match (&self, status) {
-            (_, StatusCode::INTERNAL_SERVER_ERROR) => {
+        let (status, code, reason) = self.classify();
+        let message = match &self {
+            _ if status == StatusCode::INTERNAL_SERVER_ERROR => {
                 tracing::error!(error = ?self, "request failed");
                 "storage operation failed".into()
             }
-            (Self::Io(_), _) => "storage is full".into(),
+            Self::Io(_) => "storage is full".into(),
             _ => self.to_string(),
         };
         let mut body = json!({"code": code, "message": message});
@@ -205,6 +221,8 @@ impl IntoResponse for Error {
     }
 }
 
+/// Serves until `shutdown` resolves. In-flight requests are dropped rather than drained:
+/// every write is crash-safe, and long uploads would otherwise delay shutdown indefinitely.
 pub async fn serve(
     state: Shared,
     listen: std::net::SocketAddr,
@@ -221,11 +239,11 @@ pub async fn serve(
 
 #[cfg(test)]
 mod tests {
-    use std::{net::SocketAddr, sync::mpsc, time::Duration};
+    use std::{sync::mpsc, time::Duration};
 
     use tokio::sync::oneshot;
 
-    use crate::{service::BLOCKING_THREADS, store::Config, test_support::TestDir};
+    use crate::{service::BLOCKING_THREADS, test_support::TestDir};
 
     use super::{Arc, Error, Result, State, blocking_change, invalid};
 
@@ -233,13 +251,7 @@ mod tests {
     fn a_disconnected_change_holds_its_slot_until_the_worker_finishes() -> Result<()> {
         let root = TestDir::create()?;
         let store = root.store()?;
-        let config = Config {
-            listen: SocketAddr::from(([127, 0, 0, 1], 0)),
-            recycle_dir: store.paths.recycle.clone(),
-            password_hash: String::new(),
-            data_disks: store.paths.data_disks.clone(),
-            recycle_disks: store.paths.recycle_disks.clone(),
-        };
+        let config = TestDir::config(&store);
         let lock = store.lock()?;
         let state = Arc::new(State::open(store, config, lock, true)?);
         tokio::runtime::Builder::new_current_thread()
@@ -287,5 +299,25 @@ mod tests {
                     .await
                     .map_err(|_| invalid("the completed change left its slot unavailable"))?
             })
+    }
+
+    #[test]
+    fn errors_map_to_stable_status_codes_and_reasons() {
+        use axum::http::StatusCode as S;
+        let changed = Error::VersionChanged(String::new()).classify();
+        assert_eq!(changed, (S::CONFLICT, "conflict", Some("version_changed")));
+        let conflict = Error::Conflict(String::new()).classify();
+        assert_eq!(conflict, (S::CONFLICT, "conflict", None));
+        let full = Error::RecycleFull.classify();
+        assert_eq!(
+            full,
+            (S::INSUFFICIENT_STORAGE, "recycle_storage_full", None)
+        );
+        let internal = Error::Internal("x").classify();
+        assert_eq!(internal, (S::INTERNAL_SERVER_ERROR, "internal", None));
+        let bad = serde_json::from_str::<crate::domain::FileName>("\"CON\"")
+            .err()
+            .map(|e| super::input_error::<serde_json::Error>(&e, e.to_string()));
+        assert!(matches!(bad, Some(Error::InvalidName(_))));
     }
 }

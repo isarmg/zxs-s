@@ -12,7 +12,7 @@ use crate::{
     },
     test_support::{TestDir, prepare_disk},
 };
-use std::{fs, net::SocketAddr, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 fn num(v: u32) -> Result<VersionNum> {
     VersionNum::new(v)
@@ -62,13 +62,7 @@ fn fixture(store: &Store, c: &Container, last: u32) -> Result<()> {
     atomic_json(&Layout::metadata(&path), &meta)
 }
 fn config(store: &Store) -> Config {
-    Config {
-        listen: SocketAddr::from(([127, 0, 0, 1], 0)),
-        recycle_dir: store.paths.recycle.clone(),
-        password_hash: String::new(),
-        data_disks: store.paths.data_disks.clone(),
-        recycle_disks: store.paths.recycle_disks.clone(),
-    }
+    TestDir::config(store)
 }
 fn boot(store: &Store, rebuild: bool) -> Result<State> {
     State::open(store.clone(), config(store), store.lock()?, rebuild)
@@ -96,17 +90,17 @@ fn strict_upload_will_not_recreate_an_indexed_directory_missing_from_disk() -> R
     });
     let headers = || UploadHeaders {
         size: 0,
-        hash: None,
+        expected: None,
     };
-    let mut upload = state.begin_upload(&intent, headers())?;
+    let upload = state.begin_upload(&intent, headers())?;
     let (send, receive) = tokio::sync::mpsc::channel(1);
     drop(send);
-    upload.receive(receive)?;
+    let hash = upload.receive(receive)?;
 
     let displaced = root.0.join("temporarily-unavailable");
     fs::rename(&physical, &displaced)?;
     assert!(matches!(
-        state.finish_upload(*upload),
+        state.finish_upload(*upload, hash),
         Err(Error::Missing(_))
     ));
     assert!(matches!(
@@ -139,11 +133,11 @@ fn strict_upload_will_not_recreate_an_indexed_directory_missing_from_disk() -> R
     fs::remove_file(parent)?;
     fs::create_dir(parent)?;
     fs::rename(displaced, &physical)?;
-    let mut retry = state.begin_upload(&intent, headers())?;
+    let retry = state.begin_upload(&intent, headers())?;
     let (send, receive) = tokio::sync::mpsc::channel(1);
     drop(send);
-    retry.receive(receive)?;
-    let result = state.finish_upload(*retry)?;
+    let hash = retry.receive(receive)?;
+    let result = state.finish_upload(*retry, hash)?;
     assert_eq!(result.container.folder, folder);
     Ok(())
 }
@@ -570,18 +564,18 @@ fn acknowledged_append_survives_both_outcomes_of_an_unflushed_unrelated_rename()
                 expected_path: None,
             },
         );
-        let mut upload = state.begin_upload(
+        let upload = state.begin_upload(
             &intent,
             UploadHeaders {
                 size: bytes.len() as u64,
-                hash: None,
+                expected: None,
             },
         )?;
         let (send, receive) = tokio::sync::mpsc::channel(1);
         assert!(send.try_send(bytes.to_vec()).is_ok());
         drop(send);
-        upload.receive(receive)?;
-        let committed = state.finish_upload(*upload)?;
+        let hash = upload.receive(receive)?;
+        let committed = state.finish_upload(*upload, hash)?;
         assert_eq!(
             super::entries(&store.paths.inflight())?,
             [store.dirty_path(&op)]

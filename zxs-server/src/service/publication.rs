@@ -88,11 +88,11 @@ pub(super) fn finish_publication<T>(
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, fs, net::SocketAddr, path::Path};
+    use std::{cell::Cell, fs, path::Path};
 
     use crate::{
         domain::{Error, FolderPath},
-        store::{Config, DiskKind},
+        store::DiskKind,
         test_support::TestDir,
     };
 
@@ -152,13 +152,7 @@ mod tests {
     fn publication_releases_guards_before_removing_staging() -> Result<()> {
         let root = TestDir::create()?;
         let store = root.store()?;
-        let config = Config {
-            listen: SocketAddr::from(([127, 0, 0, 1], 0)),
-            recycle_dir: store.paths.recycle.clone(),
-            password_hash: String::new(),
-            data_disks: store.paths.data_disks.clone(),
-            recycle_disks: store.paths.recycle_disks.clone(),
-        };
+        let config = TestDir::config(&store);
         let lock = store.lock()?;
         let state = State::open(store, config, lock, true)?;
         let folder = FolderPath::parse("/disk1/working")?;

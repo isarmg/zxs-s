@@ -4,10 +4,17 @@ use serde::Deserialize;
 use crate::domain::{Folder, FolderMove, FolderPage, FolderPath};
 
 use super::{
-    AxState, Json, QueryInput, Response, Result, Shared, StatusCode, blocking, blocking_change,
-    checked_query,
-    writes::{ResultJson, checked},
+    AxState, Json, QueryInput, Response, Result, ResultJson, Shared, StatusCode, blocking,
+    blocking_change, checked, checked_query,
 };
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FolderQuery {
+    folder: FolderPath,
+    #[serde(default)]
+    recursive: bool,
+}
 
 pub async fn list(
     AxState(state): AxState<Shared>,
@@ -38,23 +45,11 @@ pub async fn relocate(
     request: ResultJson<FolderMove>,
 ) -> Result<Json<Folder>> {
     let movement = checked(request)?;
-    let cross_disk = movement
-        .from
-        .disk()
-        .ok()
-        .zip(movement.to.disk().ok())
-        .is_some_and(|(from, to)| from != to);
-    blocking_change(state, cross_disk, move |state| state.move_folder(movement))
+    // Only a cross-disk move copies data, so only it may wait behind other heavy changes.
+    let heavy = movement.crosses_disks();
+    blocking_change(state, heavy, move |state| state.move_folder(movement))
         .await
         .map(Json)
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FolderQuery {
-    folder: FolderPath,
-    #[serde(default)]
-    recursive: bool,
 }
 
 pub async fn remove(

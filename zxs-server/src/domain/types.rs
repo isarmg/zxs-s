@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::name_policy::{validate_component, validate_tag};
-use super::{Error, Result, invalid};
+use super::{Error, MAX_PATH_BYTES, Result, invalid};
 
 macro_rules! text_type {
     ($name:ident, $validate:expr, $message:literal) => {
@@ -56,7 +56,7 @@ fn folder(value: &str) -> Result<()> {
     }
     let path = value
         .strip_prefix('/')
-        .filter(|_| value.len() <= 1024)
+        .filter(|_| value.len() <= MAX_PATH_BYTES)
         .ok_or_else(|| Error::InvalidName("invalid folder path".into()))?;
     path.split('/').try_for_each(validate_component)
 }
