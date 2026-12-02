@@ -5,7 +5,7 @@ use crate::{
     store::{remove_file, sync},
 };
 
-use super::{Change, Db, Error, Result, State, Store, TxId, db};
+use super::{Change, Db, Resource, Result, State, Store, TxId, db};
 
 pub(super) fn recover(store: &Store, db: &Db, rebuild: bool, indexed: bool) -> Result<()> {
     let dirty = store.dirty_disks()?;
@@ -35,22 +35,18 @@ pub(super) fn recover(store: &Store, db: &Db, rebuild: bool, indexed: bool) -> R
             &online,
         )?;
     }
-    store.clean_stages()?;
-    if dirty.is_some() {
-        remove_file(&store.dirty_path())?;
-    }
-    Ok(())
+    store.clean_stages()
 }
 
 impl State {
     pub(super) fn publish<T>(
         &self,
         permits: impl Sized,
+        resources: &[Resource<'_>],
         operation: impl FnOnce() -> Result<(T, Vec<PathBuf>)>,
     ) -> Result<T> {
         let result = (|| {
-            let _lock = self.publication.write().map_err(|_| Error::Recovery)?;
-            self.healthy()?;
+            let _lock = self.lock_resources(resources)?;
             operation()
         })();
         // Clean staging only after releasing publication and path locks.
@@ -61,12 +57,12 @@ impl State {
     }
 
     pub(super) fn transact(&self, tx_id: &TxId, change: &Change) -> Result<Vec<PathBuf>> {
-        self.store.prepare_publication(change)?;
-        self.mark_on_error(self.store.start(change))?;
+        self.store.prepare_publication(tx_id, change)?;
+        self.mark_on_error(self.store.start(tx_id, change))?;
         self.mark_on_error((|| {
             let cleanup = self.store.apply(tx_id, change)?;
             self.db.write(|tx| db::apply_change(tx, change))?;
-            remove_file(&self.store.dirty_path())?;
+            remove_file(&self.store.dirty_path(tx_id))?;
             Ok(cleanup)
         })())
     }
@@ -76,19 +72,24 @@ impl State {
 mod tests {
     use std::{cell::Cell, fs, net::SocketAddr, path::Path};
 
-    use crate::{store::Config, test_support::TestDir};
+    use crate::{
+        domain::{Error, FolderPath},
+        store::Config,
+        test_support::TestDir,
+    };
 
-    use super::{Error, Result, State};
+    use super::{Resource, Result, State};
 
     struct ReleaseCheck<'a> {
         state: &'a State,
+        resource: Resource<'a>,
         staging: &'a Path,
         released: &'a Cell<bool>,
     }
 
     impl Drop for ReleaseCheck<'_> {
         fn drop(&mut self) {
-            assert!(self.state.publication.try_write().is_ok());
+            assert!(!self.state.writes.held(self.resource));
             assert!(self.staging.is_dir());
             self.released.set(true);
         }
@@ -107,17 +108,20 @@ mod tests {
         };
         let lock = store.lock()?;
         let state = State::open(store, config, lock, true)?;
+        let folder = FolderPath::parse("/disk1/working")?;
+        let resource = Resource::Path(&folder);
         for ready in [true, false] {
             let staging = root.0.join(format!("staging-{ready}"));
             fs::create_dir(&staging)?;
             let released = Cell::new(false);
             let permit = ReleaseCheck {
                 state: &state,
+                resource,
                 staging: &staging,
                 released: &released,
             };
-            let result = state.publish(permit, || {
-                assert!(state.publication.try_read().is_err());
+            let result = state.publish(permit, &[resource], || {
+                assert!(state.writes.held(resource));
                 assert!(!released.get());
                 if ready {
                     Ok((8, vec![staging.clone()]))

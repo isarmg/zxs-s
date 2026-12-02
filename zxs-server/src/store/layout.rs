@@ -124,9 +124,6 @@ impl Layout {
     pub fn staged_tree(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
         self.stage(DiskKind::Data, disk, tx).join("tree")
     }
-    pub fn staged_version(stage: &Path) -> PathBuf {
-        stage.join("version")
-    }
     fn purging(&self, kind: DiskKind, disk: &DiskName) -> PathBuf {
         self.disk_root(kind, disk).join(".zxs/purging")
     }

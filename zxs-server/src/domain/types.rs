@@ -3,8 +3,8 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::name_policy::{validate_component, validate_tag};
 use super::{Error, Result, invalid};
-use crate::name_policy::{validate_component, validate_tag};
 
 macro_rules! text_type {
     ($name:ident, $validate:expr, $message:literal) => {
@@ -50,10 +50,6 @@ fn hex(value: &str, length: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn component(value: &str) -> Result<()> {
-    validate_component(value).map_err(|error| Error::InvalidName(error.to_string()))
-}
-
 fn folder(value: &str) -> Result<()> {
     if value == "/" {
         return Ok(());
@@ -61,22 +57,20 @@ fn folder(value: &str) -> Result<()> {
     let path = value
         .strip_prefix('/')
         .filter(|_| value.len() <= 1024)
-        .ok_or_else(|| Error::InvalidName("invalid_name: invalid folder path".into()))?;
-    path.split('/').try_for_each(component)
+        .ok_or_else(|| Error::InvalidName("invalid folder path".into()))?;
+    path.split('/').try_for_each(validate_component)
 }
 
 text_type!(ContainerId, |v| hex(v, 32), "invalid container ID");
 text_type!(TxId, |v| hex(v, 32), "invalid temporary transaction ID");
 text_type!(RecycleId, |v| hex(v, 32), "invalid recycle ID");
 text_type!(DiskId, |v| hex(v, 32), "invalid disk ID");
-text_type!(DiskName, component);
+text_type!(DiskName, validate_component);
 text_type!(Blake3Hash, |v| hex(v, 64), "invalid BLAKE3 hash");
 text_type!(SessionToken, |v| hex(v, 64), "invalid session token");
 text_type!(FolderPath, folder);
-text_type!(FileName, component);
-text_type!(TagName, |value: &str| {
-    validate_tag(value).map_err(|error| Error::InvalidName(error.to_string()))
-});
+text_type!(FileName, validate_component);
+text_type!(TagName, validate_tag);
 
 impl FolderPath {
     pub fn root() -> Self {
@@ -84,7 +78,7 @@ impl FolderPath {
     }
 
     pub fn child(&self, name: &str) -> Result<Self> {
-        component(name)?;
+        validate_component(name)?;
         Self::parse(format!("{}/{}", self.0.trim_end_matches('/'), name))
     }
 

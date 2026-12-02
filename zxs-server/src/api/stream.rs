@@ -83,21 +83,32 @@ pub fn download(mut file: File, start: u64, remaining: u64, permit: OwnedSemapho
 }
 
 fn send_file(mut file: File, mut remaining: u64, sender: &Sender<Chunk>) -> io::Result<()> {
+    // Disk read, one queued chunk and HTTP write can overlap.
+    let mut recent = [const { Bytes::new() }; 3];
     while remaining > 0 {
         let size = usize::try_from(remaining).unwrap_or(BUFFER).min(BUFFER);
-        let mut chunk = vec![0; size];
+        // Hyper may still hold a slice. Only reclaim the original allocation when unique.
+        let mut chunk = std::mem::take(&mut recent[0])
+            .try_into_mut()
+            .unwrap_or_default();
+        chunk.resize(size, 0);
         file.read_exact(&mut chunk)?;
-        if sender.blocking_send(Ok(Bytes::from(chunk))).is_err() {
+        remaining -= size as u64;
+        let chunk = chunk.freeze();
+        if remaining > 0 {
+            recent[0] = chunk.clone();
+            recent.rotate_left(1);
+        }
+        if sender.blocking_send(Ok(chunk)).is_err() {
             break;
         }
-        remaining -= size as u64;
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{future::Future, time::Duration};
+    use std::{fs::File, future::Future, io::Write, time::Duration};
 
     use crate::domain::Error;
 
@@ -144,6 +155,37 @@ mod tests {
         ));
         drop(receiver);
         feed(disconnected(), sender, 1).await
+    }
+
+    #[tokio::test]
+    async fn downloads_reuse_released_blocks_and_preserve_live_slices() -> Result<()> {
+        let root = crate::test_support::TestDir::create()?;
+        let path = root.0.join("payload");
+        let mut output = File::create(&path)?;
+        for marker in 1..=4 {
+            output.write_all(&vec![marker; BUFFER])?;
+        }
+        output.write_all(&[5; 31])?;
+        drop(output);
+        let input = File::open(path)?;
+        let size = input.metadata()?.len();
+        let (sender, mut receiver) = mpsc::channel(1);
+        let reader = tokio::task::spawn_blocking(move || super::send_file(input, size, &sender));
+        let first = receiver.recv().await.ok_or(Error::Recovery)??.slice(1..10);
+        let second = receiver.recv().await.ok_or(Error::Recovery)??;
+        let released = second.as_ptr();
+        drop(second);
+        for marker in [3, 4] {
+            let chunk = receiver.recv().await.ok_or(Error::Recovery)??;
+            assert_eq!(chunk.len(), BUFFER);
+            assert!(chunk.iter().all(|byte| *byte == marker));
+        }
+        let last = receiver.recv().await.ok_or(Error::Recovery)??;
+        assert_eq!(last.as_ptr(), released);
+        assert_eq!(&last[..], &[5; 31]);
+        assert_eq!(&first[..], &[1; 9]);
+        reader.await??;
+        Ok(())
     }
 
     #[tokio::test]

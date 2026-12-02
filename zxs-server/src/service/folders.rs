@@ -6,7 +6,8 @@ use crate::{
 };
 
 use super::{
-    Change, FolderPath, Result, StageGuard, State, invalid, new_tx_id, now, writes::FolderOperation,
+    Change, FolderPath, Resource, Result, StageGuard, State, new_tx_id, now,
+    writes::FolderOperation,
 };
 
 impl State {
@@ -15,32 +16,24 @@ impl State {
         self.db.folders(folder, recursive)
     }
 
-    pub fn edit_folder(&self, change: &Change) -> Result<(Folder, bool)> {
+    pub fn create_folder(&self, folder: FolderPath) -> Result<(Folder, bool)> {
+        self.folder_disk(&folder)?;
         let tx_id = new_tx_id()?;
-        let (folder, create) = match change {
-            Change::CreateFolder { folder } => (folder, true),
-            Change::DeleteFolder { folder } => (folder, false),
-            _ => return Err(invalid("expected a folder operation")),
-        };
-        self.folder_disk(folder)?;
-        let write = self.writes.admit(&tx_id, &[folder])?;
-        let folder = folder.clone();
-        let result = Folder { folder };
-        self.publish(write, || {
-            if create {
-                if self.db.has_folder(&result.folder)? {
-                    return Ok(((result, false), Vec::new()));
-                }
-                let missing = self.db.check_new_folder(&result.folder)?;
-                self.store
-                    .require_vacant_target(&result.folder, missing.as_ref())?;
-            } else {
-                self.db.check_delete_folder(&result.folder)?;
-                self.store.check_empty_folder(&result.folder)?;
+        let write = self.writes.admit(&tx_id, &[&folder])?;
+        let created = self.publish(write, &[Resource::Target(&folder)], || {
+            if self.db.has_folder(&folder)? {
+                return Ok((false, Vec::new()));
             }
-            let cleanup = self.transact(&tx_id, change)?;
-            Ok(((result, create), cleanup))
-        })
+            let missing = self.db.check_new_folder(&folder)?;
+            self.store
+                .require_vacant_target(&folder, missing.as_ref())?;
+            let change = Change::CreateFolder {
+                folder: folder.clone(),
+            };
+            let cleanup = self.transact(&tx_id, &change)?;
+            Ok((true, cleanup))
+        })?;
+        Ok((Folder { folder }, created))
     }
 
     pub fn move_folder(&self, movement: FolderMove) -> Result<Folder> {
@@ -50,15 +43,15 @@ impl State {
         // Keep failed staging until the path registrations have dropped.
         let mut _stage = None;
         let mut replacements = Vec::new();
+        let resources = [Resource::Path(from), Resource::Target(to)];
         let (write, frozen) = if cross_disk {
-            // Recycling the destination must wait for this move if it has already been admitted.
-            let write = self.writes.admit(&tx_id, &[to])?;
-            self.read_publication(|| {
+            {
+                let _guard = self.lock_resources(&resources)?;
                 self.db.require_folder(from)?;
                 let missing = self.db.check_new_folder(to)?;
-                self.store.require_vacant_target(to, missing.as_ref())
-            })?;
-            let frozen = self.writes.freeze(from, FolderOperation::Move)?;
+                self.store.require_vacant_target(to, missing.as_ref())?;
+            }
+            let (write, frozen) = self.writes.freeze_move(&tx_id, from, to)?;
             let (staging, prepared) = self.copy_folder(&movement, &tx_id, &mut replacements)?;
             _stage = staging;
             prepared?;
@@ -66,28 +59,29 @@ impl State {
         } else {
             (self.writes.admit(&tx_id, &[from, to])?, None)
         };
-        let FolderMove { from, to } = movement;
-        let result = Folder { folder: to.clone() };
-        self.publish((frozen, write), || {
+        self.publish((frozen, write), &resources, || {
             if from == to {
-                self.db.require_folder(&from)?;
-                return Ok((result, Vec::new()));
+                self.db.require_folder(from)?;
+                return Ok(((), Vec::new()));
             }
             let missing = if cross_disk {
-                self.db.check_new_folder(&to)?
+                self.db.check_new_folder(to)?
             } else {
-                let missing = self.db.check_move_folder(&from, &to)?;
-                require_directory(&self.store.paths.folder(&from))?;
+                let missing = self.db.check_move_folder(from, to)?;
+                require_directory(&self.store.paths.folder(from))?;
                 missing
             };
-            self.store.require_vacant_target(&to, missing.as_ref())?;
+            self.store.require_vacant_target(to, missing.as_ref())?;
             let change = Change::MoveFolder {
-                from,
-                to,
+                from: from.clone(),
+                to: to.clone(),
                 replacements: cross_disk.then_some(replacements),
             };
             let cleanup = self.transact(&tx_id, &change)?;
-            Ok((result, cleanup))
+            Ok(((), cleanup))
+        })?;
+        Ok(Folder {
+            folder: movement.to,
         })
     }
 
@@ -97,12 +91,16 @@ impl State {
         tx: &TxId,
         replacements: &mut Vec<(super::ContainerId, super::ContainerId)>,
     ) -> Result<(Option<StageGuard>, Result<()>)> {
-        let containers = self.read_publication(|| {
+        let containers = {
+            let _guard = self.lock_resources(&[
+                Resource::Path(&movement.from),
+                Resource::Target(&movement.to),
+            ])?;
             let missing = self.db.check_move_folder(&movement.from, &movement.to)?;
             self.store
                 .require_vacant_target(&movement.to, missing.as_ref())?;
-            self.db.subtree_containers(&movement.from)
-        })?;
+            self.db.subtree_containers(&movement.from)?
+        };
         let source = self.store.paths.folder(&movement.from);
         self.store.check_subtree(&source, &containers)?;
         Ok(self.store.prepare_move(movement, tx, |target| {
@@ -128,10 +126,9 @@ impl State {
         tx: &TxId,
         stages: &mut Vec<StageGuard>,
     ) -> Result<Vec<Recycled>> {
-        let containers = self.read_publication(|| {
-            self.db.require_folder(folder)?;
-            self.db.subtree_containers(folder)
-        })?;
+        self.healthy()?;
+        self.db.require_folder(folder)?;
+        let containers = self.db.subtree_containers(folder)?;
         self.store
             .check_subtree(&self.store.paths.folder(folder), &containers)?;
         let mut selection = self.store.recycle_targets()?;
@@ -157,23 +154,39 @@ impl State {
     }
 
     pub fn remove_folder(&self, folder: FolderPath, recursive: bool) -> Result<Folder> {
-        if !recursive {
-            return Ok(self.edit_folder(&Change::DeleteFolder { folder })?.0);
-        }
         self.folder_disk(&folder)?;
-        self.read_publication(|| self.db.require_folder(&folder))?;
+        let tx_id = new_tx_id()?;
+        if !recursive {
+            let write = self.writes.admit(&tx_id, &[&folder])?;
+            self.publish(write, &[Resource::Path(&folder)], || {
+                self.db.check_delete_folder(&folder)?;
+                self.store.check_empty_folder(&folder)?;
+                let change = Change::DeleteFolder {
+                    folder: folder.clone(),
+                };
+                let cleanup = self.transact(&tx_id, &change)?;
+                Ok(((), cleanup))
+            })?;
+            return Ok(Folder { folder });
+        }
+        self.healthy()?;
+        self.db.require_folder(&folder)?;
         // Drop the freeze before cleaning up staging left by a failed copy.
         let mut stages = Vec::new();
         let frozen = self.writes.freeze(&folder, FolderOperation::Recycle)?;
-        let tx_id = new_tx_id()?;
         let archives = self.prepare_recycle_tree(&folder, &tx_id, &mut stages)?;
-        let change = Change::RecycleTree {
-            folder: folder.clone(),
+        let change = Change::Recycle {
+            source: folder.clone(),
             entries: archives,
         };
-        self.publish(frozen, || {
-            let cleanup = self.transact(&tx_id, &change)?;
-            Ok((Folder { folder }, cleanup))
-        })
+        self.publish(
+            frozen,
+            &[Resource::Path(&folder), Resource::ArchiveWrite],
+            || {
+                let cleanup = self.transact(&tx_id, &change)?;
+                Ok(((), cleanup))
+            },
+        )?;
+        Ok(Folder { folder })
     }
 }

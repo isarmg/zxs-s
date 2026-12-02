@@ -198,7 +198,7 @@ impl Db {
         )
     }
 
-    // The caller holds a subtree freeze while reusing this container snapshot.
+    // The caller holds the container lock or a subtree freeze while reusing this snapshot.
     pub fn frozen_history(&self, container: Container) -> Result<Detail> {
         rows::history(&*self.read()?, container)
     }

@@ -1,41 +1,30 @@
-use std::fmt;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum NameError {
-    Rule(&'static str),
-    Character(char),
-}
-
-impl fmt::Display for NameError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid_name: ")?;
-        match self {
-            Self::Rule(reason) => f.write_str(reason),
-            Self::Character(c) => write!(f, "名称含不支持的字符 U+{:04X}", u32::from(*c)),
-        }
-    }
-}
-
-impl std::error::Error for NameError {}
+use super::{Error, Result};
 
 // Tags use the same alphabet. Filesystem-specific rules only apply to path components.
-pub(crate) fn validate_tag(value: &str) -> Result<(), NameError> {
+pub(super) fn validate_tag(value: &str) -> Result<()> {
     for c in value.chars() {
         let ascii = c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')');
         let kana = matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヺ' | '々' | 'ー' | '・');
         if !(ascii || kana || matches!(c, '\u{4E00}'..='\u{9FFF}')) {
-            return Err(NameError::Character(c));
+            return Err(Error::InvalidName(format!(
+                "名称含不支持的字符 U+{:04X}",
+                u32::from(c)
+            )));
         }
     }
     Ok(())
 }
 
-pub(crate) fn validate_component(value: &str) -> Result<(), NameError> {
+pub(super) fn validate_component(value: &str) -> Result<()> {
     if !(1..=255).contains(&value.len()) {
-        return Err(NameError::Rule("名称必须为 1 至 255 个 UTF-8 字节"));
+        return Err(Error::InvalidName(
+            "名称必须为 1 至 255 个 UTF-8 字节".into(),
+        ));
     }
     if value.starts_with(' ') || value.ends_with([' ', '.']) {
-        return Err(NameError::Rule("名称首尾不能有空格，末尾不能有句点"));
+        return Err(Error::InvalidName(
+            "名称首尾不能有空格，末尾不能有句点".into(),
+        ));
     }
     validate_tag(value)?;
     let stem = value
@@ -51,7 +40,7 @@ pub(crate) fn validate_component(value: &str) -> Result<(), NameError> {
                 && (prefix.eq_ignore_ascii_case(b"COM") || prefix.eq_ignore_ascii_case(b"LPT"))
         });
     if device || value.eq_ignore_ascii_case(".zxs") {
-        return Err(NameError::Rule("名称为系统保留名"));
+        return Err(Error::InvalidName("名称为系统保留名".into()));
     }
     Ok(())
 }

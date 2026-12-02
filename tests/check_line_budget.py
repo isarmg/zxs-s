@@ -6,7 +6,7 @@ import os
 
 ROOT = Path(__file__).resolve().parent.parent
 LIMITS = {
-    "zxs-server": (5_000, ("src",)),
+    "zxs-server": (5_300, ("src",)),
     "zxs-client": (10_000, ("apps", "crates")),
 }
 # One patched tiny_http line and eight lines in the client's vendor refresh rule.

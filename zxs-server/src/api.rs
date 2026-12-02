@@ -31,25 +31,24 @@ type QueryInput<T> = std::result::Result<Query<T>, QueryRejection>;
 fn checked_query<T>(input: QueryInput<T>) -> Result<T> {
     input
         .map(|Query(value)| value)
-        .map_err(|error| input_error(&error, error.body_text()))
+        .map_err(|error| input_error::<serde::de::value::Error>(&error, error.body_text()))
 }
 
-fn input_error(error: &dyn std::error::Error, fallback: String) -> Error {
-    let mut cause = Some(error);
-    while let Some(error) = cause {
-        let message = error.to_string();
-        if message.starts_with("invalid_name: ") {
-            return Error::InvalidName(message);
-        }
-        if let Some((field, detail)) = message.split_once(": ")
-            && field
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"_.[]".contains(&byte))
-            && detail.starts_with("invalid_name: ")
-        {
-            return Error::InvalidName(detail.to_owned());
-        }
-        cause = error.source();
+fn input_error<E: std::error::Error + 'static>(
+    error: &(dyn std::error::Error + 'static),
+    fallback: String,
+) -> Error {
+    // Axum's wrapper displays the input field path, which can itself contain arbitrary text.
+    let detail = std::iter::successors(Some(error), |cause| cause.source()).find_map(|cause| {
+        cause
+            .downcast_ref::<serde_path_to_error::Error<E>>()
+            .map(serde_path_to_error::Error::inner)
+            .or_else(|| cause.downcast_ref::<E>())
+    });
+    if let Some(detail) = detail
+        && let Some(reason) = detail.to_string().strip_prefix("invalid_name: ")
+    {
+        return Error::InvalidName(reason.to_owned());
     }
     invalid(fallback)
 }

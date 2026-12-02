@@ -1,8 +1,9 @@
-use super::{Layout, Store, copy_tree, mkdir, rename};
+use super::{Layout, Store, copy_tree, mkdir};
 use crate::{
     domain::{
         Blake3Hash, Change, Commit, Container, ContainerId, Error, FileName, FolderPath,
-        NewContainer, Patch, Prune, Restore, Result, TagName, TxId, Version, VersionNum,
+        NewContainer, NewVersion, Patch, Prune, Purge, Restore, Result, TagName, TxId, Version,
+        VersionNum,
     },
     service::{State, UploadHeaders, UploadIntent, verify},
     store::{
@@ -73,9 +74,10 @@ fn boot(store: &Store, rebuild: bool) -> Result<State> {
     State::open(store.clone(), config(store), store.lock()?, rebuild)
 }
 fn dirty(store: &Store) -> Result<()> {
-    store.start(&Change::CreateFolder {
-        folder: FolderPath::parse("/disk1/fixture")?,
-    })
+    atomic_json(
+        &store.paths.inflight().join("dirty"),
+        &[&store.paths.data_disks[0].disk_id],
+    )
 }
 
 #[test]
@@ -154,27 +156,30 @@ fn complete_first_container_is_visible_only_after_publishing_the_whole_tree() ->
         let c = c(4, "/disk1", "初始化.txt")?;
         let disk = c.folder.disk()?;
         let op = tx(7)?;
-        let spool = store.stage_upload(&disk, &op)?;
-        let v = ordinary_version(&Layout::staged_version(&spool.path), &c, 1)?;
+        let spool = store.stage(&disk, &op)?;
+        let v = ordinary_version(&Layout::version(&spool.path, VersionNum::FIRST), &c, 1)?;
+        spool.prepare_upload(&v, &c)?;
+        assert_eq!(Store::verify_versions(&spool.path)?, 1);
+        let path = store.paths.container(&c);
+        assert!(!path.exists() && !store.dirty_path(&op).exists());
         let change = Change::Publish {
             commit: Box::new(Commit {
                 container: c.clone(),
                 version: v,
             }),
         };
-        store.prepare_publication(&change)?;
-        store.start(&change)?;
+        store.prepare_publication(&op, &change)?;
+        store.start(&op, &change)?;
         if published {
             store.apply(&op, &change)?;
         }
-        let path = store.paths.container(&c);
         assert_eq!(path.exists(), published);
         let state = boot(&store, false)?;
         assert_eq!(state.detail(&c.id).is_ok(), published);
         if published {
             assert_eq!(Store::verify_versions(&path)?, 1);
         }
-        assert!(!store.dirty_path().exists());
+        assert!(!store.dirty_path(&op).exists());
         assert!(!spool.path.exists());
     }
     Ok(())
@@ -206,7 +211,7 @@ fn dirty_restart_advances_only_a_complete_contiguous_tail_and_is_idempotent() ->
         assert_eq!(container_meta(&path)?.updated_at, 13);
     }
     assert!(verify(&store).is_err());
-    assert!(!store.dirty_path().exists());
+    assert!(!store.paths.inflight().join("dirty").exists());
     Ok(())
 }
 
@@ -247,7 +252,7 @@ fn dirty_restart_never_fills_a_gap_or_rewinds_a_missing_or_incomplete_head() -> 
         let old = fs::read(Layout::metadata(&path))?;
         dirty(&store)?;
         assert!(boot(&store, false).is_err(), "{problem}");
-        assert!(store.dirty_path().exists());
+        assert!(store.paths.inflight().join("dirty").exists());
         assert_eq!(fs::read(Layout::metadata(&path))?, old);
     }
     Ok(())
@@ -257,21 +262,24 @@ fn dirty_restart_never_fills_a_gap_or_rewinds_a_missing_or_incomplete_head() -> 
 fn persisted_prune_boundary_retires_old_versions_without_resurrecting_them() -> Result<()> {
     let r = TestDir::create()?;
     let store = r.store()?;
-    let c = c(5, "/disk1", "archive.zip")?;
+    let mut c = c(5, "/disk1", "archive.zip")?;
+    c.latest_version = num(3)?;
     fixture(&store, &c, 3)?;
     let path = store.paths.container(&c);
-    dirty(&store)?;
-    let mut head = container_meta(&path)?;
-    head.first_retained_version = num(3)?;
-    atomic_json(&Layout::metadata(&path), &head)?;
-    let retired = store
-        .paths
-        .trash(DiskKind::Data, &c.folder.disk()?, &tx(20)?);
-    mkdir(&retired)?;
-    rename(
-        &Layout::version(&path, num(1)?),
-        &Layout::version(&retired, num(1)?),
-    )?;
+    let op = tx(20)?;
+    let retired = store.paths.trash(DiskKind::Data, &c.folder.disk()?, &op);
+    // Stop the batch on its second rename, before syncing either parent.
+    mkdir(&Layout::version(&retired, num(2)?))?;
+    let change = Change::Prune {
+        container: c.clone(),
+        first_retained_version: num(3)?,
+    };
+    store.prepare_publication(&op, &change)?;
+    store.start(&op, &change)?;
+    assert!(matches!(store.apply(&op, &change), Err(Error::Conflict(_))));
+    assert_eq!(container_meta(&path)?.first_retained_version, num(3)?);
+    assert!(Layout::version(&retired, num(1)?).is_dir());
+    assert!(Layout::version(&path, num(2)?).is_dir());
     let state = boot(&store, false)?;
     let d = state.detail(&c.id)?;
     assert_eq!(
@@ -279,7 +287,45 @@ fn persisted_prune_boundary_retires_old_versions_without_resurrecting_them() -> 
         [num(3)?]
     );
     assert!(!retired.exists() && !Layout::version(&path, num(2)?).exists());
-    assert!(!store.dirty_path().exists());
+    assert!(!store.dirty_path(&op).exists());
+    Ok(())
+}
+
+#[test]
+fn cross_disk_move_rejects_a_corrupt_historical_payload_in_the_staged_copy() -> Result<()> {
+    let dir = TestDir::create()?;
+    let mut store = dir.store()?;
+    prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
+    store.paths.data_disks = store.register_disks(DiskKind::Data, &[])?;
+    store.prepare()?;
+    let source = c(1, "/disk1", "notes.txt")?;
+    let target = c(2, "/disk2", "notes.txt")?;
+    fixture(&store, &source, 2)?;
+    let expected = boot(&store, true)?.detail(&source.id)?;
+    let movement = crate::domain::FolderMove {
+        from: source.folder.child(source.name.as_str())?,
+        to: target.folder.child(target.name.as_str())?,
+    };
+    let version = &expected.versions[0];
+    let op = tx(8)?;
+    let staged = store.paths.staged_tree(&target.folder.disk()?, &op);
+    let affected = Layout::payload(&staged, version);
+    let (stage, result) = store.prepare_move(&movement, &op, |copied| {
+        // Alter only the destination after copy and keep its recorded size and permissions.
+        let file = Layout::payload(copied, version);
+        fs::remove_file(&file)?;
+        fs::write(&file, b"damaged! body 1")?;
+        fs::set_permissions(file, fs::Permissions::from_mode(0o444))?;
+        Store::prepare_copy(copied, &expected, &target.id)
+    });
+    assert!(matches!(result, Err(Error::CorruptPayload(path)) if path == affected));
+    drop(stage);
+    assert!(!staged.exists());
+    assert!(!store.paths.container(&target).exists());
+    assert_eq!(
+        fs::read(Layout::payload(&store.paths.container(&source), version))?,
+        b"original body 1"
+    );
     Ok(())
 }
 
@@ -304,7 +350,7 @@ fn cross_disk_move_publishes_target_before_detaching_and_crash_keeps_both() -> R
         container: target.clone(),
         staged: true,
     };
-    store.start(&change)?;
+    store.start(&op, &change)?;
     assert_eq!(store.dirty_disks()?.ok_or(Error::Recovery)?.len(), 2);
     // Make the source detach fail *after* target publication using an existing nonempty temporary directory.
     let trash = store
@@ -339,7 +385,7 @@ fn missing_dirty_disk_and_legacy_transaction_both_fail_closed() -> Result<()> {
     fs::rename(&source, &disconnected)?;
     store.bind_online(&cfg)?;
     assert!(boot(&store, false).is_err());
-    assert!(store.dirty_path().exists());
+    assert!(store.paths.inflight().join("dirty").exists());
     fs::rename(disconnected, source)?;
     store.bind_online(&cfg)?;
     assert!(unpublished.is_dir());
@@ -348,10 +394,218 @@ fn missing_dirty_disk_and_legacy_transaction_both_fail_closed() -> Result<()> {
     assert!(
         matches!(boot(&store,false),Err(Error::Invalid(message)) if message.contains("previous server"))
     );
-    assert!(journal.exists() && unpublished.exists() && store.dirty_path().exists());
+    assert!(
+        journal.exists() && unpublished.exists() && store.paths.inflight().join("dirty").exists()
+    );
     fs::remove_file(journal)?;
     drop(boot(&store, false)?);
-    assert!(!unpublished.exists() && !store.dirty_path().exists());
+    assert!(!unpublished.exists() && !store.paths.inflight().join("dirty").exists());
+    Ok(())
+}
+
+#[test]
+fn overlapping_dirty_markers_survive_another_commit_and_recover_all_required_disks() -> Result<()> {
+    let root = TestDir::create()?;
+    let mut store = root.store()?;
+    let disk2 = store.paths.data.join("disk2");
+    prepare_disk(&disk2, "data", 3)?;
+    store.paths.data_disks = store.register_disks(DiskKind::Data, &[])?;
+    let cfg = config(&store);
+    let state = boot(&store, true)?;
+    let occupied = FolderPath::parse("/disk1/existing")?;
+    state.create_folder(occupied.clone())?;
+    let first = tx(30)?;
+    let conflicting = Change::CreateFolder { folder: occupied };
+    store.start(&first, &conflicting)?;
+    assert!(store.apply(&first, &conflicting).is_err());
+
+    let second = tx(31)?;
+    let pending = FolderPath::parse("/disk2/published-before-index")?;
+    let change = Change::CreateFolder {
+        folder: pending.clone(),
+    };
+    store.start(&second, &change)?;
+    store.apply(&second, &change)?;
+    dirty(&store)?; // An unfinished v0.2.0 transaction shares the recovery pass.
+    let committed = FolderPath::parse("/disk1/independent")?;
+    state.create_folder(committed.clone())?;
+    drop(state);
+    let files = [
+        store.dirty_path(&first),
+        store.dirty_path(&second),
+        store.paths.inflight().join("dirty"),
+    ];
+    assert!(files.iter().all(|path| path.exists()));
+    assert_eq!(store.dirty_disks()?.ok_or(Error::Recovery)?.len(), 2);
+
+    let disconnected = root.0.join("offline");
+    fs::rename(&disk2, &disconnected)?;
+    store.bind_online(&cfg)?;
+    assert!(boot(&store, false).is_err());
+    assert!(files.iter().all(|path| path.exists()));
+    fs::rename(disconnected, &disk2)?;
+    store.bind_online(&cfg)?;
+    let bytes = fs::read(&files[1])?;
+    fs::write(&files[1], b"[")?;
+    assert!(boot(&store, false).is_err());
+    assert!(files.iter().all(|path| path.exists()));
+    fs::write(&files[1], bytes)?;
+
+    let state = boot(&store, false)?;
+    assert!(files.iter().all(|path| !path.exists()));
+    for folder in [pending, committed] {
+        let parent = folder.parent().ok_or(Error::Recovery)?;
+        assert!(
+            state
+                .folders(&parent, false)?
+                .folders
+                .iter()
+                .any(|entry| entry.folder == folder)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn prepared_pointers_are_private_to_each_transaction() -> Result<()> {
+    let root = TestDir::create()?;
+    let store = root.store()?;
+    let before = c(8, "/disk1", "example.txt")?;
+    fixture(&store, &before, 1)?;
+    let path = store.paths.container(&before);
+    let update = |tag| -> Result<_> {
+        let mut container = before.clone();
+        container.tags = vec![TagName::parse(tag)?];
+        Ok(Change::Patch {
+            previous: before.clone(),
+            container,
+            staged: false,
+        })
+    };
+    let first = (tx(1)?, update("first")?);
+    let second = (tx(2)?, update("second")?);
+    store.prepare_publication(&first.0, &first.1)?;
+    store.prepare_publication(&second.0, &second.1)?;
+    for ((tx, change), tag) in [(first, "first"), (second, "second")] {
+        store.start(&tx, &change)?;
+        store.apply(&tx, &change)?;
+        assert_eq!(container_meta(&path)?.tags, [TagName::parse(tag)?]);
+    }
+    Ok(())
+}
+
+#[test]
+fn dirty_copies_with_duplicate_ids_are_repaired_independently_and_rejected() -> Result<()> {
+    let root = TestDir::create()?;
+    let store = root.store()?;
+    let a = c(7, "/disk1", "A")?;
+    let mut b = c(7, "/disk1", "B")?;
+    b.tags.clear();
+    for container in [&a, &b] {
+        fixture(&store, container, 3)?;
+        let mut meta = container.metadata(num(2)?);
+        meta.latest_version = num(2)?;
+        atomic_json(&Layout::metadata(&store.paths.container(container)), &meta)?;
+    }
+    dirty(&store)?;
+    for container in [&a, &b] {
+        let detail = store.snapshot(&store.paths.container(container), true)?;
+        assert_eq!(detail.container.tags, container.tags);
+        assert_eq!(detail.versions.len(), 2);
+        assert_eq!(detail.container.latest_version, num(3)?);
+    }
+    assert!(
+        matches!(boot(&store, false), Err(Error::Invalid(msg)) if msg.contains("duplicate container ID"))
+    );
+    assert!(store.dirty_disks()?.is_some());
+    for container in [&a, &b] {
+        let path = store.paths.container(container);
+        assert_eq!(container_meta(&path)?.tags, container.tags);
+        assert_eq!(Store::verify_versions(&path)?, 2);
+        for number in [2, 3] {
+            let original = Layout::version(&path, num(number)?).join(container.name.as_str());
+            assert_eq!(
+                fs::read(original)?,
+                format!("original body {number}").as_bytes()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn acknowledged_append_survives_both_outcomes_of_an_unflushed_unrelated_rename() -> Result<()> {
+    for keep_rename in [false, true] {
+        let root = TestDir::create()?;
+        let store = root.store()?;
+        let mut a = c(5, "/disk1", "interrupted")?;
+        let b = c(6, "/disk1", "acknowledged")?;
+        fixture(&store, &a, 1)?;
+        fixture(&store, &b, 1)?;
+        let state = boot(&store, true)?;
+        let op = tx(1)?;
+        let spool = store.stage(&a.folder.disk()?, &op)?;
+        a.latest_version = num(2)?;
+        let staged = Layout::version(&spool.path, a.latest_version);
+        let formal = Layout::version(&store.paths.container(&a), a.latest_version);
+        let version = ordinary_version(&staged, &a, 2)?;
+        spool.prepare_upload(&version, &a)?;
+        let change = Change::Publish {
+            commit: Box::new(Commit {
+                container: a.clone(),
+                version,
+            }),
+        };
+        store.prepare_publication(&op, &change)?;
+        store.start(&op, &change)?;
+        fs::rename(&staged, &formal)?; // Stop before syncing either parent or installing the pointer.
+
+        let bytes = b"independent committed payload";
+        let intent = UploadIntent::Append(
+            b.id.clone(),
+            NewVersion {
+                expected_version: num(1)?,
+                expected_path: None,
+            },
+        );
+        let mut upload = state.begin_upload(
+            &intent,
+            UploadHeaders {
+                size: bytes.len() as u64,
+                hash: None,
+            },
+        )?;
+        let (send, receive) = tokio::sync::mpsc::channel(1);
+        assert!(send.try_send(bytes.to_vec()).is_ok());
+        drop(send);
+        upload.receive(receive)?;
+        let committed = state.finish_upload(*upload)?;
+        assert_eq!(
+            super::entries(&store.paths.inflight())?,
+            [store.dirty_path(&op)]
+        );
+        drop(state);
+
+        if !keep_rename {
+            fs::rename(&formal, &staged)?;
+        }
+        let state = boot(&store, false)?;
+        let recovered = state.detail(&b.id)?;
+        assert_eq!(recovered.container, committed.container);
+        assert_eq!(recovered.versions.last(), Some(&committed.version));
+        assert_eq!(
+            fs::read(Layout::payload(
+                &store.paths.container(&b),
+                &committed.version
+            ))?,
+            bytes
+        );
+        assert_eq!(
+            state.detail(&a.id)?.versions.len(),
+            if keep_rename { 2 } else { 1 }
+        );
+        assert!(store.dirty_disks()?.is_none());
+    }
     Ok(())
 }
 
@@ -447,10 +701,13 @@ fn recycle_and_restore_preserve_visible_copies_after_a_target_only_publication()
     let batch = store.paths.recycled_entry(&archived);
     let inside = batch.join(c.name.as_str());
     copy_tree(&inside, &store.paths.container(&c))?;
-    store.start(&Change::Recycle {
-        source: c.folder.clone(),
-        entry: archived.clone(),
-    })?;
+    store.start(
+        &tx(10)?,
+        &Change::Recycle {
+            source: c.folder.child(c.name.as_str())?,
+            entries: vec![archived.clone()],
+        },
+    )?;
     let state = boot(&store, false)?;
     assert_eq!(state.detail(&c.id)?.versions.len(), 2);
     let backup = dir.0.join("held-archive-content");
@@ -466,10 +723,13 @@ fn recycle_and_restore_preserve_visible_copies_after_a_target_only_publication()
     let detail = state.detail(&restored.id)?;
     drop(state);
     copy_tree(&backup, &batch)?;
-    store.start(&Change::Restore {
-        detail,
-        entry: archived.clone(),
-    })?;
+    store.start(
+        &tx(11)?,
+        &Change::Restore {
+            detail,
+            entry: archived.clone(),
+        },
+    )?;
     let state = boot(&store, false)?;
     assert_eq!(
         state.detail(&restored.id)?.versions,
@@ -499,14 +759,18 @@ fn only_explicitly_detached_recycle_items_disappear_after_interrupted_purge() ->
     let first = state.recycle(&a.id, None)?;
     let second = state.recycle(&b.id, None)?;
     drop(state);
-    store.start(&Change::PurgeAll {
-        entries: vec![first.clone(), second.clone()],
-    })?;
-    let detached = store.move_recycle_batches(&tx(20)?, std::slice::from_ref(&first), false)?;
+    let op = tx(20)?;
+    let change = Change::Purge(Purge::All(vec![first.clone(), second.clone()]));
+    let trash = store
+        .paths
+        .trash(DiskKind::Recycle, &second.recycle_disk, &op);
+    mkdir(&trash.join(second.recycle.recycle_id.as_str()))?;
+    store.start(&op, &change)?;
+    assert!(matches!(store.apply(&op, &change), Err(Error::Conflict(_))));
+    assert!(!store.paths.recycled_entry(&first).exists());
+    assert!(store.paths.recycled_entry(&second).exists());
     let state = boot(&store, false)?;
-    assert!(
-        detached.iter().all(|path| !path.exists()) && !store.paths.recycled_entry(&first).exists()
-    );
+    assert!(!trash.exists() && !store.paths.recycled_entry(&first).exists());
     assert!(store.paths.recycled_entry(&second).exists());
     assert!(matches!(
         state.restore(
@@ -554,10 +818,10 @@ fn recycle_publication_preserves_an_existing_empty_batch_and_the_source() -> Res
     let batch = store.paths.recycled_entry(&entry);
     mkdir(&batch)?;
     let change = Change::Recycle {
-        source: c.folder.clone(),
-        entry,
+        source: c.folder.child(c.name.as_str())?,
+        entries: vec![entry],
     };
-    store.start(&change)?;
+    store.start(&op, &change)?;
     assert!(matches!(store.apply(&op, &change), Err(Error::Conflict(_))));
     assert!(fs::read_dir(batch)?.next().is_none());
     assert!(incoming.is_dir());

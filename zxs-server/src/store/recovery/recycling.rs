@@ -132,6 +132,7 @@ impl Store {
         publish: bool,
     ) -> Result<Vec<PathBuf>> {
         let mut parents = BTreeSet::new();
+        let mut cleanup = Vec::new();
         for entry in entries {
             let disk = &entry.recycle_disk;
             let root = self.paths.disk_root(DiskKind::Recycle, disk);
@@ -146,6 +147,7 @@ impl Store {
             };
             if parents.insert((dst.clone(), src)) && !publish {
                 mkdir(&dst)?;
+                cleanup.push(dst);
             }
             rename_noreplace(&from, &to)?;
         }
@@ -153,6 +155,6 @@ impl Store {
             sync(dst)?;
             sync(src)?;
         }
-        Ok(parents.into_iter().map(|(dst, _)| dst).collect())
+        Ok(cleanup)
     }
 }

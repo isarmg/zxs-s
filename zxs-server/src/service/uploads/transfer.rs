@@ -7,7 +7,7 @@ use std::{
 
 use tokio::sync::mpsc::Receiver;
 
-use crate::domain::{Blake3Hash, Result, invalid};
+use crate::domain::{Blake3Hash, Result, invalid, update_hash};
 
 pub(super) fn receive(
     chunks: Receiver<Vec<u8>>,
@@ -31,7 +31,7 @@ fn consume(mut chunks: Receiver<Vec<u8>>, mut output: impl Write, size: u64) -> 
         remaining = remaining
             .checked_sub(chunk.len() as u64)
             .ok_or_else(|| invalid("payload exceeds Content-Length"))?;
-        hasher.update_rayon(&chunk);
+        update_hash(&mut hasher, &chunk);
         output.write_all(&chunk)?;
     }
     if remaining != 0 {

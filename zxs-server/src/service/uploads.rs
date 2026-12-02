@@ -3,10 +3,11 @@ mod transfer;
 use tokio::sync::mpsc::Receiver;
 
 use super::{
-    Blake3Hash, Change, Commit, Container, ContainerId, Error, NewContainer, NewVersion, Result,
-    StageGuard, State, TxId, Version, VersionNum, new_container_id, new_tx_id, now, sort_tags,
-    writes::WritePermit,
+    Blake3Hash, Change, Commit, Container, ContainerId, Error, NewContainer, NewVersion, Resource,
+    Result, StageGuard, State, TxId, Version, VersionNum, new_container_id, new_tx_id, now,
+    sort_tags, writes::WritePermit,
 };
+use crate::store::Layout;
 
 pub enum UploadIntent {
     Create(NewContainer),
@@ -41,36 +42,41 @@ impl State {
         headers: UploadHeaders,
     ) -> Result<Box<Upload>> {
         let tx_id = new_tx_id()?;
-        let (container, base, write) = self.read_publication(|| {
-            let (container, base) = match intent {
-                UploadIntent::Create(params) => (
+        let (container, base, guard) = match intent {
+            UploadIntent::Create(params) => {
+                let path = params.folder.child(params.name.as_str())?;
+                let guard = self.lock_resources(&[Resource::Target(&path)])?;
+                (
                     self.prepare_new(params.clone())?,
                     Base::Create(params.require_folder),
-                ),
-                UploadIntent::Append(id, params) => {
-                    (self.container(id)?, Base::Append(params.expected_version))
-                }
-            };
-            let path = container.folder.child(container.name.as_str())?;
-            if let UploadIntent::Append(_, params) = intent {
-                if let Some(expected) = &params.expected_path
-                    && expected != &path
-                {
-                    return Err(Error::PathChanged(format!(
-                        "container moved or was renamed before upload from {expected} to {path}"
-                    )));
-                }
-                check_expected(container.latest_version, params.expected_version)?;
+                    guard,
+                )
             }
-            let write = self.writes.admit(&tx_id, &[&path])?;
-            Ok((container, base, write))
-        })?;
+            UploadIntent::Append(id, params) => {
+                let (container, guard) = self.locked_container(id)?;
+                (container, Base::Append(params.expected_version), guard)
+            }
+        };
+        let path = container.folder.child(container.name.as_str())?;
+        if let UploadIntent::Append(_, params) = intent {
+            if let Some(expected) = &params.expected_path
+                && expected != &path
+            {
+                return Err(Error::PathChanged(format!(
+                    "container moved or was renamed before upload from {expected} to {path}"
+                )));
+            }
+            check_expected(container.latest_version, params.expected_version)?;
+        }
+        let write = self.writes.admit(&tx_id, &[&path])?;
+        drop(guard);
         let next = match base {
             Base::Create(_) => VersionNum::FIRST,
             Base::Append(_) => container.latest_version.next()?,
         };
         let disk = self.store.paths.data_disk(&container.folder)?;
-        let staging = self.store.stage_upload(&disk, &tx_id)?;
+        let staging = self.store.stage(&disk, &tx_id)?;
+        staging.create_version_dir(next)?;
         Ok(Box::new(Upload {
             tx_id,
             headers,
@@ -103,14 +109,27 @@ impl State {
             created_at: now(),
             name_at_commit: upload.container.name.clone(),
             size: upload.headers.size,
-            blake3: upload.headers.hash.take().ok_or(Error::Recovery)?,
+            blake3: upload
+                .headers
+                .hash
+                .take()
+                .ok_or(Error::Internal("upload completed without a payload hash"))?,
         };
-        upload.staging.save_version(&version)?;
-        self.publish(upload.write, || {
-            let mut container = self.publication_target(&upload.container, &upload.base)?;
+        upload.container.updated_at = version.created_at;
+        upload.staging.prepare_upload(&version, &upload.container)?;
+        let id = upload.container.id.clone();
+        let path = upload
+            .container
+            .folder
+            .child(upload.container.name.as_str())?;
+        let resource = match upload.base {
+            Base::Create(_) => Resource::Target(&path),
+            Base::Append(_) => Resource::Path(&path),
+        };
+        self.publish(upload.write, &[Resource::Container(&id), resource], || {
+            let mut container = self.publication_target(upload.container, &upload.base)?;
             container.latest_version = upload.next;
             container.latest_blake3 = Some(version.blake3.clone());
-            container.updated_at = now();
             let commit = Commit { container, version };
             let change = Change::Publish {
                 commit: Box::new(commit.clone()),
@@ -120,20 +139,21 @@ impl State {
         })
     }
 
-    fn publication_target(&self, container: &Container, base: &Base) -> Result<Container> {
+    fn publication_target(&self, container: Container, base: &Base) -> Result<Container> {
         match base {
             Base::Create(require_folder) => {
                 self.available((&container.folder, &container.name), None, *require_folder)?;
-                Ok(container.clone())
+                Ok(container)
             }
             Base::Append(expected) => {
-                let current = self.container(&container.id)?;
+                let mut current = self.container(&container.id)?;
                 if current.name != container.name || current.folder != container.folder {
                     return Err(Error::PathChanged(
                         "container moved or was renamed during upload".into(),
                     ));
                 }
                 check_expected(current.latest_version, *expected)?;
+                current.updated_at = now();
                 Ok(current)
             }
         }
@@ -151,7 +171,8 @@ pub(super) fn check_expected(latest: VersionNum, expected: VersionNum) -> Result
 
 impl Upload {
     pub fn receive(&mut self, chunks: Receiver<Vec<u8>>) -> Result<()> {
-        let path = self.staging.payload(&self.container.name);
+        let path =
+            Layout::version(&self.staging.path, self.next).join(self.container.name.as_str());
         self.headers.hash = Some(transfer::receive(
             chunks,
             &path,

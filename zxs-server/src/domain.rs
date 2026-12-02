@@ -1,5 +1,6 @@
 mod cursor;
 mod model;
+mod name_policy;
 pub use cursor::{ContainerCursor, RecycleCursor};
 mod types;
 
@@ -10,7 +11,7 @@ pub use types::*;
 pub enum Error {
     #[error("{0}")]
     Invalid(String),
-    #[error("{0}")]
+    #[error("invalid_name: {0}")]
     InvalidName(String),
     #[error("authentication required")]
     Unauthorized,
@@ -30,6 +31,8 @@ pub enum Error {
     FolderMoving(String),
     #[error("storage requires recovery before serving requests")]
     Recovery,
+    #[error("internal error: {0}")]
+    Internal(&'static str),
     #[error("no readable versions in {0}")]
     DamagedContainer(std::path::PathBuf),
     #[error("payload verification failed: {0}")]
@@ -53,8 +56,16 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
-pub const BUFFER: usize = 4 * 1024 * 1024;
+pub const BUFFER: usize = 2 * 1024 * 1024;
 pub const METADATA_LIMIT: usize = 1024 * 1024;
+
+pub fn update_hash(hasher: &mut blake3::Hasher, bytes: &[u8]) {
+    if bytes.len() < 512 * 1024 {
+        hasher.update(bytes);
+    } else {
+        hasher.update_rayon(bytes);
+    }
+}
 
 pub fn invalid(message: impl Into<String>) -> Error {
     Error::Invalid(message.into())

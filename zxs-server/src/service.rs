@@ -10,7 +10,7 @@ use std::{
     collections::HashSet,
     fs::File,
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -33,6 +33,7 @@ use crate::{
 pub use auth::password_hash;
 pub use maintenance::verify;
 pub use uploads::{UploadHeaders, UploadIntent};
+use writes::{Resource, ResourceGuard};
 
 pub const BLOCKING_THREADS: usize = 32;
 
@@ -40,7 +41,6 @@ pub struct State {
     store: Store,
     db: Db,
     config: Config,
-    publication: RwLock<()>,
     writes: Arc<writes::Writes>,
     password_check: Arc<tokio::sync::Mutex<()>>,
     sessions: Mutex<HashSet<blake3::Hash>>,
@@ -66,7 +66,6 @@ impl State {
             store,
             db,
             config,
-            publication: RwLock::default(),
             writes: Arc::default(),
             password_check: Arc::default(),
             sessions: Mutex::default(),
@@ -135,10 +134,54 @@ impl State {
         result
     }
 
-    fn read_publication<T>(&self, call: impl FnOnce() -> Result<T>) -> Result<T> {
-        let _guard = self.publication.read().map_err(|_| Error::Recovery)?;
+    fn lock_resources(&self, resources: &[Resource<'_>]) -> Result<ResourceGuard<'_>> {
+        let mut ancestors = Vec::new();
+        loop {
+            let keys = resources
+                .iter()
+                .copied()
+                .chain(ancestors.iter().map(Resource::Path));
+            let guard = self.writes.lock(keys)?;
+            self.healthy()?;
+            // Two independent files may both need to create the same absent directory.
+            let previous = ancestors.len();
+            for resource in resources {
+                if let Resource::Target(path) = resource
+                    && let Some(missing) = self.db.missing_parent(path)?
+                    && !ancestors.contains(&missing)
+                {
+                    ancestors.push(missing);
+                }
+            }
+            if ancestors.len() == previous {
+                return Ok(guard);
+            }
+            // Reacquire the whole set together; never wait with a partial set held.
+        }
+    }
+
+    fn locked_container(&self, id: &ContainerId) -> Result<(Container, ResourceGuard<'_>)> {
+        self.lock_location(id, || self.container(id), |c| (&c.folder, &c.name))
+    }
+
+    fn lock_location<T>(
+        &self,
+        id: &ContainerId,
+        lookup: impl Fn() -> Result<T>,
+        location: impl Fn(&T) -> (&FolderPath, &FileName),
+    ) -> Result<(T, ResourceGuard<'_>)> {
         self.healthy()?;
-        call()
+        let mut before = lookup()?;
+        loop {
+            let (folder, name) = location(&before);
+            let path = folder.child(name.as_str())?;
+            let guard = self.lock_resources(&[Resource::Container(id), Resource::Path(&path)])?;
+            let current = lookup()?;
+            if location(&current) == (folder, name) {
+                return Ok((current, guard));
+            }
+            before = current;
+        }
     }
 
     fn container(&self, id: &ContainerId) -> Result<Container> {

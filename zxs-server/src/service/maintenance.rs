@@ -7,7 +7,8 @@ use std::path::Path;
 use rayon::prelude::*;
 
 use super::{
-    Change, ContainerId, Error, Result, State, Store, invalid, new_tx_id, writes::FolderOperation,
+    Change, ContainerId, Error, Resource, Result, State, Store, invalid, new_tx_id,
+    writes::FolderOperation,
 };
 
 impl State {
@@ -17,31 +18,36 @@ impl State {
             return Err(invalid("invalid retained version boundary"));
         }
         let tx = new_tx_id()?;
-        let before = self.read_publication(|| self.container(id))?;
+        self.healthy()?;
+        let before = self.container(id)?;
         let path = before.folder.child(before.name.as_str())?;
         let lock = self.writes.freeze(&path, FolderOperation::Prune)?;
-        self.publish(lock, || {
-            let c = self.container(id)?;
-            let changed = "container changed before prune";
-            if c.folder != before.folder || c.name != before.name {
-                return Err(Error::PathChanged(changed.into()));
-            }
-            if c.latest_version != request.expected_latest {
-                return Err(Error::VersionChanged(changed.into()));
-            }
-            let current = self.store.retained(&c)?;
-            if current == first {
-                return Ok(((), Vec::new()));
-            }
-            if current != request.expected_first {
-                return Err(Error::VersionChanged("retained boundary changed".into()));
-            }
-            let change = Change::Prune {
-                container: c,
-                first_retained_version: first,
-            };
-            Ok(((), self.transact(&tx, &change)?))
-        })
+        self.publish(
+            lock,
+            &[Resource::Container(id), Resource::Path(&path)],
+            || {
+                let c = self.container(id)?;
+                let changed = "container changed before prune";
+                if c.folder != before.folder || c.name != before.name {
+                    return Err(Error::PathChanged(changed.into()));
+                }
+                if c.latest_version != request.expected_latest {
+                    return Err(Error::VersionChanged(changed.into()));
+                }
+                let current = self.store.retained(&c)?;
+                if current == first {
+                    return Ok(((), Vec::new()));
+                }
+                if current != request.expected_first {
+                    return Err(Error::VersionChanged("retained boundary changed".into()));
+                }
+                let change = Change::Prune {
+                    container: c,
+                    first_retained_version: first,
+                };
+                Ok(((), self.transact(&tx, &change)?))
+            },
+        )
     }
 }
 
@@ -101,11 +107,12 @@ mod tests {
         let change = Change::CreateFolder {
             folder: FolderPath::parse("/disk1/pending")?,
         };
-        store.start(&change)?;
+        let tx = super::new_tx_id()?;
+        store.start(&tx, &change)?;
         assert!(
             matches!(verify(&store), Err(Error::Invalid(message)) if message.contains("rebuild-index"))
         );
-        assert!(temporary.is_file() && store.dirty_path().is_file());
+        assert!(temporary.is_file() && store.dirty_path(&tx).is_file());
         Ok(())
     }
 }

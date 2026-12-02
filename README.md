@@ -100,7 +100,7 @@ zxs serve --data-dir /srv/zxs/data
 | [zxs-design-document.md][design] | 架构边界、多盘事务恢复、冲突处理与设计指标 |
 | [tests/README.md][tests] | 单元、集成、桌面与浏览器测试说明 |
 
-[server-flow]: https://github.com/isarmg/zxs-s/blob/v0.2.0/docs/server-flow.png
+[server-flow]: https://github.com/isarmg/zxs-s/blob/main/docs/server-flow.png
 [manual]: https://github.com/isarmg/zxs-s/blob/main/docs/manual.md
 [prepare]: https://github.com/isarmg/zxs-s/blob/main/tools/zxs-prepare/README.md
 [design]: https://github.com/isarmg/zxs-s/blob/main/zxs-design-document.md

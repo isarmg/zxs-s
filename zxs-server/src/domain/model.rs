@@ -251,6 +251,20 @@ pub struct Session {
     pub token: SessionToken,
 }
 
+pub enum Purge {
+    One(Box<Recycled>),
+    All(Vec<Recycled>),
+}
+
+impl Purge {
+    pub fn entries(&self) -> &[Recycled] {
+        match self {
+            Self::One(entry) => std::slice::from_ref(entry),
+            Self::All(entries) => entries,
+        }
+    }
+}
+
 pub enum Change {
     Publish {
         commit: Box<Commit>,
@@ -262,7 +276,7 @@ pub enum Change {
     },
     Recycle {
         source: FolderPath,
-        entry: Recycled,
+        entries: Vec<Recycled>,
     },
     Restore {
         detail: Detail,
@@ -283,16 +297,7 @@ pub enum Change {
     DeleteFolder {
         folder: FolderPath,
     },
-    RecycleTree {
-        folder: FolderPath,
-        entries: Vec<Recycled>,
-    },
-    Purge {
-        entry: Box<Recycled>,
-    },
-    PurgeAll {
-        entries: Vec<Recycled>,
-    },
+    Purge(Purge),
 }
 
 #[cfg(test)]

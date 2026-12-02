@@ -559,7 +559,7 @@ def frozen_folder_move(t):
     cid, other = (entry["container_id"] for entry in (original, unrelated))
     rid = t.http("DELETE", f"/containers/{archived['container_id']}", 200)[0]["recycle"]["recycle_id"]
     separate = parent + "/separate"
-    create(separate, "separate.txt")
+    independent = create(separate, "separate.txt")
 
     def start_append(connection, container):
         connection.putrequest("POST", f"/containers/{container['container_id']}/versions")
@@ -570,7 +570,7 @@ def frozen_folder_move(t):
         connection.endheaders(b"ne")
         staging = t.data / "disk1/.zxs/staging"
         for _ in range(200):
-            if any(staging.glob(f"*/version/{container['name']}")):
+            if any(staging.glob(f"*/v000002/{container['name']}")):
                 return
             time.sleep(.025)
         raise AssertionError("append did not reach staging")
@@ -623,8 +623,13 @@ def frozen_folder_move(t):
         t.http("PATCH", "/folders", 423, {"from": source, "to": source})
         t.http("PATCH", "/folders", 423, {"from": parent, "to": "/disk1/renamed"})
         t.http("DELETE", f"/folders?folder={parent}&recursive=true", 423)
-        t.http("PATCH", "/folders", 423, {"from": sibling, "to": "/disk2/second-move"})
-        t.http("DELETE", f"/folders?folder={separate}&recursive=true", 200)
+        second_target = "/disk2/second-move"
+        t.http("PATCH", "/folders", 200, {"from": separate, "to": second_target})
+        second, = t.http("GET", f"/containers?folder={second_target}", 200)[0]["containers"]
+        assert second["container_id"] != independent["container_id"] and not move.done()
+        t.http("GET", f"/containers/{independent['container_id']}", 404)
+        assert t.http("GET", f"/containers/{second['container_id']}/versions/1/payload", 200)[0] == b"first"
+        t.http("DELETE", f"/folders?folder={second_target}&recursive=true", 200)
         t.http("POST", "/folders", 201, {"folder": sibling + "/new"})
         t.http("POST", "/folders", 201, {"folder": "/disk2/other-work"})
         assert t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0] == b"first"

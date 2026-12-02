@@ -6,7 +6,6 @@ compile_error!("zxs-server requires x86_64 or aarch64 Linux");
 
 mod api;
 mod domain;
-mod name_policy;
 mod service;
 mod store;
 #[cfg(test)]
@@ -105,7 +104,9 @@ fn run(args: &Args) -> Result<()> {
             let _state = open(store, true)?;
             println!("Index rebuilt");
         }
-        Command::Init | Command::ResetPassword => return Err(Error::Recovery),
+        Command::Init | Command::ResetPassword => {
+            return Err(Error::Internal("unexpected maintenance command"));
+        }
     }
     Ok(())
 }

@@ -4,15 +4,23 @@ use super::{Db, FOLDER_OCCUPIED, LONGEST_PATH, rows};
 use crate::domain::{ContainerId, Error, FileName, FolderPath, Result};
 
 const MOVE_FOLDERS: &str = "UPDATE folders SET
-    path=?2||substr(path,length(?1)+1),path_key=?2||substr(path_key,length(?1)+1),
-    parent_key=CASE WHEN path_key=?1 THEN ?5 ELSE ?2||substr(parent_key,length(?1)+1) END
-    WHERE path_key=?1 OR (path_key>=?3 AND path_key<?4)";
+    path=?2||substr(path,length(?1)+1),
+    parent_key=CASE WHEN path=?1 THEN ?5 ELSE ?2||substr(parent_key,length(?1)+1) END
+    WHERE path=?1 OR (path>=?3 AND path<?4)";
 const MOVE_CONTAINERS: &str = "UPDATE containers SET
-    folder=?2||substr(folder,length(?1)+1),folder_key=?2||substr(folder_key,length(?1)+1),
+    folder=?2||substr(folder,length(?1)+1),
     path_key=?2||substr(path_key,length(?1)+1)
-    WHERE folder_key=?1 OR (folder_key>=?3 AND folder_key<?4)";
+    WHERE path_key>=?3 AND path_key<?4";
 
 impl Db {
+    pub fn missing_parent(&self, target: &FolderPath) -> Result<Option<FolderPath>> {
+        match ancestors(&*self.read()?, target.parent()) {
+            // The regular target check reports occupied paths after checking request preconditions.
+            Err(Error::TargetOccupied(_)) => Ok(None),
+            result => result,
+        }
+    }
+
     pub fn require_folder(&self, path: &FolderPath) -> Result<()> {
         require_folder(&*self.read()?, path)
     }
@@ -69,11 +77,9 @@ impl Db {
     pub fn check_delete_folder(&self, folder: &FolderPath) -> Result<()> {
         let conn = self.read()?;
         require_folder(&conn, folder)?;
-        let key = folder.as_str();
-        let (start, end) = descendants(key);
         let occupied = conn
             .prepare_cached(FOLDER_OCCUPIED)?
-            .query_row(params![key, start, end], |row| row.get::<_, bool>(0))?;
+            .query_row([folder.as_str()], |row| row.get::<_, bool>(0))?;
         if occupied {
             return Err(Error::FolderNotEmpty);
         }
@@ -116,7 +122,7 @@ fn occupant(
     path: &FolderPath,
     (folder, container): (Option<&FolderPath>, Option<&ContainerId>),
 ) -> Result<Option<bool>> {
-    let sql = "SELECT 1 FROM folders WHERE path_key=?1 AND path IS NOT ?2
+    let sql = "SELECT 1 FROM folders WHERE path=?1 AND path IS NOT ?2
                UNION ALL SELECT 0 FROM containers WHERE path_key=?1 AND id IS NOT ?3";
     let parameters = params![
         path.as_str(),
@@ -134,7 +140,7 @@ pub(super) fn require_folder(conn: &Connection, path: &FolderPath) -> Result<()>
 
 pub fn put_folder(tx: &Transaction<'_>, folder: &FolderPath) -> Result<()> {
     let parent = folder.parent();
-    tx.prepare_cached("INSERT INTO folders VALUES(?1,?2,?1) ON CONFLICT(path_key) DO NOTHING")?
+    tx.prepare_cached("INSERT INTO folders VALUES(?1,?2) ON CONFLICT(path) DO NOTHING")?
         .execute(params![
             folder.as_str(),
             parent.as_ref().map_or("", FolderPath::as_str)
@@ -185,7 +191,7 @@ fn ancestors(conn: &Connection, mut current: Option<FolderPath>) -> Result<Optio
 
 pub(super) fn folder_exists(conn: &Connection, folder: &FolderPath) -> Result<bool> {
     Ok(conn
-        .prepare_cached("SELECT EXISTS(SELECT 1 FROM folders WHERE path_key=?1)")?
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM folders WHERE path=?1)")?
         .query_row([folder.as_str()], |row| row.get(0))?)
 }
 

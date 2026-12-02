@@ -11,13 +11,13 @@ use crate::{
 };
 
 use super::{
-    Db, LIST_CONTAINERS, LIST_TAGGED_CONTAINERS, SCHEMA, SUBTREE_CONTAINERS, add_container,
+    Db, LIST_CONTAINERS, LIST_TAGGED_CONTAINERS, REBUILD_SCHEMA, SUBTREE_CONTAINERS, add_container,
     apply_change, container_listing,
 };
 
 fn listing_fixture() -> Result<Connection> {
     let connection = Connection::open_in_memory()?;
-    connection.execute_batch(SCHEMA)?;
+    connection.execute_batch(REBUILD_SCHEMA)?;
     connection.execute_batch(
         "WITH RECURSIVE entries(i) AS (
             VALUES(0) UNION ALL SELECT i+1 FROM entries WHERE i<19999
@@ -25,7 +25,7 @@ fn listing_fixture() -> Result<Connection> {
             SELECT CASE WHEN i<10000 THEN '/disk' ELSE printf('/disk/%03d',(i-10000)/1000) END,
                    printf('%06d',i) FROM entries
          )
-         INSERT INTO containers SELECT name,folder,folder,name,name,folder||'/'||name,'','{}' FROM keys",
+         INSERT INTO containers SELECT name,folder,name,folder||'/'||name,'','{}' FROM keys",
     )?;
     Ok(connection)
 }
@@ -33,7 +33,7 @@ fn listing_fixture() -> Result<Connection> {
 #[test]
 fn rename_does_not_rewrite_unchanged_tags() -> Result<()> {
     let connection = Connection::open_in_memory()?;
-    connection.execute_batch(SCHEMA)?;
+    connection.execute_batch(REBUILD_SCHEMA)?;
     let tx = connection.unchecked_transaction()?;
     let previous = Container {
         id: ContainerId::parse("a".repeat(32))?,
@@ -69,7 +69,7 @@ fn rename_does_not_rewrite_unchanged_tags() -> Result<()> {
 #[test]
 fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<()> {
     let connection = Connection::open_in_memory()?;
-    connection.execute_batch(SCHEMA)?;
+    connection.execute_batch(REBUILD_SCHEMA)?;
     let tx = connection.unchecked_transaction()?;
     let folder = FolderPath::parse("/disk/Work")?;
     let id = ContainerId::parse("a".repeat(32))?;
@@ -109,6 +109,48 @@ fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<
     super::paths::folder_target(&tx, &renamed, None)?;
     super::paths::container_slot(&tx, &renamed, Some(&id))?;
     super::paths::folder_target(&tx, &renamed, Some(&folder))?;
+    Ok(())
+}
+
+#[test]
+fn recycle_removes_the_exact_source_and_descendants_but_preserves_neighbors() -> Result<()> {
+    let connection = Connection::open_in_memory()?;
+    connection.execute_batch(REBUILD_SCHEMA)?;
+    let tx = connection.unchecked_transaction()?;
+    for folder in ["/disk/Work/Empty", "/disk/Work-old", "/disk/work"] {
+        super::paths::put_ancestors(&tx, &FolderPath::parse(folder)?)?;
+    }
+    tx.execute_batch(
+        "WITH items(folder,name) AS (VALUES ('/disk/Work','file'),('/disk/Work','file-old'),
+             ('/disk/Work-old','file'),('/disk/work','file'))
+         INSERT INTO containers SELECT folder||'/'||name,folder,name,folder||'/'||name,'','{}' FROM items",
+    )?;
+    let paths = |sql| -> Result<Vec<String>> {
+        Ok(tx
+            .prepare(sql)?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let files = "SELECT path_key FROM containers ORDER BY path_key";
+    super::remove_subtree(&tx, &FolderPath::parse("/disk/Work/file")?)?;
+    assert_eq!(
+        paths(files)?,
+        [
+            "/disk/Work-old/file",
+            "/disk/Work/file-old",
+            "/disk/work/file"
+        ]
+    );
+    assert!(super::paths::folder_exists(
+        &tx,
+        &FolderPath::parse("/disk/Work")?
+    )?);
+    super::remove_subtree(&tx, &FolderPath::parse("/disk/Work")?)?;
+    assert_eq!(paths(files)?, ["/disk/Work-old/file", "/disk/work/file"]);
+    assert_eq!(
+        paths("SELECT path FROM folders ORDER BY path")?,
+        ["/", "/disk", "/disk/Work-old", "/disk/work"]
+    );
     Ok(())
 }
 
@@ -162,11 +204,43 @@ fn late_container_pages_seek_to_the_cursor() -> Result<()> {
 }
 
 #[test]
+fn recursive_pages_seek_past_siblings_between_parent_and_children() -> Result<()> {
+    let connection = listing_fixture()?;
+    connection.execute_batch(
+        "UPDATE containers SET folder='/disk-old',path_key='/disk-old/'||name WHERE folder='/disk';
+         INSERT INTO containers VALUES ('parent','/disk','z','/disk/z','','{}')",
+    )?;
+    let mut listing = connection.prepare(LIST_CONTAINERS)?;
+    for (cursor, expected) in [("", ["z", "010000"]), ("z", ["010000", "010001"])] {
+        let names = listing
+            .query_map(
+                params![
+                    "/disk",
+                    cursor,
+                    "parent",
+                    "/disk",
+                    None::<String>,
+                    None::<String>,
+                    2,
+                    "/disk/",
+                    "/disk0"
+                ],
+                |row| row.get::<_, String>(1),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(names, expected);
+        assert_eq!(listing.reset_status(StatementStatus::Sort), 0);
+        assert!(listing.reset_status(StatementStatus::VmStep) < 1_000);
+    }
+    Ok(())
+}
+
+#[test]
 fn subtree_inventory_keeps_order_without_sorting_or_including_neighbors() -> Result<()> {
     let connection = listing_fixture()?;
     for sibling in ["/disk-old", "/disk0"] {
         connection.execute(
-            "INSERT INTO containers VALUES (?1,?1,?1,'other','other',?1||'/other','','{}')",
+            "INSERT INTO containers VALUES (?1,?1,'other',?1||'/other','','{}')",
             [sibling],
         )?;
     }

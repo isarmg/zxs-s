@@ -36,7 +36,10 @@ pub(in crate::service) fn rebuild(
     thread::scope(|scope| {
         let containers = &live.containers;
         let worker = scope.spawn(move || {
-            let enqueue = |record| send.send(record).map_err(|_| Error::Recovery);
+            let enqueue = |record| {
+                send.send(record)
+                    .map_err(|_| Error::Internal("index writer stopped"))
+            };
             let result = containers
                 .par_iter()
                 .try_for_each(|path| {
@@ -56,16 +59,19 @@ pub(in crate::service) fn rebuild(
             for folder in &live.folders {
                 db::put_folder(tx, folder)?;
             }
-            loop {
-                match receive.recv().map_err(|_| Error::Recovery)? {
+            for record in &receive {
+                match record {
                     Record::Container(detail) => db::put_detail(tx, &detail)?,
                     Record::Recycled(entry) => db::put_recycle(tx, &entry)?,
                     Record::Scanned(result) => return result,
                 }
             }
+            Err(Error::Internal("index scan ended before completion"))
         });
         drop(receive);
-        worker.join().map_err(|_| Error::Recovery)?;
+        worker
+            .join()
+            .map_err(|_| Error::Internal("index scan worker panicked"))?;
         result
     })
 }

@@ -42,8 +42,8 @@
    `zxs-server` 与 `zxs-client` 各自维护源码和 `vendor/`。HTTP 接口采用第四章固定路径，不设协议版本号；协议变更时两端一并升级。升级服务端前先由旧版完成在途操作并停服，按新结构准备存量数据后再启动新版。
 2. **双根目录多盘直挂与只读裸盘直读**
    服务端管理一个 `--data-dir` 与一个 `--recycle-dir`，各自的一级子目录分别挂载 `N` 块数据物理盘与 `M` 块回收物理盘（盘根 `.zxs/disk.toml` 校验盘身份）。数据盘内直接保存真实目录树（含空目录）和以真实文件名命名的容器目录（禁止 UUID/哈希目录名），各版本以 `v000001` 递增存放 `0444` 只读原件。拔下任意单盘即可只读直取完整目录树；元数据不冗余存路径，同盘移动目录只需一次 `rename`；全盘统一由可随时重建的 `index.sqlite` 加速检索。
-3. **本盘就近暂存 + 短暂写锁切换**
-   上传直接在目标数据盘的 `.zxs/staging/` 内落盘。跨盘移动、回收与还原统一先在目标盘无锁复制并校验原件，再在短暂写锁内完成各盘本盘原子 `rename`。跨盘目录迁移与整树回收期间仅冻结相交写入，等待与复制均在全局发布锁外完成；失败或断连由暂存守卫自动清理未发布副本。
+3. **本盘暂存，按容器和路径发布**
+   上传在目标数据盘的 `.zxs/staging/` 内落盘。跨盘移动、回收与还原先复制到目标盘，再从目标暂存区读回原件校验。收流和预拷期间均不持发布锁。正式切换时，源与目标各自在本盘完成原子 `rename`。跨盘整树移动与递归回收在预拷前冻结源子树，等待已受理的相交写入结束。暂存守卫清理未发布副本。
 4. **单调线性版本与回收盘自动选盘**
    版本号单调递增，`prune` 仅清理保留范围前缀且必留最新版。删除容器时按 `statvfs` 选定可用空间最大的在线回收盘，平铺迁入 `<RECYCLE_DIR>/<回收盘>/<YYYY-MM-DD>_<recycle_id>/`（保留真实文件名，还原时由用户指定在线目标目录）。
 5. **服务端纯粹单文件 + 客户端 `.zxsignore` 整包收发**
@@ -102,7 +102,7 @@
 
 | 子项目 | 核心直接依赖 | 关键限制 |
 | :--- | :--- | :--- |
-| **`zxs-server`** | `tokio`（`rt-multi-thread, macros, net, io-util, time, signal, sync`）、`axum`（`http1, json, query, tokio`）、`futures-core`、`rustix`（`fs`，`statvfs` 选盘）、`rusqlite`（`bundled`）、`blake3`（`rayon`）、`rayon`、`argon2`、`subtle`、`zeroize`、`base64`、`getrandom`、`serde`、`serde_json`、`toml`、`thiserror`、`tracing`、`tracing-subscriber`（`fmt, ansi`）、`clap`（`derive, env`） | 禁止 `tokio/fs`、`tokio-util`、`futures-util`；所有磁盘流读写统一走 `spawn_blocking` + 同步 `std::fs::File`。 |
+| **`zxs-server`** | `tokio`（`rt-multi-thread, macros, net, io-util, time, signal, sync`）、`axum`（`http1, json, query, tokio`）、`futures-core`、`rustix`（`fs`，`statvfs` 选盘）、`rusqlite`（`bundled`）、`blake3`（`rayon`）、`rayon`、`argon2`、`zeroize`、`base64`、`getrandom`、`serde`、`serde_json`、`serde_path_to_error`、`toml`、`thiserror`、`tracing`、`tracing-subscriber`（`fmt, ansi`）、`clap`（`derive, env`） | 禁止 `tokio/fs`、`tokio-util`、`futures-util`；所有磁盘流读写统一走 `spawn_blocking` + 同步 `std::fs::File`。 |
 | **`zxs-client`** | `ureq`（关闭默认 TLS）、`tiny_http`（仅 `zxs-cli ui` 本机回环）、`rustix`（Unix `fs`）+ `winsafe`（Windows `kernel`）、`rusqlite`（`bundled`）、`blake3`（`rayon`）、`rayon`、`zip`（关闭默认特性，启用 `deflate-flate2-zlib-rs`）、`ignore`、`base64`、`getrandom`、`serde`、`serde_json`、`thiserror`、`clap`（`derive, env`） | 零异步运行时、零 TLS 依赖；客户端对 `tiny_http 0.12.0` 保留一行连接调度修正（计算空闲线程时扣除已排队连接），由 `sync_vendor.py` 自动复写并计入客户端行数。 |
 
 **`sync_vendor.py` 统一剪裁规范**
@@ -150,7 +150,7 @@
 │   ├── config.toml                          # 密码哈希、监听地址、recycle_dir、已登记 data_disks 与 recycle_disks
 │   ├── .lock                                # File::try_lock() 全局排他锁（在线服务与离线命令互斥）
 │   ├── inflight/
-│   │   └── dirty                           # JSON 数组：当前发布涉及的磁盘 ID
+│   │   └── <tx_id>.dirty                   # 每次发布单独记录所涉磁盘 ID 的 JSON 数组
 │   └── index.sqlite                         # 可从在线盘重建的统一 SQLite WAL 索引
 ├── nvme1/                                   # 【物理数据盘 1】（逻辑根下显示为 /nvme1）
 │   ├── .zxs/                                # 本盘专属工作区（保障上传与切盘为本盘原子 rename）
@@ -172,7 +172,7 @@
 ├── rec1/                                    # 【物理回收盘 1】
 │   ├── .zxs/
 │   │   ├── disk.toml                        # kind = "recycle", disk_id
-│   │   ├── incoming/<tx_id>/<recycle_id>/   # 无锁预拷贝暂存区
+│   │   ├── incoming/<tx_id>/<recycle_id>/   # 预拷贝暂存区
 │   │   └── purging/<tx_id>/                 # 已删除或已还原批次的待清区
 │   └── <YYYY-MM-DD>_<recycle_id>/           # 平铺单层回收批次目录
 │       ├── .zxs                             # 回收批次元数据 JSON 文件
@@ -198,8 +198,8 @@
 
 | 表名 | 关键列与索引 | 职责 |
 | :--- | :--- | :--- |
-| `folders` | `path_key`（PK，原始 UTF-8 字节序）、`parent_key`（建索引）、`path`（显示拼写） | 存全量目录树（含一级数据盘与空目录），支撑子目录按原始字节排序。 |
-| `containers` | `id`（PK）、`folder`/`folder_key`、`name`/`name_key`、`path_key`（UNIQUE）、`latest_blake3`、`data`；索引 `(folder_key, name_key, id)` | 支撑单目录与跨全盘原始 UTF-8 字节序稳定分页与丢包认领。 |
+| `folders` | `path`（PK，原始 UTF-8 字节序）、`parent_key`；索引 `(parent_key, path)` | 存全量目录树（含一级数据盘与空目录），支撑子目录按原始字节排序。 |
+| `containers` | `id`（PK）、`folder`、`name`、`path_key`（UNIQUE）、`latest_blake3`、`data`；索引 `(folder, name, id)` | 支撑单目录与跨全盘原始 UTF-8 字节序稳定分页与丢包认领。 |
 | `versions` | 容器版本明细（`size`、`blake3` 等） | 支撑详情查询、原件打开校验与回收空间估算。 |
 | `tags` | 容器逻辑标签映射 | 支撑全盘按标签筛选。 |
 | `recycle_bin` | 回收记录 + 所属 `recycle_disk` | 支撑跨在线回收盘统一倒序分页，还原与清理免扫描直达目标盘。 |
@@ -210,24 +210,30 @@
 
 ### 3.4 发布、移动与裁剪
 
-正式路径和容器元数据决定哪些内容可见，SQLite 是索引。服务端在正式变更前持久化受影响磁盘的待恢复标记，完成磁盘同步和索引提交后再清标记。大文件上传和跨盘预拷不占全局发布锁；路径门禁释放之后再清理已移出正式命名空间的数据。
+正式目录与容器元数据是恢复依据。发布时，服务端一次取得本次操作涉及的容器 ID、源路径和目标路径。同一容器或祖先与后代路径相交时，写入依次发布。若要补建父目录，保护范围延伸到第一个缺失祖先，防止两个新建请求同时改动它。路径锁先按已登记的盘名区分数据盘。同一盘内，仅差 ASCII 字母大小写的路径段会按同一项加锁，以兼容大小写不敏感卷。索引和 API 仍按原始 UTF-8 字节区分名称。
+
+不同回收项可独立操作，清空回收站与所有回收项的发布互斥。资源互不相交时，各自的磁盘切换可并行，SQLite 写事务仍依次提交。
+
+取得发布锁后，服务端重新核对版本、路径、目标占用等前置条件，再持久化本次事务的待恢复标记。完成磁盘同步和索引提交后只清除本次标记。释放发布锁和路径登记后，再清理已移出正式目录的副本。
 
 | 操作 | 发布规则 |
 | :--- | :--- |
-| 首次提交 | 在目标盘暂存完整容器及首版；检查上传长度与摘要、写完元数据后，以一次同盘 `rename` 发布。 |
+| 首次提交 | 先在暂存区写入并同步首版原件、版本元数据和容器元数据。取得目标路径的发布锁后，再次核对目标，以一次同盘 `rename` 发布整个暂存目录。 |
 | 追加版本 | 同盘暂存并同步版本目录，发布到正式容器后更新最新指针和索引。正式版本已完整发布就是提交点；指针在恢复中可以补写。 |
 | 同盘改名、改标签 | 路径和标签分别修改，同一请求混用返回 `400`。路径变更核对调用方确认的完整原路径。同盘改名保留容器 ID 和更新时间，标签只改容器元数据。 |
 | 跨盘移动 | 预拷并校验完整历史，目标副本分配新容器 ID，正式发布并同步后才移开源。整树移动冻结源目录的相交写入，每个容器分别换 ID，空目录保留。 |
 | 进出回收站 | 先把完整副本发布并同步，再移开源。回收项有独立回收 ID，恢复到数据盘分配新容器 ID。递归回收须发布全部目标才移除源树；清空回收站可中断并保留尚未移出的条目。 |
-| 裁剪历史 | 客户端指定保留边界。服务端持同容器写入门禁核对预期范围，先原子更新并同步首保留版本，再移走边界之外的旧版本；永远保留最新版本。 |
+| 裁剪历史 | 客户端指定保留边界。服务端持同容器写入门禁核对预期范围，先原子更新并同步首保留版本，再将旧版本逐一移入退役目录，最后各同步一次退役目录和源容器目录。 |
 
-待恢复时，如果跨盘移动、回收或还原留下两个正式副本，索引保留两份。不重放原移动，也不判定其中一份应自动删除。目标重名拒绝覆盖；磁盘空间不足时原件保留。
+单件回收和整树回收共用归档发布。源路径指向一个容器或整棵目录树，所有归档同步后才移走该路径。单件彻底删除和清空共用回收批次的磁盘退役步骤，索引分别删除指定回收 ID 或清空回收表。
+
+恢复以正式目录为准。跨盘移动、回收或还原在目标发布后、源移走前断电时，重启会把源和已正式发布的目标都纳入索引。目标重名拒绝覆盖，准备过程中磁盘空间不足时原件留在原位。
 
 ### 3.5 启动恢复与索引重建
 
-- 启动先持全局锁，按配置核对在线盘身份。正常且在线盘集合未变时打开已有索引，不逐容器重扫。
-- 发现待恢复标记时，等待涉及的原盘接回。扫描正式容器，按首保留版本和连续、完整的版本目录补写落后的最新指针；遇缺号或版本不完整则报错并保留现场。只读元数据和文件长度，不重新计算正文哈希。
-- 按正式目录与版本边界重建在线盘索引。因裁剪退役的版本、未发布暂存和移出的旧副本不进索引。完成同步后清标记；离线巡检 `verify` 才通读正文校验摘要。
+- 启动先持库的进程间排他文件锁，按配置核对在线盘身份。没有待恢复标记、索引格式与在线盘集合均匹配时直接复用索引。旧格式索引在首次启动时从正式目录重建，结构、数据和格式版本在同一 SQLite 事务内提交。
+- 读取所有 `<tx_id>.dirty` 以及旧版 `dirty`，合并所列磁盘 ID。如果缺盘，启动报错并保留标记。接回原盘后，在受影响的数据盘上核对首保留版和连续版本目录的元数据、长度和权限，补写落后的最新指针。缺号或版本不完整时保留现场并报错。
+- 按正式目录与版本边界重建在线盘索引。因裁剪退役的版本、未发布暂存和移出的旧副本不进索引。索引提交并清理暂存后，清除待恢复标记。全量正文摘要由离线 `verify` 核验。
 - 升级前若 `.zxs/inflight/` 留有旧版未完成记录（`*.json` 或 `*.items`），先用旧版运行 `rebuild-index` 并正常停服。新版拒绝处理这些记录，请勿手动删除。离线 `rebuild-index` 可强制重建索引。
 
 ---
@@ -247,8 +253,8 @@
 | **2** | `POST /containers` | `Zxs-Params: { folder, name, tags, require_folder? }`（禁止 `folder == "/"`），流式落目标盘暂存并发布 `v1`。默认允许补齐父目录。`require_folder: true` 时，接收正文前和发布前均要求目标目录存在且拼写一致，缺失返 `404`，冲突返 `409` 并提示实际拼写。 |
 | **3** | `POST /containers/{id}/versions` | `Zxs-Params: { expected_version, expected_path? }`，流式发布 `latest_version + 1`。版本或指定的完整容器路径不匹配，以及上传期间容器移动或改名，均返 `409`。 |
 | **4** | `PATCH /containers/{id}` | 路径修改传 `folder`、`name` 中的一项或两项，并携带 `expected_path`（含文件名的完整原路径）。标签修改只传 `tags`。路径修改缺少前置条件、标签请求携带 `expected_path` 或标签与路径混用均返回 `400`。无实际变化返回原摘要；同盘改名保留 ID 和更新时间，跨盘返回新容器 ID（盘满返 `507`）。 |
-| **5** | `GET /containers`<br>`GET /containers/{id}` | • 列表分页：`?folder=&recursive=&tag=&q=&cursor=&limit=` 按 `(folder_key, name_key, id)` 升序返 `{ containers, next_cursor }`（`folder` 默认精确筛选，`/` 返空；配 `recursive=true` 含子树；省略则跨全盘检索；名称查询按原始拼写区分大小写；摘要含 `latest_blake3` 不含 `size`；翻页改名重复 ID 时前端以新项替换旧行）。<br>• 批量核对：`?ids=<id1>,<id2>`（单独使用，最多 100 个，缺项省略）。<br>• 详情：返回容器与升序 `versions`（含各版 `size` 与 `blake3`）。 |
-| **6** | `GET` / `HEAD` `/containers/{id}/versions/{v}/payload` | 读锁内一次查询路径与版本并打开句柄后释锁；同步 4 MiB 缓冲提供全量下载与单区间 `Range`（小响应走独立通道）。`HEAD` 忽略区间，`GET` 的 `If-Range` 须匹配强 `ETag: "<blake3>"` 才返回请求区间；成功响应使用 `application/octet-stream` 与 `nosniff`。 |
+| **5** | `GET /containers`<br>`GET /containers/{id}` | • 列表分页：`?folder=&recursive=&tag=&q=&cursor=&limit=` 按 `(folder, name, id)` 升序返 `{ containers, next_cursor }`（`folder` 默认精确筛选，`/` 返空；配 `recursive=true` 含子树；省略则跨全盘检索；名称查询按原始拼写区分大小写；摘要含 `latest_blake3` 不含 `size`；翻页改名重复 ID 时前端以新项替换旧行）。<br>• 批量核对：`?ids=<id1>,<id2>`（单独使用，最多 100 个，缺项省略）。<br>• 详情：返回容器与升序 `versions`（含各版 `size` 与 `blake3`）。 |
+| **6** | `GET` / `HEAD` `/containers/{id}/versions/{v}/payload` | 在读取容器位置与打开原件期间保护容器及其路径，拿到文件句柄后释放。同步读取每块最多 2 MiB，提供全量下载与单区间 `Range`（小响应走独立通道）。`HEAD` 忽略区间，`GET` 的 `If-Range` 须匹配强 `ETag: "<blake3>"` 才返回请求区间，成功响应使用 `application/octet-stream` 与 `nosniff`。 |
 | **7** | `DELETE /containers/{id}[?expected_version=<u32>]`<br>`GET /recycle`<br>`POST /recycle/{recycle_id}/restore`<br>`DELETE /recycle/{recycle_id}` & `DELETE /recycle` | • 回收：按最大剩余空间选在线回收盘；支持 `expected_version`（变更返 `409`）；无在线盘或满返 `507` 并注明原因。<br>• 列表：跨在线回收盘按 `(recycled_at DESC, recycle_id DESC)` 分页（省略源目录）。<br>• 还原：必填 `folder`，可选 `name`（默认回收项名），成功返回新容器 ID，冲突返 `409`。<br>• 清理：彻底删单条或清空当前在线回收盘。 |
 | **8** | `GET /folders?folder=<path>[&recursive=true]`<br>`POST /folders`<br>`PATCH /folders`<br>`DELETE /folders?folder=<path>[&recursive=true]` | • 查询：`folder=/` 列出在线一级数据盘；盘内列直接子目录（含空目录，无 `count`）；加 `recursive=true` 返整棵后代目录树。<br>• 新建：补齐盘内缺失祖先，同拼写已存在返 `200`。<br>• 移动：`{ from, to }`，限于盘内子目录、禁移入自身、子孙限 1024B；同盘 `rename`；跨盘先冻结源树（相交写返 `423 Locked`），预拷各容器并分配新 ID 后切换。<br>• 删除：默认仅删空目录；`recursive=true` 将子树容器拆项回收并清除目录树。 |
 | **9** | `POST /containers/{id}/prune` | 客户端发送 `first_retained_version`、`expected_latest_version` 和 `expected_first_retained_version`。服务端取得容器写锁后核对预期，始终保留最新版；成功或最新版未变且已到同一边界返 `204`；无效边界返 `400`，容器不存在返 `404`，预期与当前历史不符返 `409`。 |
@@ -377,7 +383,7 @@
 
 | 维度 | 硬红线 | 校验方式 |
 | :--- | :--- | :--- |
-| **服务端业务代码总量** | **≤ 5,000 行** | `cargo fmt` + `python3 tests/check_line_budget.py`（统计非空非纯注释行，排除测试、第三方、配置与生成资源；自研子 crate 计入所属项目；`zxs-prepare` 独立统计；超限优先删重复与冗余分支） |
+| **服务端业务代码总量** | **≤ 5,300 行** | `cargo fmt` + `python3 tests/check_line_budget.py`（统计非空非纯注释行，排除测试、第三方、配置与生成资源；自研子 crate 计入所属项目；`zxs-prepare` 独立统计；超限优先删重复与冗余分支） |
 | **客户端业务代码总量** | **≤ 10,000 行**（含 Rust、CLI、Web） | 同上 |
 | **单文件 / 单函数 / 结构** | 单文件业务代码 **≤ 350 行**（沿用总量统计口径）、单函数 **≤ 60 行**、最大缩进 **≤ 3 层**、函数参数 **≤ 4 个** | 人工复核 |
 | **模块组织** | Rust 统一用 `foo.rs` + `foo/bar.rs`（**禁止新建 `mod.rs`**）；桌面 Web 用原生 ES Modules | 同上 |
@@ -388,8 +394,8 @@
 
 * **强类型与严格反序列化**：入口立即解析为 `ContainerId`、`DiskName`、`FolderPath`、`FileName`、`VersionNum`、`Blake3Hash`；状态机用互斥 `enum`；所有 JSON/TOML 输入结构体标 `#[serde(deny_unknown_fields)]`。
 * **编译静态门禁**：根 `Cargo.toml` 固化 `unsafe_code = "forbid"`，`deny` 全部 `unwrap_used`、`expect_used`、`panic`、`todo`、`dbg_macro`；CI 开启 `-D clippy::pedantic -D warnings`；错误链统一用 `thiserror`。
-* **RAII 守卫与锁序**：临时目录统一由 `StageGuard`、`TempDir` 或 `DropGuard` 托管。跨盘目录迁移与整树回收共用进程内路径登记，等待在途相交写入时释放登记锁与全局发布锁。全局 `RwLock` 读锁用于下载打开句柄与按 ID 定位路径，写锁用于发布与跨盘切换（锁内按本盘 `rename` → SQLite 写事务顺序执行）；收流、校验、跨盘复制与清盘全在锁外完成。
-* **有界内存**：大文件正文采用每块至多 **`4 MiB`** 的流式读写，已知短文件按大小缩减缓冲。单份元数据文件（含 `.zxs/inflight/dirty`）读写上限为 **`1 MiB`**。
+* **守卫与锁序**。临时目录由 `StageGuard`、`TempDir` 或 `DropGuard` 管理。树操作先登记冻结范围，等待在途写入时释放登记表互斥锁。发布阶段一次取得所需资源，再进行磁盘切换和 SQLite 写事务。分页查询按当页已提交的索引读取。下载只在定位并打开原件期间持锁，传输正文时沿用已打开的句柄。
+* **有界内存**。服务端正文按每块至多 **`2 MiB`** 流式读写，已知短文件按大小缩减缓冲。下载只复用下游已释放的缓冲。每份元数据文件（含单份 `<tx_id>.dirty`）的读写上限为 **`1 MiB`**。
 * **统一词表与测试门禁**：全栈统一使用 `Container`、`Version`、`Folder`、`LocalPath`、`Recycle` 五个核心名词；服务端、客户端与准备工具各自维护 Rust 单元测试，由 `tests/smoke.py`（多数据盘 + 多回收盘）与系统集成测试覆盖准备中断、盘身份交接与路径边界。
 
 ---

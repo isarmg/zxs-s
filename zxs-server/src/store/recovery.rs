@@ -5,6 +5,7 @@ mod tests;
 mod tree;
 
 use std::{
+    collections::BTreeSet,
     ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
@@ -16,7 +17,7 @@ use super::{
     DiskKind, Layout, Store,
     fs_ops::{
         atomic_json, entries, mkdir, mkdir_new, read_json, remove_empty_folder, remove_file,
-        remove_tree_if_present, rename, rename_into, sync, write_staged_json,
+        remove_tree_if_present, rename, rename_into, rename_noreplace, sync, write_staged_json,
     },
 };
 use crate::domain::{
@@ -33,8 +34,8 @@ struct RecycleManifest {
 }
 
 impl Store {
-    pub fn dirty_path(&self) -> PathBuf {
-        self.paths.inflight().join("dirty")
+    pub fn dirty_path(&self, tx: &TxId) -> PathBuf {
+        self.paths.inflight().join(format!("{tx}.dirty"))
     }
 
     pub fn dirty_disks(&self) -> Result<Option<Vec<DiskId>>> {
@@ -44,38 +45,40 @@ impl Store {
             return Ok(None);
         }
         for path in entries(&inflight)? {
-            if path == self.dirty_path() {
-                dirty = Some(read_json(&path)?);
-            } else {
-                match path.extension().and_then(OsStr::to_str) {
-                    Some("tmp") => {}
-                    Some("json" | "items") => {
-                        return Err(invalid(
-                            "unfinished legacy transaction: run the previous server's rebuild-index before upgrading",
-                        ));
-                    }
-                    _ => {
-                        return Err(invalid(format!(
-                            "unexpected transaction file {}",
-                            path.display()
-                        )));
-                    }
+            match path.extension().and_then(OsStr::to_str) {
+                None if path.file_name() == Some(OsStr::new("dirty")) => {}
+                Some("dirty") => {
+                    TxId::parse(path.file_stem().and_then(OsStr::to_str).unwrap_or(""))?;
+                }
+                Some("tmp") => continue,
+                Some("json" | "items") => {
+                    return Err(invalid(
+                        "unfinished legacy transaction: run the previous server's rebuild-index before upgrading",
+                    ));
+                }
+                _ => {
+                    return Err(invalid(format!(
+                        "unexpected transaction file {}",
+                        path.display()
+                    )));
                 }
             }
+            dirty
+                .get_or_insert_with(BTreeSet::new)
+                .extend(read_json::<Vec<DiskId>>(&path)?);
         }
-        Ok(dirty)
+        Ok(dirty.map(|ids| ids.into_iter().collect()))
     }
 
     pub fn retained(&self, c: &Container) -> Result<VersionNum> {
         Ok(require_container(&self.paths.container(c), &c.id)?.first_retained_version)
     }
 
-    pub fn prepare_publication(&self, change: &Change) -> Result<()> {
+    pub fn prepare_publication(&self, tx: &TxId, change: &Change) -> Result<()> {
         let (c, first) = match change {
-            Change::Publish { commit } if commit.version.number == VersionNum::FIRST => {
-                (&commit.container, VersionNum::FIRST)
+            Change::Publish { commit } if commit.version.number != VersionNum::FIRST => {
+                (&commit.container, self.retained(&commit.container)?)
             }
-            Change::Publish { commit } => (&commit.container, self.retained(&commit.container)?),
             Change::Patch {
                 previous,
                 container,
@@ -94,11 +97,11 @@ impl Store {
             _ => return Ok(()),
         };
         let disk = c.folder.disk()?;
-        write_staged_json(&self.pointer_temp(&disk, &c.id), &c.metadata(first))
+        write_staged_json(&self.pointer_temp(&disk, tx), &c.metadata(first))
     }
 
-    pub fn start(&self, change: &Change) -> Result<()> {
-        let mut disks = std::collections::BTreeSet::new();
+    pub fn start(&self, tx: &TxId, change: &Change) -> Result<()> {
+        let mut disks = BTreeSet::new();
         let mut add = |kind, name: &DiskName| {
             let group = match kind {
                 DiskKind::Data => &self.paths.data_disks,
@@ -129,15 +132,11 @@ impl Store {
                 add(data, &detail.container.folder.disk()?)?;
                 add(recycle, &entry.recycle_disk)?;
             }
-            Change::Recycle { source, entry } => {
-                add(data, &source.disk()?)?;
-                add(recycle, &entry.recycle_disk)?;
-            }
             Change::CreateFolder { folder } | Change::DeleteFolder { folder } => {
                 add(data, &folder.disk()?)?;
             }
-            Change::RecycleTree { folder, entries } => {
-                add(data, &folder.disk()?)?;
+            Change::Recycle { source, entries } => {
+                add(data, &source.disk()?)?;
                 for entry in entries {
                     add(recycle, &entry.recycle_disk)?;
                 }
@@ -147,14 +146,13 @@ impl Store {
                 add(data, &from.disk()?)?;
                 add(data, &to.disk()?)?;
             }
-            Change::Purge { entry } => add(recycle, &entry.recycle_disk)?,
-            Change::PurgeAll { entries } => {
-                for entry in entries {
+            Change::Purge(purge) => {
+                for entry in purge.entries() {
                     add(recycle, &entry.recycle_disk)?;
                 }
             }
         }
-        atomic_json(&self.dirty_path(), &disks)
+        atomic_json(&self.dirty_path(tx), &disks)
     }
 
     pub fn clean_stages(&self) -> Result<()> {
@@ -170,10 +168,9 @@ impl Store {
                 }
             })
         })?;
+        // Startup owns the process lock. All markers were validated and the index is durable.
         for path in entries(&inflight)? {
-            if path.extension().is_some_and(|value| value == "tmp") {
-                remove_file(&path)?;
-            }
+            remove_file(&path)?;
         }
         Ok(())
     }
@@ -187,20 +184,13 @@ impl Store {
                 container,
                 staged,
             } => cleanup.extend(self.patch(previous, container, tx, *staged)?),
-            Change::Recycle { source, entry } => {
-                let source = source.child(entry.container.name.as_str())?;
-                cleanup.push(self.apply_archives(&source, tx, std::slice::from_ref(entry))?);
+            Change::Recycle { source, entries } => {
+                cleanup.push(self.apply_archives(source, tx, entries)?);
             }
             Change::Restore { detail, entry } => {
                 return self.install_restore(&detail.container, entry, tx);
             }
-            Change::RecycleTree { folder, entries } => {
-                cleanup.push(self.apply_archives(folder, tx, entries)?);
-            }
-            Change::Purge { entry } => {
-                return self.move_recycle_batches(tx, std::slice::from_ref(entry), false);
-            }
-            Change::PurgeAll { entries } => return self.move_recycle_batches(tx, entries, false),
+            Change::Purge(purge) => return self.move_recycle_batches(tx, purge.entries(), false),
             Change::CreateFolder { folder } => {
                 mkdir_new(&self.paths.folder(folder))?;
             }
@@ -226,9 +216,9 @@ impl Store {
         Ok(cleanup)
     }
 
-    fn install_pointer(&self, path: &Path, c: &Container) -> Result<()> {
+    fn install_pointer(&self, path: &Path, c: &Container, tx: &TxId) -> Result<()> {
         rename(
-            &self.pointer_temp(&c.folder.disk()?, &c.id),
+            &self.pointer_temp(&c.folder.disk()?, tx),
             &Layout::metadata(path),
         )
     }
@@ -239,7 +229,7 @@ impl Store {
         retained: VersionNum,
         tx: &TxId,
     ) -> Result<PathBuf> {
-        self.paths.data_disk(&container.folder)?;
+        let disk = self.paths.data_disk(&container.folder)?;
         let path = self.paths.container(container);
         let meta = require_container(&path, &container.id)?;
         let first = meta.first_retained_version;
@@ -249,15 +239,15 @@ impl Store {
         {
             return Err(Error::Recovery);
         }
-        self.install_pointer(&path, container)?;
-        let retired = self
-            .paths
-            .trash(DiskKind::Data, &container.folder.disk()?, tx);
+        self.install_pointer(&path, container, tx)?;
+        let retired = self.paths.trash(DiskKind::Data, &disk, tx);
         mkdir(&retired)?;
         for number in first.get()..retained.get() {
             let n = VersionNum::new(number)?;
-            rename_into(&Layout::version(&path, n), &Layout::version(&retired, n))?;
+            rename_noreplace(&Layout::version(&path, n), &Layout::version(&retired, n))?;
         }
+        sync(&retired)?;
+        sync(&path)?;
         Ok(retired)
     }
 
@@ -266,20 +256,16 @@ impl Store {
         let disk = self.paths.data_disk(&c.folder)?;
         let path = self.paths.container(c);
         let stage = self.paths.stage(DiskKind::Data, &disk, tx);
-        let version = Layout::staged_version(&stage);
-        if commit.version.number == VersionNum::FIRST {
-            let tree = stage.join("tree");
-            mkdir(&tree)?;
-            rename_into(&version, &Layout::version(&tree, VersionNum::FIRST))?;
-            self.install_pointer(&tree, c)?;
-            rename_into(&tree, &path)
+        let n = commit.version.number;
+        if n == VersionNum::FIRST {
+            rename_into(&stage, &path)
         } else {
             let old = require_container(&path, &c.id)?;
-            if commit.version.number != old.latest_version.next()? {
+            if n != old.latest_version.next()? {
                 return Err(Error::Recovery);
             }
-            rename_into(&version, &Layout::version(&path, commit.version.number))?;
-            self.install_pointer(&path, c)
+            rename_into(&Layout::version(&stage, n), &Layout::version(&path, n))?;
+            self.install_pointer(&path, c, tx)
         }
     }
 
@@ -299,7 +285,7 @@ impl Store {
         let source = self.paths.container(previous);
         let target = self.paths.container(container);
         if source == target {
-            self.install_pointer(&target, container)?;
+            self.install_pointer(&target, container, tx)?;
         } else {
             rename_into(&source, &target)?;
         }

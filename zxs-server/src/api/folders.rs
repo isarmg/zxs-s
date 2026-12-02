@@ -1,7 +1,7 @@
 use axum::response::IntoResponse;
 use serde::Deserialize;
 
-use crate::domain::{Change, Folder, FolderMove, FolderPage, FolderPath};
+use crate::domain::{Folder, FolderMove, FolderPage, FolderPath};
 
 use super::{
     AxState, Json, QueryInput, Response, Result, Shared, StatusCode, blocking, blocking_change,
@@ -23,10 +23,8 @@ pub async fn create(
     AxState(state): AxState<Shared>,
     request: ResultJson<Folder>,
 ) -> Result<Response> {
-    let change = Change::CreateFolder {
-        folder: checked(request)?.folder,
-    };
-    let (folder, created) = blocking(move || state.edit_folder(&change)).await?;
+    let folder = checked(request)?.folder;
+    let (folder, created) = blocking(move || state.create_folder(folder)).await?;
     let status = if created {
         StatusCode::CREATED
     } else {

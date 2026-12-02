@@ -221,7 +221,7 @@ class TransferBehavior(ServerCase):
             upload.endheaders(b"ne")
             stage = t.data / "disk1/.zxs/staging"
             deadline = monotonic() + 5
-            while not any(stage.glob("*/version/note.txt")):
+            while not any(stage.glob("*/v000002/note.txt")):
                 self.assertLess(monotonic(), deadline, "upload did not reach staging")
                 sleep(.025)
 
@@ -241,6 +241,7 @@ class TransferBehavior(ServerCase):
                         sleep(.025)
                     with self.assertRaises(TimeoutExpired):
                         mover.wait(timeout=11)
+                    t.http("PATCH", f"/containers/{cid}", 423, {"tags": []})
                     upload.send(b"xt")
                     reply = upload.getresponse()
                     self.assertEqual(reply.status, 201, reply.read())
@@ -323,7 +324,7 @@ class TransferBehavior(ServerCase):
                 upload.putheader(name, value)
             upload.endheaders(b"ne")
             deadline = monotonic() + 5
-            while not any(stage.glob("*/version/note.txt")):
+            while not any(stage.glob("*/v000002/note.txt")):
                 self.assertLess(monotonic(), deadline, "upload did not reach staging")
                 sleep(.025)
 

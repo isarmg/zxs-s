@@ -1170,7 +1170,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "subtle",
+ "serde_path_to_error",
  "thiserror",
  "tokio",
  "toml",

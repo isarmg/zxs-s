@@ -1,8 +1,8 @@
-use std::{collections::HashSet, fs, path::PathBuf};
+use std::{collections::HashMap, fs, path::PathBuf};
 
 use rusqlite::{Connection, OpenFlags, Row, Transaction};
 
-use super::{Db, SCHEMA, rows, write_index};
+use super::{Db, INDEX_VERSION, REBUILD_SCHEMA, rows, write_index};
 use crate::{
     domain::{
         DiskName, Error, FileName, FolderPath, RecycleId, RecycleInfo, Recycled, Result, VersionNum,
@@ -24,11 +24,8 @@ impl Db {
             )?;
         }
         let result = write_index(&writer, |tx| {
-            tx.execute_batch(SCHEMA)?;
-            tx.execute_batch(
-                "DELETE FROM versions; DELETE FROM tags; DELETE FROM containers;
-                 DELETE FROM folders; DELETE FROM recycle_bin;",
-            )?;
+            tx.execute_batch(REBUILD_SCHEMA)?;
+            tx.pragma_update(None, "user_version", INDEX_VERSION)?;
             build(tx)?;
             compare.map_or(Ok(()), |paths| compare_indexed_paths(paths, tx, true))
         });
@@ -38,11 +35,9 @@ impl Db {
         result.and(detached.map_err(Error::from))
     }
 
-    pub fn check_purge(&self, paths: &Layout, entries: &[Recycled]) -> Result<()> {
-        let batches = entries.iter().map(|entry| paths.recycled_entry(entry));
-        let planned: HashSet<_> = batches.collect();
+    pub fn check_purge(&self, paths: &Layout, planned: &HashMap<PathBuf, Recycled>) -> Result<()> {
         check_archives(paths, &*self.read()?, INDEXED_ARCHIVES, |batch| {
-            let present = planned.contains(&batch);
+            let present = planned.contains_key(&batch);
             present.then_some(()).ok_or(Error::IncompleteHistory(batch))
         })
     }

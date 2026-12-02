@@ -1,8 +1,13 @@
-use std::{fs::File, io::Read, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 use crate::domain::{
     BUFFER, ContainerId, ContainerMeta, Detail, DiskName, Error, Recycled, Result, Version,
-    invalid, sort_tags,
+    invalid, sort_tags, update_hash,
 };
 
 use super::{
@@ -30,13 +35,13 @@ impl Store {
         Ok(entry)
     }
 
-    pub fn prepare_purge(&self) -> Result<Vec<Recycled>> {
+    pub fn prepare_purge(&self) -> Result<HashMap<PathBuf, Recycled>> {
+        let mut ids = HashSet::new();
         self.recycle_paths()?
             .into_iter()
-            .map(|(disk, path)| {
-                self.archive_entry(&disk, &path)
-                    .map(|(entry, _)| entry)
-                    .map_err(|_| Error::IncompleteHistory(path))
+            .map(|(disk, path)| match self.archive_entry(&disk, &path) {
+                Ok((entry, _)) if ids.insert(entry.recycle.recycle_id.clone()) => Ok((path, entry)),
+                _ => Err(Error::IncompleteHistory(path)),
             })
             .collect()
     }
@@ -121,7 +126,7 @@ fn hash_file(mut input: impl Read, size: u64) -> Result<(u64, blake3::Hasher)> {
             break;
         }
         total += n as u64;
-        hasher.update_rayon(&buffer[..n]);
+        update_hash(&mut hasher, &buffer[..n]);
     }
     Ok((total, hasher))
 }

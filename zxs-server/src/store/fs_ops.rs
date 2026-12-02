@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{DiskKind, Layout, RegisteredDisk};
 use crate::domain::{
-    Container, ContainerMeta, Detail, DiskName, Error, FileName, METADATA_LIMIT, Result, TxId,
-    Version, VersionNum, invalid, sort_tags,
+    Container, ContainerMeta, Detail, DiskName, Error, METADATA_LIMIT, Result, TxId, Version,
+    VersionNum, invalid, sort_tags,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -66,12 +66,6 @@ impl Store {
         StageGuard::create(self.paths.stage(DiskKind::Data, disk, tx))
     }
 
-    pub fn stage_upload(&self, disk: &DiskName, tx: &TxId) -> Result<StageGuard> {
-        let stage = self.stage(disk, tx)?;
-        fs::create_dir(Layout::staged_version(&stage.path))?;
-        Ok(stage)
-    }
-
     pub fn stage_recycle(&self, disk: &DiskName, tx: &TxId) -> Result<StageGuard> {
         StageGuard::create(self.paths.stage(DiskKind::Recycle, disk, tx))
     }
@@ -84,10 +78,10 @@ impl Store {
         remove_file(&index)
     }
 
-    pub(super) fn pointer_temp(&self, disk: &DiskName, id: &crate::domain::ContainerId) -> PathBuf {
+    pub(super) fn pointer_temp(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
         self.paths
             .staging_root(DiskKind::Data, disk)
-            .join(format!("{id}.tmp"))
+            .join(format!("{tx}.tmp"))
     }
 
     pub fn snapshot(&self, path: &Path, repair: bool) -> Result<Detail> {
@@ -95,10 +89,12 @@ impl Store {
         let mut meta = container_meta(path)?;
         let versions = if repair {
             let disk = folder.disk()?;
+            // Duplicate IDs must still be inspected independently before the index rejects them.
+            let key = blake3::hash(path.as_os_str().as_encoded_bytes());
             let spool = self
                 .paths
                 .staging_root(DiskKind::Data, &disk)
-                .join(format!("repair-{}", meta.id));
+                .join(format!("repair-{key}"));
             let versions = read_version_files(path, Some((meta.first_retained_version, &spool)))?;
             let head = versions.last().ok_or(Error::Recovery)?;
             super::integrity::check_range(
@@ -113,7 +109,7 @@ impl Store {
             if head.number > meta.latest_version {
                 meta.latest_version = head.number;
                 meta.updated_at = meta.updated_at.max(head.created_at);
-                let temp = self.pointer_temp(&disk, &meta.id);
+                let temp = spool.with_extension("tmp");
                 write_staged_json(&temp, &meta)?;
                 rename(&temp, &Layout::metadata(path))?;
             }
@@ -202,14 +198,18 @@ impl StageGuard {
         Ok(guard)
     }
 
-    pub fn payload(&self, name: &FileName) -> PathBuf {
-        Layout::staged_version(&self.path).join(name.as_str())
+    pub fn create_version_dir(&self, number: VersionNum) -> Result<()> {
+        Ok(fs::create_dir(Layout::version(&self.path, number))?)
     }
-    pub fn save_version(&self, version: &Version) -> Result<()> {
-        write_staged_json(
-            &Layout::metadata(&Layout::staged_version(&self.path)),
-            version,
-        )
+
+    pub fn prepare_upload(&self, version: &Version, container: &Container) -> Result<()> {
+        let directory = Layout::version(&self.path, version.number);
+        write_staged_json(&Layout::metadata(&directory), version)?;
+        if version.number == VersionNum::FIRST {
+            let metadata = container.metadata(version.number);
+            write_staged_json(&Layout::metadata(&self.path), &metadata)?;
+        }
+        Ok(())
     }
 }
 

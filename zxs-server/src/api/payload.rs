@@ -1,7 +1,4 @@
-use axum::{
-    body::Body,
-    http::{HeaderValue, Method},
-};
+use axum::{body::Body, http::Method};
 
 use super::{
     Arc, AxState, ContainerId, Error, FileName, HeaderMap, Path, Response, Result, Shared,
@@ -17,12 +14,12 @@ pub async fn send(
     let lookup = Arc::clone(&state);
     let (version, file) = blocking(move || lookup.open_payload(&id, number)).await?;
     let etag = format!("\"{}\"", version.blake3);
-    let mut response = Response::new(Body::empty());
-    set(&mut response, header::ETAG, &etag)?;
-    set(&mut response, header::ACCEPT_RANGES, "bytes")?;
-    set(&mut response, header::CACHE_CONTROL, "private, no-store")?;
-    set(&mut response, header::REFERRER_POLICY, "no-referrer")?;
-    set(&mut response, header::X_CONTENT_TYPE_OPTIONS, "nosniff")?;
+    let mut response = Response::builder()
+        .header(header::ETAG, &etag)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
     let if_range = headers.get(header::IF_RANGE);
     let partial = method == Method::GET && if_range.is_none_or(|value| value == etag.as_str());
     let span = if partial {
@@ -30,45 +27,36 @@ pub async fn send(
     } else {
         Ok(None)
     };
-    let Ok(span) = span else {
-        *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
-        set(
-            &mut response,
-            header::CONTENT_RANGE,
-            &format!("bytes */{}", version.size),
-        )?;
-        return Ok(response);
-    };
-    let (start, length) = if let Some((start, end)) = span {
-        *response.status_mut() = StatusCode::PARTIAL_CONTENT;
-        set(
-            &mut response,
-            header::CONTENT_RANGE,
-            &format!("bytes {start}-{end}/{}", version.size),
-        )?;
-        (start, end - start + 1)
-    } else {
-        (0, version.size)
+    let invalid_response = |_| Error::Internal("invalid payload response headers");
+    let (start, length) = match span {
+        Err(()) => {
+            return response
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{}", version.size))
+                .body(Body::empty())
+                .map_err(invalid_response);
+        }
+        Ok(Some((start, end))) => {
+            response = response.status(StatusCode::PARTIAL_CONTENT).header(
+                header::CONTENT_RANGE,
+                format!("bytes {start}-{end}/{}", version.size),
+            );
+            (start, end - start + 1)
+        }
+        Ok(None) => (0, version.size),
     };
     let disposition = disposition(&version.name_at_commit);
-    for (name, value) in [
-        (header::CONTENT_TYPE, "application/octet-stream"),
-        (header::CONTENT_LENGTH, &length.to_string()),
-        (header::CONTENT_DISPOSITION, &disposition),
-    ] {
-        set(&mut response, name, value)?;
-    }
+    let mut response = response
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_LENGTH, length)
+        .header(header::CONTENT_DISPOSITION, disposition)
+        .body(Body::empty())
+        .map_err(invalid_response)?;
     if method == Method::GET && length > 0 {
         let permit = state.transfer(Some(length)).await?;
         *response.body_mut() = super::stream::download(file, start, length, permit);
     }
     Ok(response)
-}
-
-fn set(response: &mut Response, name: header::HeaderName, value: &str) -> Result<()> {
-    let value = HeaderValue::from_str(value).map_err(|_| Error::Recovery)?;
-    response.headers_mut().insert(name, value);
-    Ok(())
 }
 
 fn range(headers: &HeaderMap, size: u64) -> std::result::Result<Option<(u64, u64)>, ()> {
