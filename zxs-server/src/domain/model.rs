@@ -146,6 +146,14 @@ pub struct Recycled {
 }
 
 impl ArchivedContainer {
+    pub fn matches_pointer(&self, meta: &ContainerMeta) -> bool {
+        self.id == meta.id
+            && self.created_at == meta.created_at
+            && self.updated_at == meta.updated_at
+            && self.latest_version == meta.latest_version
+            && self.tags == super::sort_tags(meta.tags.clone())
+    }
+
     pub fn restore(&self, restore: Restore) -> Container {
         Container {
             id: self.id.clone(),

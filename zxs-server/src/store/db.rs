@@ -50,8 +50,9 @@ const FIND_CONTAINER: &str = "SELECT folder,name,latest_blake3,data,id FROM cont
 const FIND_PAYLOAD: &str = "SELECT c.folder,c.name,v.data FROM containers c LEFT JOIN versions v
     ON v.id=c.id AND v.version=?2 WHERE c.id=?1";
 const FIND_VERSIONS: &str = "SELECT data FROM versions WHERE id=?1 ORDER BY version";
-const FIND_RECYCLED: &str = "SELECT data FROM recycle_bin WHERE id=?1";
-const LIST_RECYCLED: &str = "SELECT data FROM recycle_bin WHERE (recycled_at,id)<(?1,?2) ORDER BY recycled_at DESC,id DESC LIMIT ?3";
+const FIND_RECYCLED: &str = "SELECT id,recycled_at,recycle_disk,data FROM recycle_bin WHERE id=?1";
+const LIST_RECYCLED: &str = "SELECT id,recycled_at,recycle_disk,data FROM recycle_bin
+    WHERE (recycled_at,id)<(?1,?2) ORDER BY recycled_at DESC,id DESC LIMIT ?3";
 macro_rules! container_listing_sql {
     ($from:literal, $tag:literal) => {
         concat!(
@@ -228,7 +229,7 @@ pub fn put_recycle(tx: &Transaction<'_>, entry: &Recycled) -> Result<()> {
         entry.recycle.recycle_id.as_str(),
         entry.recycle.recycled_at,
         entry.recycle_disk.as_str(),
-        json(entry)?
+        json(&entry.container)?
     ];
     execute(tx, sql, parameters)
 }

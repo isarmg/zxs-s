@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::FIND_VERSIONS;
 use crate::domain::{
-    Blake3Hash, Container, ContainerId, Detail, Error, FileName, FolderPath, Result, TagName,
-    Version, VersionNum,
+    Blake3Hash, Container, ContainerId, Detail, DiskName, Error, FileName, FolderPath, RecycleId,
+    RecycleInfo, Recycled, Result, TagName, Version, VersionNum,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -62,12 +62,23 @@ pub(super) fn from_json<T: DeserializeOwned>(row: &Row<'_>) -> Result<T> {
     decode_json(row, 0)
 }
 
-fn decode_json<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> Result<T> {
+pub(super) fn decode_json<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> Result<T> {
     // The owned accessor preserves rusqlite's detailed type and UTF-8 errors.
     match row.get_ref(index)?.as_str() {
         Ok(text) => Ok(serde_json::from_str(text)?),
         Err(_) => Ok(serde_json::from_str(&row.get::<_, String>(index)?)?),
     }
+}
+
+pub(super) fn recycled(row: &Row<'_>) -> Result<Recycled> {
+    Ok(Recycled {
+        recycle: RecycleInfo {
+            recycle_id: RecycleId::parse(row.get::<_, String>(0)?)?,
+            recycled_at: row.get(1)?,
+        },
+        recycle_disk: DiskName::parse(row.get::<_, String>(2)?)?,
+        container: decode_json(row, 3)?,
+    })
 }
 
 pub(super) fn json(value: &impl Serialize) -> Result<String> {

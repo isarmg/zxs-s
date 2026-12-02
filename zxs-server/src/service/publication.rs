@@ -41,8 +41,8 @@ pub(super) fn recover(store: &Store, db: &Db, rebuild: bool, indexed: bool) -> R
         super::maintenance::rebuild(
             store,
             db,
-            indexed && dirty.is_none(),
-            dirty.as_deref(),
+            indexed,
+            dirty.as_deref().unwrap_or_default(),
             &online,
         )?;
     }

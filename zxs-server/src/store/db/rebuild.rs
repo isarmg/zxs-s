@@ -1,17 +1,23 @@
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 use rusqlite::{Connection, OpenFlags, Row, Transaction};
 
 use super::{Db, REBUILD_SCHEMA, rows, write_index};
 use crate::{
-    domain::{DiskName, Error, FileName, FolderPath, RecycleId, RecycleInfo, Result, VersionNum},
-    store::{DiskKind, Layout, fs_ops::container_meta},
+    domain::{
+        ArchivedContainer, DiskId, DiskName, Error, FileName, FolderPath, Result, Version,
+        VersionNum,
+    },
+    store::{
+        DiskKind, Layout, Store,
+        fs_ops::{container_meta, read_json},
+    },
 };
 
 impl Db {
     pub fn rebuild(
         &self,
-        compare: Option<&Layout>,
+        compare: Option<(&Layout, &[DiskId])>,
         build: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<()> {
         let writer = self.writer.lock().map_err(|_| Error::Recovery)?;
@@ -24,8 +30,8 @@ impl Db {
         let result = write_index(&writer, |tx| {
             tx.execute_batch(REBUILD_SCHEMA)?;
             build(tx)?;
-            compare.map_or(Ok(()), |paths| {
-                compare_indexed_paths(paths, tx, Audit::Rebuild)
+            compare.map_or(Ok(()), |(paths, dirty)| {
+                compare_indexed_paths(paths, tx, Audit::Rebuild(dirty))
             })
         });
         let detached = compare.map_or(Ok(()), |_| {
@@ -37,24 +43,33 @@ impl Db {
 
 /// How indexed paths are compared with the disks.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Audit {
+enum Audit<'a> {
     /// Every indexed path must exist on an online disk.
     Present,
-    /// The queries return only rows lost by the rebuild, so every returned row is an error.
-    Rebuild,
+    /// A pending publication may have changed the formal paths on its recorded disks.
+    Rebuild(&'a [DiskId]),
 }
 
-// Check each container's identity once, then check each indexed version directory.
-const INDEXED_VERSIONS: &str = "SELECT folder,name,NULL,id FROM containers
-    UNION ALL SELECT c.folder,c.name,v.version,NULL FROM versions v JOIN containers c ON c.id=v.id";
-const INDEXED_ARCHIVES: &str = "SELECT id,recycled_at,recycle_disk FROM recycle_bin";
-const MISSING_VERSIONS: &str = "SELECT c.folder,c.name,v.version,NULL
+impl Audit<'_> {
+    fn checks(self, paths: &Layout, kind: DiskKind, name: &DiskName) -> bool {
+        paths.online_disk(kind, name).is_some_and(
+            |disk| !matches!(self, Self::Rebuild(dirty) if dirty.contains(&disk.disk_id)),
+        )
+    }
+}
+
+// Check each container's identity once, then compare each immutable version record.
+const INDEXED_VERSIONS: &str = "SELECT folder,name,NULL,id,NULL FROM containers
+    UNION ALL SELECT c.folder,c.name,v.version,NULL,v.data FROM versions v JOIN containers c ON c.id=v.id";
+const INDEXED_ARCHIVES: &str = "SELECT id,recycled_at,recycle_disk,data FROM recycle_bin";
+const VERSION_DIFFERENCES: &str = "SELECT c.folder,c.name,v.version,NULL,v.data,nv.data
     FROM previous.versions v JOIN previous.containers c ON c.id=v.id
     LEFT JOIN main.containers n ON n.id=c.id AND n.folder=c.folder AND n.name=c.name
-    LEFT JOIN main.versions nv ON nv.id=n.id AND nv.version=v.version WHERE nv.version IS NULL";
-const MISSING_ARCHIVES: &str = "SELECT a.id,a.recycled_at,a.recycle_disk FROM previous.recycle_bin a
+    LEFT JOIN main.versions nv ON nv.id=n.id AND nv.version=v.version
+    WHERE nv.version IS NULL OR nv.data<>v.data";
+const MISSING_ARCHIVES: &str = "SELECT a.id,a.recycled_at,a.recycle_disk,a.data,n.data FROM previous.recycle_bin a
     LEFT JOIN main.recycle_bin n ON n.id=a.id AND n.recycled_at=a.recycled_at AND n.recycle_disk=a.recycle_disk
-    WHERE n.id IS NULL";
+    WHERE n.id IS NULL OR n.data<>a.data";
 
 pub(crate) fn check_indexed_paths(paths: &Layout) -> Result<()> {
     let path = paths.index();
@@ -67,10 +82,10 @@ pub(crate) fn check_indexed_paths(paths: &Layout) -> Result<()> {
     Ok(())
 }
 
-fn compare_indexed_paths(paths: &Layout, index: &Connection, audit: Audit) -> Result<()> {
+fn compare_indexed_paths(paths: &Layout, index: &Connection, audit: Audit<'_>) -> Result<()> {
     let (versions, archives) = match audit {
         Audit::Present => (INDEXED_VERSIONS, INDEXED_ARCHIVES),
-        Audit::Rebuild => (MISSING_VERSIONS, MISSING_ARCHIVES),
+        Audit::Rebuild(_) => (VERSION_DIFFERENCES, MISSING_ARCHIVES),
     };
     let mut versions = index.prepare(versions)?;
     let rows = versions.query_and_then([], |row| check_version(paths, row, audit))?;
@@ -80,9 +95,9 @@ fn compare_indexed_paths(paths: &Layout, index: &Connection, audit: Audit) -> Re
     rows.collect()
 }
 
-fn check_version(paths: &Layout, row: &Row<'_>, audit: Audit) -> Result<()> {
+fn check_version(paths: &Layout, row: &Row<'_>, audit: Audit<'_>) -> Result<()> {
     let folder = FolderPath::parse(row.get::<_, String>(0)?)?;
-    if !paths.is_online(DiskKind::Data, &folder.disk()?) {
+    if !audit.checks(paths, DiskKind::Data, &folder.disk()?) {
         return Ok(());
     }
     let name = FileName::parse(row.get::<_, String>(1)?)?;
@@ -92,26 +107,32 @@ fn check_version(paths: &Layout, row: &Row<'_>, audit: Audit) -> Result<()> {
         return ensure(present, path);
     }
     let version = Layout::version(&path, VersionNum::new(row.get(2)?)?);
-    check_path(version, audit, fs::Metadata::is_dir)
+    let expected: Version = rows::decode_json(row, 4)?;
+    let matched = match audit {
+        Audit::Present => {
+            read_json::<Version>(&Layout::metadata(&version)).is_ok_and(|actual| actual == expected)
+        }
+        Audit::Rebuild(_) => {
+            row.get_ref(5)? != rusqlite::types::ValueRef::Null
+                && rows::decode_json::<Version>(row, 5)? == expected
+        }
+    };
+    ensure(matched, version)
 }
 
-fn check_archive(paths: &Layout, row: &Row<'_>, audit: Audit) -> Result<()> {
+fn check_archive(paths: &Layout, row: &Row<'_>, audit: Audit<'_>) -> Result<()> {
     let disk = DiskName::parse(row.get::<_, String>(2)?)?;
-    if !paths.is_online(DiskKind::Recycle, &disk) {
+    if !audit.checks(paths, DiskKind::Recycle, &disk) {
         return Ok(());
     }
-    let recycle = RecycleInfo {
-        recycle_id: RecycleId::parse(row.get::<_, String>(0)?)?,
-        recycled_at: row.get(1)?,
-    };
-    let batch = paths.recycle_batch(&disk, &recycle);
-    check_path(Layout::metadata(&batch), audit, fs::Metadata::is_file)
-}
-
-fn check_path(path: PathBuf, audit: Audit, matches: fn(&fs::Metadata) -> bool) -> Result<()> {
-    let present =
-        audit == Audit::Present && fs::symlink_metadata(&path).as_ref().is_ok_and(matches);
-    ensure(present, path)
+    let expected = rows::recycled(row)?;
+    let batch = paths.recycled_entry(&expected);
+    if let Audit::Rebuild(_) = audit {
+        let matched = row.get_ref(4)? != rusqlite::types::ValueRef::Null
+            && rows::decode_json::<ArchivedContainer>(row, 4)? == expected.container;
+        return ensure(matched, batch);
+    }
+    Store::check_archive_summary(&expected, &batch)
 }
 
 fn ensure(present: bool, path: PathBuf) -> Result<()> {

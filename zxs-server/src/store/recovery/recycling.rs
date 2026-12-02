@@ -72,15 +72,32 @@ impl Store {
     pub fn checked_batch(&self, entry: &Recycled) -> Result<PathBuf> {
         self.require_disk(DiskKind::Recycle, &entry.recycle_disk)?;
         let batch = self.paths.recycled_entry(entry);
-        let manifest: RecycleManifest = super::read_json(&Layout::metadata(&batch))
-            .map_err(|_| Error::IncompleteHistory(batch.clone()))?;
-        if manifest.recycle_id != entry.recycle.recycle_id
-            || manifest.recycled_at != entry.recycle.recycled_at
-            || manifest.original_name != entry.container.name
-        {
-            return Err(Error::IncompleteHistory(batch));
-        }
+        Self::check_archive_summary(entry, &batch)?;
         Ok(batch)
+    }
+
+    pub(in crate::store) fn check_archive_summary(expected: &Recycled, batch: &Path) -> Result<()> {
+        let (actual, meta) = Self::read_recycled(&expected.recycle_disk, batch)
+            .map_err(|_| Error::IncompleteHistory(batch.into()))?;
+        if actual.recycle.recycle_id != expected.recycle.recycle_id
+            || actual.recycle.recycled_at != expected.recycle.recycled_at
+            || actual.container.name != expected.container.name
+            || !expected.container.matches_pointer(&meta)
+        {
+            return Err(Error::IncompleteHistory(batch.into()));
+        }
+        let head = Layout::version(
+            &batch.join(actual.container.name.as_str()),
+            meta.latest_version,
+        );
+        let version: Version = super::read_json(&Layout::metadata(&head))
+            .map_err(|_| Error::IncompleteHistory(head.clone()))?;
+        if version.number != meta.latest_version
+            || Some(version.blake3) != expected.container.latest_blake3
+        {
+            return Err(Error::IncompleteHistory(head));
+        }
+        Ok(())
     }
 
     pub fn prepare_restore(
@@ -93,20 +110,11 @@ impl Store {
         let source = batch.join(entry.container.name.as_str());
         copy_tree(&source, copied)?;
         let metadata = require_container(copied, &entry.container.id)?;
-        if metadata.latest_version != entry.container.latest_version {
+        if !entry.container.matches_pointer(&metadata) {
             return Err(Error::IncompleteHistory(source));
         }
         let versions = verified_versions(copied, &metadata, None)?;
-        if entry
-            .container
-            .latest_blake3
-            .as_ref()
-            .is_some_and(|expected| {
-                versions
-                    .last()
-                    .is_none_or(|latest| &latest.blake3 != expected)
-            })
-        {
+        if versions.last().map(|latest| &latest.blake3) != entry.container.latest_blake3.as_ref() {
             return Err(Error::IncompleteHistory(source));
         }
         write_staged_json(

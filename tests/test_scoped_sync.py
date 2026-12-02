@@ -20,6 +20,38 @@ def bundle(a, b):
 
 
 class ScopedSync(ServerCase):
+    def test_directory_sync_only_checks_manifests_for_the_scope_and_custom_destinations(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        scope = "/disk1/selected"
+        mirror = self.create(scope, "mirror.txt", b"selected mirror")["container"]["container_id"]
+        custom = self.create(scope, "custom.txt", b"custom v1")["container"]["container_id"]
+        other = self.create("/disk1/unrelated", "other.txt", b"other v1")["container"]["container_id"]
+        t.cli(t.b, "checkout", mirror)
+        t.cli(t.b, "checkout", custom, "--to", "saved/sub/copy.txt")
+        t.cli(t.b, "checkout", other)
+        for parent in (scope[1:], "saved", "disk1/unrelated"):
+            (t.b / parent / ".zxsignore").write_text("*.local\n")
+        self.append(custom, 1, b"custom v2")
+        self.append(other, 1, b"other v2")
+
+        blocked = t.b / "disk1/unrelated"
+        mode = blocked.stat().st_mode
+        blocked.chmod(0)
+        try:
+            if os.access(blocked, os.X_OK):
+                self.skipTest("requires enforced directory permissions")
+            report = t.cli(t.b, "sync", "--folder", scope)
+            self.assertEqual((report["updated"], report["current"], report["issues"]), (1, 1, []))
+            self.assertCountEqual(report["bundle_warnings"], [scope[1:], "saved"])
+            self.assertEqual((t.b / "saved/sub/copy.txt").read_bytes(), b"custom v2")
+        finally:
+            blocked.chmod(mode)
+        self.assertEqual((blocked / "other.txt").read_bytes(), b"other v1")
+        full = t.cli(t.b, "sync")
+        self.assertCountEqual(full["bundle_warnings"], [scope[1:], "saved", "disk1/unrelated"])
+        self.assertEqual((blocked / "other.txt").read_bytes(), b"other v2")
+
     def test_directory_sync_confirms_recycle_without_touching_moved_or_unrelated_files(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
@@ -323,6 +355,111 @@ class ScopedSync(ServerCase):
                 self.assertEqual((report["updated"], report["current"], report["local_changes"],
                                   report["issues"]), (1, 0, 2, []))
 
+    def test_directory_sync_counts_repeated_ids_once_and_applies_later_versions(self):
+        t = self.zxs
+        scope = "/disk1/selected"
+        first = self.create(scope, "A.txt", b"first v1")["container"]["container_id"]
+        second = self.create(scope, "B.txt", b"second v1")["container"]["container_id"]
+        renames = {"A.txt": "Y.txt", "B.txt": "Z.txt"}
+        rows = []
+
+        def forward(request, response, _data):
+            if not request.path.startswith("/containers?folder="):
+                return True
+            page, _ = t.http("GET", request.path + "&limit=1", 200)
+            item, = page["containers"]
+            cid, name = item["container_id"], item["name"]
+            rows.append((cid, name, item["latest_version"]))
+            if name in renames:
+                t.http("PATCH", f"/containers/{cid}", 200,
+                       {"expected_path": f"{scope}/{name}", "name": renames[name]})
+                if name == "A.txt":
+                    self.append(first, 1, b"first v2")
+            content = json.dumps(page).encode()
+            request.send_response(response.status)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(content)))
+            request.end_headers()
+            request.wfile.write(content)
+            return False
+
+        with proxy_requests(t.port, forward) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            t.cli(t.b, "checkout", first)
+            t.cli(t.b, "checkout", second, "--to", "saved/second.txt")
+            self.append(second, 1, b"second v2")
+            report = t.cli(t.b, "sync", "--folder", scope)
+            self.assertEqual(rows, [(first, "A.txt", 1), (second, "B.txt", 2),
+                                    (first, "Y.txt", 2), (second, "Z.txt", 2)])
+            self.assertFalse((t.b / scope[1:] / "A.txt").exists())
+            self.assertEqual((t.b / scope[1:] / "Y.txt").read_bytes(), b"first v2")
+            self.assertEqual((t.b / "saved/second.txt").read_bytes(), b"second v2")
+            self.assertEqual((report["current"], report["updated"], report["local_changes"], report["issues"]),
+                             (0, 2, 0, []))
+
+            t.cli(t.c, "checkout", first, "--to", "saved/first.txt")
+            t.cli(t.c, "checkout", second, "--to", "saved/second.txt")
+            (t.c / "saved/second.txt").write_bytes(b"local draft")
+            renames = {"Y.txt": "ZZ-first.txt", "Z.txt": "ZZ-second.txt"}
+            rows.clear()
+            report = t.cli(t.c, "sync", "--folder", scope)
+            self.assertEqual(rows, [(first, "Y.txt", 2), (second, "Z.txt", 2),
+                                    (first, "ZZ-first.txt", 2), (second, "ZZ-second.txt", 2)])
+            self.assertEqual((report["current"], report["updated"], report["local_changes"], report["issues"]),
+                             (1, 0, 1, []))
+            self.assertEqual((t.c / "saved/second.txt").read_bytes(), b"local draft")
+
+    def test_directory_sync_reports_local_edits_made_between_pages_and_later_updates(self):
+        t = self.zxs
+        for initially_dirty in (False, True):
+            with self.subTest(initially_dirty=initially_dirty):
+                scope = "/disk1/dirty" if initially_dirty else "/disk1/clean"
+                first = self.create(scope, "A.txt", b"original")["container"]["container_id"]
+                other = self.create(scope, "B.txt", b"second file")["container"]["container_id"]
+                local = t.b / "saved" / ("dirty.txt" if initially_dirty else "clean.txt")
+                original = t.root / "original-checkout.txt"
+                draft = b"local draft to preserve"
+                revision = b"published version two"
+                rows, between_pages = [], []
+
+                def forward(request, response, _body):
+                    if not request.path.startswith("/containers?folder="):
+                        return True
+                    if len(rows) == 1:
+                        between_pages.append(local.read_bytes())
+                        if initially_dirty:
+                            original.replace(local)
+                        else:
+                            local.write_bytes(draft)
+                        t.http("PATCH", f"/containers/{first}", 200,
+                               {"expected_path": scope + "/A.txt", "name": "Z.txt"})
+                        self.append(first, 2, b"published version three")
+                    page, _ = t.http("GET", request.path + "&limit=1", 200)
+                    entry, = page["containers"]
+                    rows.append((entry["container_id"], entry["latest_version"]))
+                    content = json.dumps(page).encode()
+                    request.send_response(response.status)
+                    request.send_header("Content-Type", "application/json")
+                    request.send_header("Content-Length", str(len(content)))
+                    request.end_headers()
+                    request.wfile.write(content)
+                    return False
+
+                with proxy_requests(t.port, forward) as endpoint:
+                    t.cli(t.b, "login", endpoint)
+                    t.cli(t.b, "checkout", first, "--to", local.relative_to(t.b))
+                    t.cli(t.b, "checkout", other)
+                    if initially_dirty:
+                        local.rename(original)
+                        local.write_bytes(draft)
+                    self.append(first, 1, revision)
+                    report = t.cli(t.b, "sync", "--folder", scope)
+                self.assertEqual(rows, [(first, 2), (other, 1), (first, 3)])
+                self.assertEqual(between_pages, [draft if initially_dirty else revision])
+                self.assertEqual(local.read_bytes(), b"published version three" if initially_dirty else draft)
+                self.assertEqual((report["updated"], report["current"], report["local_changes"], report["issues"]),
+                                 (1, 1, 0, []) if initially_dirty else (0, 1, 1, []))
+
     def test_directory_sync_orders_dependencies_in_a_newly_listed_parent(self):
         t = self.zxs
         for dirty in (False, True):
@@ -500,22 +637,23 @@ class ScopedSync(ServerCase):
         self.append(ids["blocked"], 1, b"still pending")
         base = t.b / scope[1:]
         blocked = base / "blocked"
+        for parent in (blocked, base / "ready"):
+            (parent / ".zxsignore").write_text("*.local\n")
         mode = blocked.stat().st_mode
 
         blocked.chmod(0)
         try:
             if os.access(blocked, os.X_OK):
                 self.skipTest("requires enforced directory permissions")
-            for base_version, (report_scope, options) in enumerate(
-                ((".", ()), (scope, ("--folder", scope))), 1
-            ):
-                with self.subTest(scope=report_scope):
+            for base_version, options in enumerate(((), ("--folder", scope)), 1):
+                with self.subTest(options=options):
                     payload = f"updated {base_version}".encode()
                     self.append(ids["ready"], base_version, payload)
                     report = t.cli(t.b, "sync", *options, expected=1)
                     self.assertEqual(report["updated"], 1)
+                    self.assertEqual(report["bundle_warnings"], [f"{scope[1:]}/ready"])
                     self.assertEqual({issue["path"] for issue in report["issues"]},
-                                     {report_scope, f"{scope[1:]}/blocked/item.txt"})
+                                     {f"{scope[1:]}/blocked", f"{scope[1:]}/blocked/item.txt"})
                     self.assertEqual((base / "ready/item.txt").read_bytes(), payload)
         finally:
             blocked.chmod(mode)

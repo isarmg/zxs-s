@@ -22,11 +22,18 @@ pub(super) fn status(
     checkouts: &[InterruptedCheckout],
     (directory, verify_contents): (&LocalPath, bool),
 ) -> Result<(Vec<Status>, Vec<PathBuf>, BTreeSet<LocalPath>)> {
-    let warnings = workspace
-        .bundle_warnings_for(tracks, checkouts)?
-        .into_iter()
-        .filter(|path| browse::contains(directory, path))
-        .collect();
+    let tracked_paths = tracks.iter().map(|track| {
+        let is_file = matches!(track.snapshot, Snapshot::File(_));
+        (track.path.clone(), is_file)
+    });
+    let pending = checkouts.iter().map(|entry| (entry.path.clone(), false));
+    let mut warnings = BTreeSet::new();
+    for (path, result) in workspace.manifests_in(tracked_paths.chain(pending)) {
+        result?;
+        if browse::contains(directory, &path) {
+            warnings.insert(path);
+        }
+    }
     let layout = &workspace.layout;
     let interrupted: BTreeSet<_> = checkouts.iter().map(|entry| &entry.container_id).collect();
     let tracked: Vec<_> = tracks

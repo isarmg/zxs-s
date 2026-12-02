@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     domain::{DiskName, Error, Folder, FolderMove, FolderPage, Recycled, TxId},
-    store::{DiskKind, Store, require_directory},
+    store::{DiskKind, Store},
 };
 
 use super::{
@@ -68,7 +68,7 @@ impl State {
             }
             self.check_folder_target(to, (!cross_disk).then_some(from))?;
             if !cross_disk {
-                require_directory(&self.store.paths.folder(from))?;
+                self.store.require_folder_on_disk(from)?;
             }
             let change = Change::MoveFolder {
                 from: from.clone(),
@@ -99,16 +99,21 @@ impl State {
         tx: &TxId,
         stage: &mut Option<StageGuard>,
     ) -> Result<Vec<(ContainerId, ContainerId)>> {
-        let containers = {
+        let (containers, folders) = {
             let _guard = self
                 .lock_resources(&[Resource::Path(&movement.from), Resource::Path(&movement.to)])?;
             self.check_folder_target(&movement.to, Some(&movement.from))?;
-            self.db.subtree_containers(&movement.from)?
+            (
+                self.db.subtree_containers(&movement.from)?,
+                self.db.folders(&movement.from, true)?.folders,
+            )
         };
         self.store
             .require_disk(DiskKind::Data, &movement.from.disk()?)?;
+        self.store.require_folder_on_disk(&movement.from)?;
         let source = self.store.paths.folder(&movement.from);
-        self.store.check_subtree(&source, &containers)?;
+        self.store
+            .check_subtree(&source, &containers, Some(folders))?;
         let mut replacements = Vec::with_capacity(containers.len());
         self.store.prepare_move(movement, tx, stage, |target| {
             for container in containers {
@@ -138,8 +143,12 @@ impl State {
         self.db.require_folder(folder)?;
         let containers = self.db.subtree_containers(folder)?;
         self.store.require_disk(DiskKind::Data, &folder.disk()?)?;
+        self.store.require_folder_on_disk(folder)?;
         self.store
-            .check_subtree(&self.store.paths.folder(folder), &containers)?;
+            .check_subtree(&self.store.paths.folder(folder), &containers, None)?;
+        if containers.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut selection = self.store.recycle_targets()?;
         let mut disks = BTreeSet::new();
         let mut archives = Vec::with_capacity(containers.len());

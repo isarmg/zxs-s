@@ -5,7 +5,7 @@ use super::{
     zip_bundle,
 };
 use crate::{
-    domain::{InterruptedCheckout, Track},
+    domain::Track,
     store::layout::{IGNORE_FILE, exact_entry, if_present, preflight_creation},
 };
 
@@ -60,50 +60,27 @@ impl Workspace {
         }
     }
 
-    /// Returns directories whose ignore manifest overlaps independently tracked containers.
-    ///
-    /// # Errors
-    /// Returns an error if the tracking index or manifest location cannot be inspected.
-    pub fn bundle_warnings(&self) -> Result<Vec<LocalPath>> {
-        self.bundle_warnings_for(&self.db.all_tracks()?, &self.db.all_checkouts()?)
-    }
-
-    pub(super) fn bundle_warnings_for(
+    pub(super) fn manifests_in(
         &self,
-        tracks: &[Track],
-        checkouts: &[InterruptedCheckout],
-    ) -> Result<Vec<LocalPath>> {
-        let mut directories = BTreeSet::new();
-        directories.extend(
-            tracks
-                .iter()
-                .filter(|entry| matches!(entry.snapshot, Snapshot::File(_)))
-                .map(|entry| entry.path.clone()),
-        );
-        for path in tracks
-            .iter()
-            .map(|entry| &entry.path)
-            .chain(checkouts.iter().map(|entry| &entry.path))
-        {
-            directories.extend(std::iter::successors(path.parent(), LocalPath::parent));
-        }
-        self.manifests_in(directories)
-    }
-
-    pub(super) fn manifests_in(&self, directories: BTreeSet<LocalPath>) -> Result<Vec<LocalPath>> {
-        let mut warnings = Vec::new();
-        for directory in directories {
-            let path = match self.layout.path(&directory) {
-                Ok(path) => path.join(IGNORE_FILE),
-                Err(Error::SymbolicLink(_) | Error::LocalConflict(_)) => continue,
-                Err(error) => return Err(error),
-            };
-            let manifest = if_present(fs::symlink_metadata(&path))?;
-            if manifest.is_some_and(|metadata| !metadata.is_dir()) && exact_entry(&path)? {
-                warnings.push(directory);
+        roots: impl Iterator<Item = (LocalPath, bool)>,
+    ) -> impl Iterator<Item = (LocalPath, Result<()>)> {
+        let directories: BTreeSet<_> = roots
+            .flat_map(|(path, include_self)| {
+                std::iter::successors(Some(path), LocalPath::parent)
+                    .skip(usize::from(!include_self))
+            })
+            .collect();
+        directories.into_iter().filter_map(|directory| {
+            let found = self.layout.path(&directory).and_then(|path| {
+                let path = path.join(IGNORE_FILE);
+                let manifest = if_present(fs::symlink_metadata(&path))?;
+                Ok(manifest.is_some_and(|metadata| !metadata.is_dir()) && exact_entry(&path)?)
+            });
+            match found {
+                Ok(false) | Err(Error::SymbolicLink(_) | Error::LocalConflict(_)) => None,
+                result => Some((directory, result.map(drop))),
             }
-        }
-        Ok(warnings)
+        })
     }
 }
 

@@ -167,6 +167,20 @@ impl Db {
         Ok(records.into_iter().collect())
     }
 
+    pub fn manifest_roots(
+        &self,
+        key: &str,
+        ids: &[&ContainerId],
+    ) -> Result<Vec<(LocalPath, bool)>> {
+        self.all(
+            "SELECT json_array(key, json(iif(file,'true','false'))) FROM (
+                SELECT key, data->>'container_id' AS id, data->>'$.snapshot.kind'='file' AS file FROM tracks
+                UNION ALL SELECT key,id,0 FROM interrupted_checkout)
+             WHERE ?1='' OR key=?1 OR (key>=?2 AND key<?3) OR id IN (SELECT value FROM json_each(?4))",
+            params![key, format!("{key}/"), format!("{key}0"), json(&ids)?],
+        )
+    }
+
     pub fn track_paths_in(&self, directory: &LocalPath) -> Result<Vec<LocalPath>> {
         self.in_directory(directory, "json_quote(json_extract(data,'$.path'))")
     }

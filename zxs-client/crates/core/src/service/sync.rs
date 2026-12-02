@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
 };
 
 use serde::Serialize;
@@ -21,10 +20,8 @@ mod move_paths;
 
 #[derive(Default, Serialize)]
 pub struct SyncReport {
-    updated: usize,
-    current: usize,
-    #[serde(serialize_with = "local_change_count")]
-    local_changes: BTreeSet<String>,
+    #[serde(flatten, serialize_with = "counts")]
+    outcomes: BTreeMap<ContainerId, SyncResult>,
     inventory_incomplete: bool,
     pub password_rejected: bool,
     pub issues: Vec<SyncIssue>,
@@ -32,11 +29,16 @@ pub struct SyncReport {
     remote_missing: Vec<LocalPath>,
 }
 
-fn local_change_count<S: serde::Serializer>(
-    paths: &BTreeSet<String>,
+fn counts<S: serde::Serializer>(
+    outcomes: &BTreeMap<ContainerId, SyncResult>,
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
-    paths.len().serialize(serializer)
+    let count = |result| outcomes.values().filter(|&&entry| entry == result).count();
+    serializer.collect_map([
+        ("current", count(SyncResult::Current)),
+        ("local_changes", count(SyncResult::LocalChange)),
+        ("updated", count(SyncResult::Updated)),
+    ])
 }
 
 #[derive(Serialize)]
@@ -45,10 +47,14 @@ pub struct SyncIssue {
     pub reason: String,
 }
 
+// When pages overlap, a completed update takes precedence over a later unchanged observation.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum SyncResult {
-    Updated,
+    #[default]
+    Skipped,
     Current,
     LocalChange,
+    Updated,
 }
 
 impl Workspace {
@@ -58,20 +64,19 @@ impl Workspace {
     /// Returns an error if tracking records or server metadata cannot be read.
     pub fn refresh(&self, remote: &Remote, include_bundle_warnings: bool) -> Result<SyncReport> {
         let tracks = self.db.all_tracks()?;
-        let containers =
+        let mut containers =
             remote.lookup_containers(tracks.iter().map(|track| &track.container_id))?;
         let mut report = SyncReport::default();
         let mut pending = BTreeMap::new();
         for track in tracks {
-            if let Some(container) = containers.get(&track.container_id) {
-                if self.moved_mirror(&track, container)?.is_some() {
-                    pending.insert(track.container_id, container.clone());
+            if let Some(container) = containers.remove(&track.container_id) {
+                if self.moved_mirror(&track, &container)?.is_some() {
+                    pending.insert(track.container_id, container);
                     continue;
                 }
-                report.record_sync(
-                    track.path.as_str().into(),
-                    self.sync_container(remote, container, Some(track)),
-                );
+                let path = track.path.as_str().into();
+                let result = self.sync_container(remote, &container, Some(track));
+                report.record_sync(&container.container_id, path, result);
             } else if track.endpoint == remote.endpoint() {
                 if !track.remote_missing {
                     self.db.remote_missing(&track.path, true)?;
@@ -84,9 +89,11 @@ impl Workspace {
                 });
             }
         }
-        self.sync_pending(pending, |entry| self.sync_entry(remote, entry, &mut report))?;
+        self.sync_pending(pending, |entry| {
+            self.sync_entry(remote, entry, false, &mut report);
+        })?;
         if include_bundle_warnings {
-            report.set_bundle_warnings(".", self.bundle_warnings());
+            self.sync_warnings(".", BTreeSet::new(), &mut report);
         }
         Ok(report)
     }
@@ -102,13 +109,11 @@ impl Workspace {
         let tracked = self.db.reserved_paths()?;
         let mut directories = BTreeSet::new();
         let mut blocked = BTreeMap::new();
-        for folder in selected
-            .into_iter()
-            .chain(children.iter().map(|child| &child.folder))
-        {
+        let descendants = children.iter().map(|child| &child.folder);
+        for folder in selected.into_iter().chain(descendants) {
             let local = LocalPath::parse(folder.as_str().trim_start_matches('/'))?;
             if self.sync_folder(&local, Some(&tracked)).is_err() {
-                blocked.insert(folder, Some(local));
+                blocked.insert(folder, local);
             } else {
                 directories.insert(local);
             }
@@ -117,65 +122,60 @@ impl Workspace {
         let mut absent = self
             .db
             .reconciliation_candidates(&scope, remote.endpoint())?;
-        let deferred = self.sync_inventory(remote, folder, &directories, &mut report, |id| {
-            absent.remove(id);
-        })?;
+        let deferred = self.sync_inventory(remote, folder, &directories, &mut report)?;
+        absent.retain(|id, _| !report.outcomes.contains_key(id) && !deferred.contains_key(id));
         if !report.inventory_incomplete
             && let Err(error) = self.reconcile_absent(remote, absent, &mut report)
         {
             report.inventory_incomplete = true;
-            report.record_sync(folder.as_str().into(), Err(error));
+            report.issue(folder.as_str().into(), &error);
         }
         let mut retry_folder = |local: LocalPath, report: &mut SyncReport| {
             if let Err(error) = self.sync_folder(&local, None) {
-                report.record_sync(local.into(), Err(error));
+                report.issue(local.into(), &error);
                 return false;
             }
             directories.insert(local);
             true
         };
-        // A blocked folder keeps its path until its first dependent is processed.
-        // None caches a failure already reported.
+        let mut failed = BTreeSet::new();
         self.sync_pending(deferred, |entry| {
-            if let Some(slot) = blocked.get_mut(&entry.folder) {
-                if !slot
-                    .take()
-                    .is_some_and(|path| retry_folder(path, &mut report))
-                {
-                    // A blocked mirror folder does not block a custom local destination.
-                    let tracked = self.db.track_for_container(&entry.container_id);
-                    if let Err(error) = tracked.and_then(|track| match track {
-                        Some(track) if !track.mirrored => {
-                            let path = track.path.as_str().into();
-                            report
-                                .record_sync(path, self.sync_container(remote, entry, Some(track)));
-                            Ok(())
-                        }
-                        Some(track)
-                            if track.remote_missing && track.endpoint == remote.endpoint() =>
-                        {
-                            self.db.remote_missing(&track.path, false)
-                        }
-                        _ => Ok(()),
-                    }) {
-                        report.record_sync(entry.folder.as_str().into(), Err(error));
-                    }
-                    return;
-                }
-                blocked.remove(&entry.folder);
+            if let Some(local) = blocked.remove(&entry.folder)
+                && !retry_folder(local, &mut report)
+            {
+                failed.insert(entry.folder.clone());
             }
-            self.sync_entry(remote, entry, &mut report);
+            self.sync_entry(remote, entry, failed.contains(&entry.folder), &mut report);
         })?;
-        for local in blocked.into_values().flatten() {
+        for local in blocked.into_values() {
             retry_folder(local, &mut report);
         }
-        let warnings = self.bundle_warnings().and_then(|warnings| {
-            let mut warnings: BTreeSet<_> = warnings.into_iter().collect();
-            warnings.extend(self.manifests_in(directories)?);
-            Ok(warnings.into_iter().collect())
-        });
-        report.set_bundle_warnings(folder.as_str(), warnings);
+        self.sync_warnings(folder.as_str(), directories, &mut report);
         Ok(report)
+    }
+
+    fn sync_warnings(
+        &self,
+        scope: &str,
+        directories: BTreeSet<LocalPath>,
+        report: &mut SyncReport,
+    ) {
+        let key = scope.strip_prefix('/').unwrap_or_default();
+        let ids = match key {
+            "" => Vec::new(),
+            _ => report.outcomes.keys().collect(),
+        };
+        let roots = directories.into_iter().map(|dir| (dir, true));
+        let paths = self.db.manifest_roots(key, &ids).unwrap_or_else(|error| {
+            report.issue(scope.into(), &error);
+            Vec::new()
+        });
+        for (path, result) in self.manifests_in(roots.chain(paths)) {
+            match result {
+                Ok(()) => report.bundle_warnings.push(path),
+                Err(error) => report.issue(path.into(), &error),
+            }
+        }
     }
 
     fn reconcile_absent(
@@ -205,7 +205,6 @@ impl Workspace {
         folder: &FolderPath,
         directories: &BTreeSet<LocalPath>,
         report: &mut SyncReport,
-        mut seen: impl FnMut(&ContainerId),
     ) -> Result<BTreeMap<ContainerId, Container>> {
         let mut filter = Filter {
             recursive: true,
@@ -217,27 +216,24 @@ impl Workspace {
             let page = match remote.list(&filter) {
                 Err(error) if filter.cursor.is_some() => {
                     report.inventory_incomplete = true;
-                    report.record_sync(folder.as_str().into(), Err(error));
+                    report.issue(folder.as_str().into(), &error);
                     return Ok(deferred);
                 }
                 result => result?,
             };
             for entry in page.containers {
-                seen(&entry.container_id);
+                let id = &entry.container_id;
                 let destination = self.destination(&entry)?;
                 // A rename can repeat an ID or introduce a parent not seen in folder preflight.
-                if deferred.contains_key(&entry.container_id)
+                if deferred.contains_key(id)
                     || destination
                         .parent()
                         .is_none_or(|parent| !directories.contains(&parent))
-                    || self
-                        .db
-                        .occupant(&destination, &entry.container_id)?
-                        .is_some()
+                    || self.db.occupant(&destination, id)?.is_some()
                 {
-                    deferred.insert(entry.container_id.clone(), entry);
+                    deferred.insert(id.clone(), entry);
                 } else {
-                    self.sync_entry(remote, &entry, report);
+                    self.sync_entry(remote, &entry, false, report);
                 }
             }
             let Some(cursor) = page.next_cursor else {
@@ -267,16 +263,33 @@ impl Workspace {
         Ok(())
     }
 
-    fn sync_entry(&self, remote: &Remote, container: &Container, report: &mut SyncReport) {
-        let tracked = self.db.track_for_container(&container.container_id);
+    fn sync_entry(
+        &self,
+        remote: &Remote,
+        entry: &Container,
+        blocked: bool,
+        report: &mut SyncReport,
+    ) {
+        let id = &entry.container_id;
+        let tracked = self.db.track_for_container(id);
         let path = match &tracked {
             Ok(Some(track)) => track.path.as_str().into(),
-            _ => format!("{}/{}", container.folder.as_str(), container.name),
+            _ => format!("{}/{}", entry.folder, entry.name),
         };
-        report.record_sync(
-            path,
-            tracked.and_then(|track| self.sync_container(remote, container, track)),
-        );
+        let result = tracked.and_then(|track| {
+            // A blocked mirror folder still permits syncing to a custom destination.
+            if blocked && track.as_ref().is_none_or(|t| t.mirrored) {
+                if let Some(t) =
+                    track.filter(|t| t.remote_missing && t.endpoint == remote.endpoint())
+                {
+                    self.db.remote_missing(&t.path, false)?;
+                }
+                Ok(SyncResult::Skipped)
+            } else {
+                self.sync_container(remote, entry, track)
+            }
+        });
+        report.record_sync(id, path, result);
     }
 
     fn sync_folder(&self, local: &LocalPath, tracked: Option<&BTreeSet<String>>) -> Result<()> {
@@ -355,8 +368,13 @@ impl Workspace {
                 interrupted: None,
             },
         )?;
-        if let Some(backup) = installed.backup.as_deref() {
-            discard_sync_backup(backup);
+        if let Some(backup) = installed.backup {
+            let result = if backup.is_dir() {
+                fs::remove_dir_all(&backup)
+            } else {
+                fs::remove_file(&backup)
+            };
+            warn_cleanup_failure(&backup, result);
         }
         Ok(SyncResult::Updated)
     }
@@ -384,37 +402,22 @@ impl Workspace {
     }
 }
 
-fn discard_sync_backup(path: &Path) {
-    let result = if path.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    };
-    warn_cleanup_failure(path, result);
-}
-
 impl SyncReport {
-    fn set_bundle_warnings(&mut self, scope: &str, warnings: Result<Vec<LocalPath>>) {
-        match warnings {
-            Ok(warnings) => self.bundle_warnings = warnings,
-            Err(error) => self.record_sync(scope.into(), Err(error)),
+    fn record_sync(&mut self, id: &ContainerId, path: String, result: Result<SyncResult>) {
+        let previous = self.outcomes.entry(id.clone()).or_default();
+        match result {
+            Ok(SyncResult::Skipped) => {}
+            Ok(SyncResult::Current) if *previous == SyncResult::Updated => {}
+            Ok(outcome) => *previous = outcome,
+            Err(error) => self.issue(path, &error),
         }
     }
 
-    fn record_sync(&mut self, path: String, result: Result<SyncResult>) {
-        match result {
-            Ok(SyncResult::Updated) => self.updated += 1,
-            Ok(SyncResult::Current) => self.current += 1,
-            Ok(SyncResult::LocalChange) => {
-                self.local_changes.insert(path);
-            }
-            Err(error) => {
-                self.password_rejected |= error.status() == 401;
-                self.issues.push(SyncIssue {
-                    path,
-                    reason: error.to_string(),
-                });
-            }
-        }
+    fn issue(&mut self, path: String, error: &Error) {
+        self.password_rejected |= error.status() == 401;
+        self.issues.push(SyncIssue {
+            path,
+            reason: error.to_string(),
+        });
     }
 }

@@ -43,7 +43,7 @@ impl Workspace {
             })
         {
             let destination = format!("{}/{}", container.folder, container.name);
-            report.record_sync(destination, Err(error));
+            report.issue(destination, &error);
         }
         Ok((container, report))
     }
@@ -125,13 +125,13 @@ impl Workspace {
                     Layout::remove_empty_checkout_storage(&dir);
                     remove_empty(&dir)
                 }) {
-                    report.record_sync(path.into(), Err(error));
+                    report.issue(path.into(), &error);
                 }
             }
             listing
         });
         if let Err(error) = followed {
-            report.record_sync(moved.folder.as_str().into(), Err(error));
+            report.issue(moved.folder.as_str().into(), &error);
         }
         Ok((moved, report))
     }
@@ -171,7 +171,7 @@ impl Workspace {
             Ok(SyncResult::Updated)
         })();
         let relocated = matches!(result, Ok(SyncResult::Updated));
-        report.record_sync(track.path.into(), result);
+        report.record_sync(&container.container_id, track.path.into(), result);
         relocated
     }
 }

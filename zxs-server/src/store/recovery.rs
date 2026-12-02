@@ -103,8 +103,12 @@ impl Store {
             } => (container, *first_retained_version),
             _ => return Ok(()),
         };
-        let disk = c.folder.disk()?;
-        write_staged_json(&self.pointer_temp(&disk, tx), &c.metadata(first))
+        let pointer = self.pointer_temp(&c.folder.disk()?, tx);
+        write_staged_json(&pointer, &c.metadata(first)).inspect_err(|_| {
+            if let Err(error) = remove_file(&pointer) {
+                tracing::warn!(path = %pointer.display(), %error, "temporary pointer cleanup deferred");
+            }
+        })
     }
 
     pub fn publication_disks(&self, change: &Change) -> Result<BTreeSet<DiskId>> {
@@ -302,14 +306,6 @@ fn entry_exists(path: &Path) -> Result<bool> {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error.into()),
-    }
-}
-
-pub(crate) fn require_directory(path: &Path) -> Result<()> {
-    if fs::symlink_metadata(path)?.is_dir() && !Layout::metadata(path).try_exists()? {
-        Ok(())
-    } else {
-        Err(Error::Recovery)
     }
 }
 

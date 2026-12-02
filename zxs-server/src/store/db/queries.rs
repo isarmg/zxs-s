@@ -45,13 +45,8 @@ impl Db {
     }
 
     pub fn recycled(&self, id: &RecycleId) -> Result<Recycled> {
-        rows::one(
-            &*self.read()?,
-            FIND_RECYCLED,
-            [id.as_str()],
-            rows::from_json,
-        )?
-        .ok_or(Error::Missing("recycle entry not found"))
+        rows::one(&*self.read()?, FIND_RECYCLED, [id.as_str()], rows::recycled)?
+            .ok_or(Error::Missing("recycle entry not found"))
     }
 
     pub fn containers(&self, filter: &Filter) -> Result<ContainerPage> {
@@ -165,7 +160,7 @@ impl Db {
             LIST_RECYCLED,
             parameters,
             limit,
-            rows::from_json,
+            rows::recycled,
         )?;
         let next_cursor = entries
             .last()

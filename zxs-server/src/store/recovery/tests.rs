@@ -2,8 +2,8 @@ use super::{Layout, Store, copy_tree, mkdir};
 use crate::{
     domain::{
         Blake3Hash, Change, Commit, Container, ContainerId, Error, FileName, FolderPath,
-        NewContainer, NewVersion, Patch, Prune, Restore, Result, TagName, TxId, Version,
-        VersionNum,
+        NewContainer, NewVersion, Patch, Prune, RecycleFilter, Restore, Result, TagName, TxId,
+        Version, VersionNum,
     },
     service::{State, UploadHeaders, UploadIntent, verify},
     store::{
@@ -414,6 +414,75 @@ fn missing_dirty_disk_and_unrecognized_markers_preserve_recovery_state() -> Resu
     fs::remove_file(empty)?;
     drop(boot(&store, false)?);
     assert!(!unpublished.exists() && !marker.exists());
+    Ok(())
+}
+
+#[test]
+fn recovery_keeps_indexed_history_on_each_unmarked_online_disk() -> Result<()> {
+    let root = TestDir::create()?;
+    let mut store = root.store()?;
+    prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
+    store.paths.data_disks = store.register_disks(DiskKind::Data, &[])?;
+    let moving = c(1, "/disk1", "old")?;
+    let other = c(2, "/disk2", "history")?;
+    let archived = c(3, "/disk1", "archived")?;
+    fixture(&store, &moving, 1)?;
+    fixture(&store, &other, 2)?;
+    fixture(&store, &archived, 1)?;
+    let state = boot(&store, true)?;
+    let entry = state.recycle(&archived.id, None)?;
+    drop(state);
+
+    let marker = dirty(&store)?;
+    let source = store.paths.container(&moving);
+    fs::rename(&source, source.with_file_name("renamed"))?;
+    let original = store.paths.container(&other);
+    let backup = root.0.join("backup");
+    fs::rename(&original, &backup)?;
+    let batch = store.paths.recycled_entry(&entry);
+    fs::rename(&batch, root.0.join("saved-batch"))?;
+
+    assert!(matches!(boot(&store, false),
+        Err(Error::IncompleteHistory(path)) if path.starts_with(&original)));
+    assert!(marker.is_file());
+    fs::rename(backup, &original)?;
+    assert!(matches!(boot(&store, false),
+        Err(Error::IncompleteHistory(path)) if path.starts_with(&batch)));
+    assert!(marker.is_file());
+    let (index, _) = crate::store::db::Db::open(&store.paths.index())?;
+    assert_eq!(
+        index.container(&moving.id)?.ok_or(Error::Recovery)?.name,
+        moving.name
+    );
+    assert_eq!(
+        index
+            .detail(&other.id)?
+            .ok_or(Error::Recovery)?
+            .versions
+            .len(),
+        2
+    );
+    assert_eq!(
+        index.recycled(&entry.recycle.recycle_id)?.container.id,
+        archived.id
+    );
+    drop(index);
+
+    // A separate pending purge accounts for this batch having already left its formal path.
+    start(&store, &tx(2)?, &Change::Purge(entry))?;
+    let recovered = boot(&store, false)?;
+    assert_eq!(
+        recovered.detail(&moving.id)?.container.name.as_str(),
+        "renamed"
+    );
+    assert_eq!(recovered.detail(&other.id)?.versions.len(), 2);
+    assert!(
+        recovered
+            .recycle_list(&RecycleFilter::default())?
+            .entries
+            .is_empty()
+    );
+    assert!(store.dirty_disks()?.is_none());
     Ok(())
 }
 

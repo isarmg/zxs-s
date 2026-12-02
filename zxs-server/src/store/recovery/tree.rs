@@ -8,7 +8,7 @@ use rayon::prelude::*;
 
 use super::{Layout, RecycleManifest, Store, entry_exists, read_json};
 use crate::domain::{
-    ArchivedContainer, Container, ContainerMeta, DiskName, Error, FolderPath, RecycleId,
+    ArchivedContainer, Container, ContainerMeta, DiskName, Error, Folder, FolderPath, RecycleId,
     RecycleInfo, Recycled, Result, invalid,
 };
 use crate::store::{DiskKind, fs_ops::container_meta};
@@ -40,6 +40,10 @@ impl Store {
     }
 
     pub fn check_empty_folder(&self, folder: &FolderPath) -> Result<()> {
+        match self.require_folder_on_disk(folder) {
+            Err(Error::Missing(_)) => return Ok(()),
+            result => result?,
+        }
         let path = self.paths.folder(folder);
         match fs::read_dir(path).and_then(|mut entries| entries.next().transpose()) {
             Ok(Some(_)) => Err(Error::FolderNotEmpty),
@@ -48,11 +52,22 @@ impl Store {
         }
     }
 
-    pub fn check_subtree(&self, root: &Path, containers: &[Container]) -> Result<()> {
+    pub fn check_subtree(
+        &self,
+        root: &Path,
+        containers: &[Container],
+        folders: Option<Vec<Folder>>,
+    ) -> Result<()> {
         let mut indexed: BTreeSet<_> = containers
             .iter()
             .map(|container| self.paths.container(container))
             .collect();
+        let mut indexed_folders = folders.map(|folders| {
+            folders
+                .into_iter()
+                .map(|item| self.paths.folder(&item.folder))
+                .collect::<BTreeSet<_>>()
+        });
         walk(root, false, |path, container| {
             if container && !indexed.remove(&path) {
                 return Err(Error::Conflict(format!(
@@ -60,10 +75,27 @@ impl Store {
                     path.display()
                 )));
             }
+            if !container
+                && path != root
+                && indexed_folders
+                    .as_mut()
+                    .is_some_and(|folders| !folders.remove(&path))
+            {
+                return Err(Error::Conflict(format!(
+                    "folder missing from index: {}",
+                    path.display()
+                )));
+            }
             Ok(())
         })?;
         if let Some(path) = indexed.into_iter().next() {
             return Err(Error::IncompleteHistory(path));
+        }
+        if let Some(path) = indexed_folders.into_iter().flatten().next() {
+            return Err(Error::Conflict(format!(
+                "folder missing from disk: {}",
+                path.display()
+            )));
         }
         Ok(())
     }
@@ -125,6 +157,12 @@ impl Store {
     ) -> Result<(Recycled, ContainerMeta)> {
         let manifest: RecycleManifest = read_json(&Layout::metadata(path))?;
         let directory = path.join(manifest.original_name.as_str());
+        for child in fs::read_dir(path)? {
+            let child = child?;
+            if child.file_name() != ".zxs" && child.path() != directory {
+                return Err(Error::IncompleteHistory(child.path()));
+            }
+        }
         let meta = container_meta(&directory)?;
         let entry = Recycled {
             recycle: RecycleInfo {
