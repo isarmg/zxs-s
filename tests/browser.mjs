@@ -594,8 +594,9 @@ test("desktop removes page titles and shows only version history in file details
   const button = name => page.getByRole("button", { name, exact: true });
   const listText = page.locator(".workspace :is(.crumb, .top button, .toolbar input, .toolbar kbd, .toolbar .ghost, .count, th, td.meta, .file-link, .badge)");
   const assertUniformText = async () => {
-    const sizes = await listText.evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).fontSize))]);
-    assert.equal(sizes.length, 1, `Expected one font size, got ${sizes.join(", ")}`);
+    const sizes = await listText.evaluateAll(nodes => [...new Set(nodes.map(node => parseFloat(getComputedStyle(node).fontSize)))]);
+    assert.ok(sizes.length > 0 && sizes.every(size => size >= 11 && size <= 15),
+      `Expected compact list typography in [11px, 15px], got ${sizes.join(", ")}`);
   };
   await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
   for (const name of ["工作区", "回收站", "文件"]) {
