@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 from pathlib import Path
+from select import select
 import shutil
 import socket
 import subprocess
@@ -208,6 +209,33 @@ class ContainerPublication(ServerCase):
             self.assertEqual(competing.result()[0]["reason"], "version_changed")
         self.assertEqual(self.payload(cid, 2), b"winner")
         self.assertEqual([v["version"] for v in self.detail(cid)["versions"]], [1, 2])
+
+    def test_same_disk_rename_waits_for_append_and_keeps_the_new_version(self):
+        first = self.create("/disk1/team", "draft", b"original", tags=["kept"])
+        container = first["container"]
+        cid = container["container_id"]
+        listener = self.watch_sync(self.zxs.path(container))
+        with ThreadPoolExecutor(1) as pool:
+            writing = pool.submit(self.append, cid, 1, b"new revision")
+            with self.at_sync(listener):
+                self.assertTrue((self.zxs.path(container) / "v000002/draft").is_file())
+                edit = {"expected_path": "/disk1/team/draft", "name": "final"}
+                rename = self.send_patch(f"/containers/{cid}", edit)
+                indexed, = self.listing(ids=cid)["containers"]
+                self.assertEqual(indexed["latest_version"], 1)
+                self.assertFalse(select([rename.sock], [], [], .25)[0], "rename replied before publication")
+            appended = writing.result()
+        response = rename.getresponse()
+        data = response.read()
+        self.assertEqual(response.status, 200, data)
+        renamed = json.loads(data)
+        self.assertEqual((renamed["container_id"], renamed["name"], renamed["tags"]), (cid, "final", ["kept"]))
+        self.assertEqual(renamed["latest_version"], 2)
+        self.assertEqual(renamed["latest_blake3"], appended["version"]["blake3"])
+        self.assertEqual(self.detail(cid),
+                         {"container": renamed, "versions": [first["version"], appended["version"]]})
+        self.assertEqual(self.payload(cid, 1), b"original")
+        self.assertEqual(self.payload(cid, 2), b"new revision")
 
     def test_crash_mid_publication_recovers_without_losing_acknowledged_sibling(self):
         t = self.zxs

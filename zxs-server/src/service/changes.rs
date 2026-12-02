@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use crate::{
     domain::{FolderMove, Purge},
     store::Layout,
@@ -5,9 +7,9 @@ use crate::{
 
 use super::{
     Change, Container, ContainerId, ContainerPage, Detail, Error, File, Filter, Patch,
-    RecycleFilter, RecycleId, RecycleInfo, RecyclePage, Recycled, Resource, Restore, Result, State,
-    Store, Version, VersionNum, hex, invalid, new_tx_id, now, random, sort_tags,
-    uploads::check_expected,
+    RecycleFilter, RecycleId, RecycleInfo, RecyclePage, Recycled, Resource, ResourceGuard, Restore,
+    Result, State, Store, TxId, Version, VersionNum, hex, invalid, new_tx_id, now, random,
+    sort_tags, uploads::check_expected,
 };
 
 impl State {
@@ -63,58 +65,88 @@ impl State {
         if moving != patch.expected_path.is_some() {
             return Err(invalid("expected_path must accompany a path change"));
         }
-        self.healthy()?;
-        let tx_id = new_tx_id()?;
-        let previous = self.container(id)?;
-        let from = previous.folder.child(previous.name.as_str())?;
-        if patch.expected_path.is_some_and(|expected| expected != from) {
-            return Err(Error::PathChanged(format!(
-                "container path changed to {from}"
-            )));
-        }
+        let (previous, movement, guard) = self.lock_patch(id, &patch)?;
         let mut container = previous.clone();
         container.folder = patch.folder.unwrap_or(container.folder);
         container.name = patch.name.unwrap_or(container.name);
         container.tags = patch.tags.map_or(container.tags, sort_tags);
-        let movement = FolderMove {
-            from,
-            to: container.folder.child(container.name.as_str())?,
-        };
-        let keys = [
-            Resource::Container(id),
-            Resource::Path(&movement.from),
-            Resource::Target(&movement.to),
-        ];
-        let write = {
-            let _guard = self.lock_resources(&keys)?;
-            self.check_snapshot(&previous, "container changed during move preparation")?;
-            self.available((&container.folder, &container.name), Some(&previous), false)?;
-            self.writes.admit(&tx_id, &[&movement.from, &movement.to])?
-        };
+        self.available((&container.folder, &container.name), Some(&previous), false)?;
+        let tx_id = new_tx_id()?;
+        let write = self.writes.admit(&tx_id, &[&movement.from, &movement.to])?;
         if previous == container {
             return Ok(previous);
         }
         if previous.tags != container.tags {
             container.updated_at = now();
         }
-        if previous.folder.disk()? != container.folder.disk()? {
-            container.id = super::new_container_id()?;
+        if previous.folder.disk()? == container.folder.disk()? {
+            let result = self.transact_patch(&tx_id, previous, container, false);
+            drop(guard);
+            drop(write);
+            let (container, cleanup) = result?;
+            Store::finish(cleanup);
+            return Ok(container);
         }
+        drop(guard);
+        container.id = super::new_container_id()?;
         let (stage, prepared) = self.store.prepare_move(&movement, &tx_id, |copied| {
             Store::prepare_copy(copied, &self.indexed_history(&previous)?, &container.id)
         });
-        self.publish(write, &keys, || {
+        self.publish(write, &patch_resources(id, &movement), || {
             self.check_snapshot(&previous, "container changed during move preparation")?;
             prepared?;
             self.available((&container.folder, &container.name), Some(&previous), false)?;
-            let change = Change::Patch {
-                previous,
-                container: container.clone(),
-                staged: stage.is_some(),
-            };
-            let cleanup = self.transact(&tx_id, &change)?;
-            Ok((container, cleanup))
+            self.transact_patch(&tx_id, previous, container, stage.is_some())
         })
+    }
+
+    fn lock_patch(
+        &self,
+        id: &ContainerId,
+        patch: &Patch,
+    ) -> Result<(Container, FolderMove, ResourceGuard<'_>)> {
+        self.healthy()?;
+        let mut observed = self.container(id)?;
+        loop {
+            let from = observed.folder.child(observed.name.as_str())?;
+            if patch
+                .expected_path
+                .as_ref()
+                .is_some_and(|path| *path != from)
+            {
+                return Err(Error::PathChanged(format!(
+                    "container path changed to {from}"
+                )));
+            }
+            let folder = patch.folder.as_ref().unwrap_or(&observed.folder);
+            let name = patch.name.as_ref().unwrap_or(&observed.name);
+            let movement = FolderMove {
+                from,
+                to: folder.child(name.as_str())?,
+            };
+            let guard = self.lock_resources(&patch_resources(id, &movement))?;
+            let current = self.container(id)?;
+            // The locks depend on location. The patch applies to the latest version and tags.
+            if current.folder == observed.folder && current.name == observed.name {
+                return Ok((current, movement, guard));
+            }
+            observed = current;
+        }
+    }
+
+    fn transact_patch(
+        &self,
+        tx_id: &TxId,
+        previous: Container,
+        container: Container,
+        staged: bool,
+    ) -> Result<(Container, Vec<PathBuf>)> {
+        let change = Change::Patch {
+            previous,
+            container: container.clone(),
+            staged,
+        };
+        Ok((container, self.transact(tx_id, &change)?))
     }
 
     pub fn recycle(&self, id: &ContainerId, expected: Option<VersionNum>) -> Result<Recycled> {
@@ -214,6 +246,9 @@ impl State {
             } else {
                 let batches = self.store.prepare_purge()?;
                 self.db.check_purge(&self.store.paths, &batches)?;
+                if batches.is_empty() {
+                    return Ok((0, Vec::new()));
+                }
                 Purge::All(batches.into_values().collect())
             };
             let count = purge.entries().len() as u64;
@@ -221,6 +256,14 @@ impl State {
             Ok((count, cleanup))
         })
     }
+}
+
+fn patch_resources<'a>(id: &'a ContainerId, movement: &'a FolderMove) -> [Resource<'a>; 3] {
+    [
+        Resource::Container(id),
+        Resource::Path(&movement.from),
+        Resource::Target(&movement.to),
+    ]
 }
 
 pub(super) fn recycle_entry(

@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 import json
+from os import utime
 from shutil import copytree
 import socket
 import sqlite3
@@ -1299,6 +1300,29 @@ class ServerBehavior(ServerCase):
                 self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [entry])
                 duplicate.rename(parked)
         self.assertEqual(t.http("DELETE", "/recycle", 200)[0], {"purged": 1})
+
+    def test_purge_all_skips_writes_only_after_checking_an_empty_bin(self):
+        t = self.zxs
+        cid = self.create("/disk1", "only.txt", b"original")["container"]["container_id"]
+        entry = t.http("DELETE", f"/containers/{cid}", 200)[0]
+        batch = t.archived(entry)
+        displaced = batch.rename(t.root / "displaced-batch")
+        try:
+            rejected, _ = t.http("DELETE", "/recycle", 500)
+            self.assertEqual(rejected["code"], "internal")
+            self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [entry])
+            self.assertEqual((displaced / "only.txt/v000001/only.txt").read_bytes(), b"original")
+        finally:
+            displaced.rename(batch)
+        self.assertEqual(t.http("DELETE", "/recycle", 200)[0], {"purged": 1})
+
+        inflight = t.data / ".zxs/inflight"
+        utime(inflight, (1, 1))
+        before = inflight.stat().st_mtime_ns
+        with closing(sqlite3.connect(t.data / ".zxs/index.sqlite")) as other_writer:
+            other_writer.execute("BEGIN IMMEDIATE")
+            self.assertEqual(t.http("DELETE", "/recycle", 200)[0], {"purged": 0})
+        self.assertEqual(inflight.stat().st_mtime_ns, before)
 
     def test_purge_all_preserves_archives_when_an_indexed_batch_is_missing(self):
         t = self.zxs
