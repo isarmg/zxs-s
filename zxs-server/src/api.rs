@@ -157,6 +157,7 @@ impl Error {
         match self {
             Self::PathChanged(_) => conflict("path_changed"),
             Self::VersionChanged(_) => conflict("version_changed"),
+            Self::ContainerBusy => conflict("container_busy"),
             Self::TargetOccupied(_) => conflict("target_occupied"),
             Self::FolderNotEmpty => conflict("folder_not_empty"),
             Self::Conflict(_) => (StatusCode::CONFLICT, "conflict", None),

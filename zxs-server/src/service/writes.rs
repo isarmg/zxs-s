@@ -106,7 +106,7 @@ impl Writes {
 
     pub(super) fn require_idle(&self, id: &ContainerId) -> Result<()> {
         if self.active()?.writers.contains_key(id) {
-            return Err(Error::Conflict("container has an in-flight write".into()));
+            return Err(Error::ContainerBusy);
         }
         Ok(())
     }
@@ -236,7 +236,10 @@ mod tests {
         let second = writes.admit(&id)?;
         writes.require_idle(&unrelated)?;
         drop(first);
-        assert!(matches!(writes.require_idle(&id), Err(Error::Conflict(_))));
+        assert!(matches!(
+            writes.require_idle(&id),
+            Err(Error::ContainerBusy)
+        ));
         drop(second);
         writes.require_idle(&id)
     }

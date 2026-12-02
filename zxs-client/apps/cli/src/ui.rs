@@ -5,7 +5,7 @@ mod session;
 use std::{
     fs,
     hash::{BuildHasher, RandomState},
-    io::ErrorKind,
+    io::{self, Cursor, ErrorKind, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -22,6 +22,7 @@ use self::session::Access;
 
 const CSS_MIME: &str = "text/css; charset=utf-8";
 const JS_MIME: &str = "text/javascript; charset=utf-8";
+const JSON_MIME: &str = "application/json; charset=utf-8";
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 fn asset(url: &str) -> Option<Reply> {
@@ -78,7 +79,7 @@ pub fn run(root: &Path) -> Result<()> {
         transfers: progress::Transfers::default(),
     };
     let url = format!("http://{address}/#{secret}");
-    println!("{url}");
+    writeln!(io::stdout().lock(), "{url}")?;
     if let Err(error) = open_browser(&url) {
         eprintln!("Could not open the browser: {error}");
     }
@@ -145,9 +146,12 @@ fn route(state: &Ui, request: &mut Request) -> Result<Reply> {
 
 impl Ui {
     fn target(&self, root: &Path, profile: Option<&Profile>) -> String {
-        let server = profile.map(|profile| profile.endpoint.as_str());
-        let generation = self.target_generation.load(Ordering::Relaxed);
-        format!("{:016x}", self.targets.hash_one((root, server, generation)))
+        let key = (
+            root,
+            profile,
+            self.target_generation.load(Ordering::Relaxed),
+        );
+        format!("{:016x}", self.targets.hash_one(key))
     }
 
     fn targeted_profile(&self, root: &Path, target: Option<&str>) -> Result<Option<Profile>> {
@@ -177,26 +181,30 @@ impl Ui {
     }
 
     fn remote(&self, profile: Option<Profile>) -> Result<Remote> {
-        let mut auth = self.lock_auth()?;
-        let state = &mut auth.connected;
-        if state.as_ref().map(|(profile, _)| profile) != profile.as_ref()
-            || state
-                .as_ref()
-                .is_some_and(|(_, remote)| remote.needs_credentials())
-        {
+        let mut retired = None;
+        let result = (|| {
+            let mut auth = self.lock_auth()?;
+            if let Some((cached, remote)) = &auth.connected
+                && Some(cached) == profile.as_ref()
+                && !remote.needs_credentials()
+            {
+                return Ok(remote.clone());
+            }
             check_current_profile(profile.as_ref())?;
-            if let Some((_, previous)) = state.take() {
-                let _ = previous.logout();
-            }
-            if let Some(profile) = profile {
-                let remote = profile.remote()?;
-                *state = Some((profile, remote));
-            }
-        }
-        state
-            .as_ref()
-            .map(|(_, remote)| remote.clone())
-            .ok_or_else(|| http_error(401, "connect to a zxs-s server"))
+            retired = auth.connected.take().map(|(_, remote)| remote);
+            let profile = profile.ok_or_else(|| http_error(401, "connect to a zxs-s server"))?;
+            let remote = profile.remote()?;
+            auth.connected = Some((profile, remote.clone()));
+            Ok(remote)
+        })();
+        revoke(retired);
+        result
+    }
+}
+
+fn revoke(remote: Option<Remote>) {
+    if let Some(remote) = remote {
+        let _ = remote.logout();
     }
 }
 
@@ -285,16 +293,22 @@ fn json_input<T: serde::de::DeserializeOwned>(request: &mut Request) -> Result<T
     serde_json::from_slice(&bytes).map_err(|error| invalid(error.to_string()))
 }
 
-fn file(data: impl Into<Vec<u8>>, mime: &str) -> Reply {
-    let mut response = Response::from_data(data);
+fn file(data: impl AsRef<[u8]> + Send + 'static, mime: &str) -> Reply {
+    let size = data.as_ref().len();
+    let reader = Cursor::new(data);
+    let mut reply = Response::new(StatusCode(200), Vec::new(), reader, Some(size), None);
     if let Ok(content_type) = header("Content-Type", mime) {
-        response.add_header(content_type);
+        reply.add_header(content_type);
     }
-    response.boxed()
+    reply.boxed()
 }
 
 fn json_response(value: &serde_json::Value) -> Reply {
-    file(value.to_string(), "application/json; charset=utf-8")
+    file(value.to_string(), JSON_MIME)
+}
+
+fn serialize(value: impl serde::Serialize) -> Result<Reply> {
+    Ok(file(serde_json::to_vec(&value)?, JSON_MIME))
 }
 
 fn error_response(error: &Error) -> Reply {

@@ -141,6 +141,44 @@ class CrossDiskClient(ServerCase):
         self.assertEqual(local.read_bytes(), b"contents")
         self.assertFalse((t.b / "disk2/report.txt").exists())
 
+    def test_inconsistent_container_receipts_keep_local_tracking(self):
+        t = self.zxs
+        move_id, recycle_id = [self.create("/disk1", name, b"original")["container"]["container_id"]
+                               for name in ("move.txt", "remove.txt")]
+        writes = []
+
+        def wrong_receipt(request, response, body):
+            path = urlsplit(request.path).path
+            if response.status != 200 or (request.command, path) not in (
+                ("PATCH", f"/containers/{move_id}"), ("DELETE", f"/containers/{recycle_id}")
+            ):
+                return True
+            writes.append((request.command, path))
+            result = json.loads(body)
+            if request.command == "PATCH":
+                result["container_id"] = move_id
+            else:
+                result["container"]["container_id"] = move_id
+            content = json.dumps(result).encode()
+            request.send_response(200)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(content)))
+            request.end_headers()
+            request.wfile.write(content)
+            return False
+
+        with proxy_requests(t.port, wrong_receipt) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            move_path, recycle_path = [t.cli(t.b, "checkout", cid)["local"] for cid in (move_id, recycle_id)]
+            self.assertIsNone(t.cli(t.b, "patch", move_id, "--folder", "/disk2", expected=1))
+            (t.b / recycle_path).unlink()
+            self.assertIsNone(t.cli(t.b, "sync-delete", recycle_path, expected=1))
+        self.assertEqual(writes, [("PATCH", f"/containers/{move_id}"), ("DELETE", f"/containers/{recycle_id}")])
+        rows = {row["container_id"]: row["path"] for row in t.cli(t.b, "status")["entries"]}
+        self.assertEqual(rows, {move_id: move_path, recycle_id: recycle_path})
+        self.assertEqual((t.b / move_path).read_bytes(), b"original")
+        self.assertFalse((t.b / "disk2/move.txt").exists())
+
     def test_move_does_not_rebind_an_interrupted_checkout(self):
         t = self.zxs
         original, old, local = self.check_out(t.b, "report.txt", b"contents")
@@ -197,37 +235,59 @@ class CrossDiskClient(ServerCase):
         rows = {row["container_id"]: row["state"] for row in t.cli(t.b, "status")["entries"]}
         self.assertEqual(rows, {replacements[clean]: "clean", replacements[dirty]: "modified"})
 
-    def test_tree_move_stops_after_a_concurrent_rename(self):
+    def test_tree_operations_skip_a_renamed_file_and_finish_independent_siblings(self):
         t = self.zxs
-        source, target = "/disk1/Stage", "/disk2/Archive"
-        first = self.create(source, "a.txt", b"a")["container"]["container_id"]
-        second = self.create(source, "b.txt", b"b")["container"]["container_id"]
-        attempted = []
+        for moving in (True, False):
+            source = "/disk1/Move" if moving else "/disk1/Recycle"
+            target = "/disk2/Archive"
+            with self.subTest(source=source):
+                first = self.create(source, "a.txt", b"a")["container"]["container_id"]
+                second = self.create(source + "/blocked", "b.txt", b"b")["container"]["container_id"]
+                third = self.create(source + "/clean", "c.txt", b"c")["container"]["container_id"]
+                attempted, removed = [], []
 
-        def rename_second(request, response, _):
-            if request.command == "PATCH":
-                attempted.append((request.path, response.status))
-                if request.path == f"/containers/{first}" and response.status == 200:
-                    t.http("PATCH", f"/containers/{second}", 200,
-                           {"name": "safe.txt", "expected_path": source + "/b.txt"})
-            return True
+                def rename_second(request, response, _):
+                    parts = urlsplit(request.path)
+                    if parts.path.startswith("/containers/") and request.command == ("PATCH" if moving else "DELETE"):
+                        attempted.append((parts.path, response.status))
+                        if parts.path == f"/containers/{first}" and response.status == 200:
+                            t.http("PATCH", f"/containers/{second}", 200,
+                                   {"name": "safe.txt", "expected_path": source + "/blocked/b.txt"})
+                    if request.command == "DELETE" and parts.path == "/folders":
+                        removed.append(parse_qs(parts.query)["folder"][0])
+                    return True
 
-        with proxy_requests(t.port, rename_second) as endpoint:
-            t.cli(t.b, "login", endpoint)
-            tree = t.cli(t.b, "mv-folder", source, target, expected=1)["tree"]
-        self.assertEqual(attempted, [(f"/containers/{first}", 200), (f"/containers/{second}", 409)])
-        self.assertEqual(tree["failure"]["path"], source + "/b.txt")
-        self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (1, 1))
-        self.assertEqual(tree["created_folders"], [target])
-        self.assertEqual(tree["removed_folders"], [])
-        receipt, = tree["files"]
-        self.assertEqual((receipt["path"], receipt["container_id"]), (source + "/a.txt", first))
-        self.assertEqual(self.detail(receipt["new_container_id"])["container"]["folder"], target)
-        self.assertEqual(self.detail(second)["container"]["name"], "safe.txt")
+                with proxy_requests(t.port, rename_second) as endpoint:
+                    t.cli(t.b, "login", endpoint)
+                    cmd = ("mv-folder", source, target) if moving else ("rmdir", source, "--recursive")
+                    report = t.cli(t.b, *cmd, expected=1)
+                tree = report["tree"]
+                self.assertEqual(attempted, [(f"/containers/{first}", 200), (f"/containers/{second}", 409),
+                                             (f"/containers/{third}", 200)])
+                self.assertEqual(tree["failure"]["path"], source + "/blocked/b.txt")
+                self.assertEqual(report["issues"], [])
+                self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (1, 2))
+                self.assertEqual(tree["removed_folders"], [source + "/clean"])
+                self.assertEqual(removed, tree["removed_folders"])
+                self.assertEqual(self.detail(second)["container"]["name"], "safe.txt")
+                self.assertEqual(t.http("GET", f"/containers/{second}/versions/1/payload", 200)[0], b"b")
+                self.assertEqual([item["container_id"] for item in tree["files"]], [first, third])
+                self.assertEqual([item["path"] for item in tree["files"]], [source + "/a.txt", source + "/clean/c.txt"])
+                if moving:
+                    for item, folder in zip(tree["files"], (target, target + "/clean")):
+                        self.assertEqual(self.detail(item["new_container_id"])["container"]["folder"], folder)
+                else:
+                    archived = {entry["recycle"]["recycle_id"]: entry["container"]["container_id"]
+                                for entry in t.http("GET", "/recycle", 200)[0]["entries"]}
+                    for item in tree["files"]:
+                        self.assertEqual(archived[item["recycle_id"]], item["container_id"])
 
     def test_recursive_recycle_keeps_an_unlisted_file_and_reports_empty_cleanup_failure(self):
         t = self.zxs
         source = "/disk1/Stage"
+        empty, occupied = source + "/a-empty", source + "/z-occupied"
+        t.make_folders(empty)
+        t.make_folders(occupied)
         old = self.create(source, "a.txt", b"a")["container"]["container_id"]
         deletes = []
 
@@ -236,7 +296,7 @@ class CrossDiskClient(ServerCase):
                 parts = urlsplit(request.path)
                 deletes.append((parts.path, parse_qs(parts.query), response.status))
                 if parts.path == f"/containers/{old}" and response.status == 200:
-                    self.create(source, "new.txt", b"new")
+                    self.create(occupied, "new.txt", b"new")
             return True
 
         with proxy_requests(t.port, add_file_during_recycle) as endpoint:
@@ -244,16 +304,50 @@ class CrossDiskClient(ServerCase):
             tree = t.cli(t.b, "rmdir", source, "--recursive", expected=1)["tree"]
         self.assertEqual(deletes, [
             (f"/containers/{old}", {"expected_path": [source + "/a.txt"], "expected_version": ["1"]}, 200),
-            ("/folders", {"folder": [source]}, 409),
+            ("/folders", {"folder": [occupied]}, 409),
+            ("/folders", {"folder": [empty]}, 200),
         ])
-        self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (0, 1))
-        self.assertEqual(tree["failure"]["path"], source)
-        self.assertEqual(tree["removed_folders"], [])
+        self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (0, 2))
+        self.assertEqual(tree["failure"]["path"], occupied)
+        self.assertEqual(tree["removed_folders"], [empty])
         archived, = tree["files"]
         self.assertEqual((archived["container_id"], archived["path"]), (old, source + "/a.txt"))
         self.assertTrue(archived["recycle_id"])
-        survivor, = self.listing(folder=source)["containers"]
+        survivor, = self.listing(folder=occupied)["containers"]
         self.assertEqual(survivor["name"], "new.txt")
+
+    def test_tree_recycle_stops_on_a_lost_receipt_and_keeps_earlier_conflicts(self):
+        t = self.zxs
+        source = "/disk1/Stage"
+        ids = {name: self.create(source, name)["container"]["container_id"]
+               for name in ("a", "b", "c", "d", "e")}
+        attempts = []
+
+        def concurrent_changes(request, response, _):
+            path = urlsplit(request.path).path
+            if request.command != "DELETE" or not path.startswith("/containers/"):
+                return True
+            cid = path.rsplit("/", 1)[1]
+            attempts.append((cid, response.status))
+            if cid == ids["a"]:
+                t.http("PATCH", f"/containers/{ids['b']}", 200,
+                       {"name": "renamed", "expected_path": source + "/b"})
+                self.append(ids["c"], 1, b"new revision")
+            return cid != ids["d"]
+
+        with proxy_requests(t.port, concurrent_changes) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            result = t.cli(t.b, "rmdir", source, "--recursive", expected=1)
+        tree = result["tree"]
+        self.assertEqual(attempts, [(ids["a"], 200), (ids["b"], 409), (ids["c"], 409), (ids["d"], 200)])
+        self.assertEqual(tree["failure"]["path"], source + "/d")
+        self.assertEqual([issue["path"] for issue in result["issues"]], [source + "/b", source + "/c"])
+        self.assertEqual([entry["container_id"] for entry in tree["files"]], [ids["a"]])
+        self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (4, 1))
+        self.assertEqual(tree["removed_folders"], [])
+        archived = t.http("GET", "/recycle", 200)[0]["entries"]
+        self.assertEqual({item["container"]["container_id"] for item in archived}, {ids["a"], ids["d"]})
+        self.assertEqual({item["name"] for item in self.listing(folder=source)["containers"]}, {"renamed", "c", "e"})
 
     def test_tree_inventory_must_finish_before_any_move_or_recycle(self):
         t = self.zxs

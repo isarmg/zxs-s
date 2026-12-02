@@ -21,27 +21,20 @@ impl Workspace {
         self.check_bundle_directory(&local, None)?;
         let name = zip_bundle::bundle_name(&FileName::parse(local.name())?)?;
         let target = parent.child(&name)?;
-        let occupied = match remote.folders(&parent, false) {
-            Ok(folders) => {
-                folders.iter().any(|child| child.folder == target)
-                    || remote.find_name(&parent, &name)?.is_some()
-            }
-            Err(Error::Remote { status: 404, .. }) => false,
-            Err(error) => return Err(error),
-        };
-        if occupied {
-            return Err(Error::LocalConflict(format!("远端路径 {target} 已被占用")));
-        }
+        remote.missing_target(&target)?;
         let path = self.layout.path(&local)?;
         let renamed = LocalPath::parse(target.as_str().trim_start_matches('/'))?;
-        let destination = self.layout.path(&renamed)?;
-        if local != renamed {
+        let destination = if local == renamed {
+            path.clone()
+        } else {
             self.check_bundle_directory(&renamed, None)?;
+            let destination = self.layout.path(&renamed)?;
             if destination.try_exists()? {
                 return Err(super::occupied_path(&destination));
             }
             preflight_creation(&destination)?;
-        }
+            destination
+        };
         zip_bundle::init_bundle(&path, &destination)?;
         Ok(renamed)
     }

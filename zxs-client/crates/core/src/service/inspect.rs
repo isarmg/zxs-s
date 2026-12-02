@@ -40,7 +40,10 @@ pub(super) fn status(
         .par_iter()
         .filter(|track| !interrupted.contains(&track.container_id))
         .map(|track| {
-            let (state, file_digest) = inspect_track(layout, track, true, verify_contents)?;
+            let (state, file_digest) = match inspect_track(layout, track, true, verify_contents) {
+                Err(Error::Invalid(_)) => (FileState::Modified, None),
+                result => result?,
+            };
             let bundle = matches!(track.snapshot, Snapshot::Bundle(_));
             Ok(Status {
                 container_id: Some(track.container_id.clone()),
@@ -93,11 +96,11 @@ pub(super) fn verified_state(layout: &Layout, track: &Track) -> Result<FileState
 fn inspect_track(
     layout: &Layout,
     track: &Track,
-    invalid_as_modified: bool,
+    spelling_as_missing: bool,
     verify_contents: bool,
 ) -> Result<(FileState, Option<(Stamp, Blake3Hash)>)> {
     let target = match layout.path(&track.path) {
-        Err(Error::LocalConflict(_)) if invalid_as_modified => {
+        Err(Error::LocalConflict(_)) if spelling_as_missing => {
             return Ok((FileState::Missing, None));
         }
         result => result?,
@@ -119,12 +122,7 @@ fn inspect_track(
             ContentHashes::Bundle(hashes),
             Some((EntryKind::Directory, _)),
         ) if let Some(manifest) = zip_bundle::manifest_path(&target)? => {
-            let members = match zip_bundle::collect(&target, &manifest) {
-                Err(Error::Invalid(_)) if invalid_as_modified => {
-                    return Ok((FileState::Modified, None));
-                }
-                result => result?,
-            };
+            let members = zip_bundle::collect(&target, &manifest)?;
             if !members.iter().map(|(member, _)| member).eq(previous)
                 || verify_contents && !same_bundle_contents(&members, hashes)?
             {

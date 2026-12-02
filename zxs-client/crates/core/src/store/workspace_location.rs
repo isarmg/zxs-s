@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::profile::{directory, load_metadata, save_metadata};
+use super::profile::{directory, load_metadata, save_metadata, writable_directory};
 use crate::domain::{Result, invalid};
 
 const SETTINGS: &str = "workspace-location.json";
@@ -32,6 +32,6 @@ pub fn select_workspace(path: &Path) -> Result<PathBuf> {
         return Err(invalid("工作区须是已有文件夹"));
     }
     let location = Location { path };
-    save_metadata(&directory()?, SETTINGS, &location)?;
+    save_metadata(&writable_directory()?, SETTINGS, &location)?;
     Ok(location.path)
 }

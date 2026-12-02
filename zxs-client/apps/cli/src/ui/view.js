@@ -38,6 +38,7 @@ function renderColumns(viewName) {
 
 const operationKey = (...parts) => JSON.stringify([getTarget()?.key, ...parts]);
 const columnClass = key => `${key}-column meta numeric`;
+export const rowLink = key => key && $("rows").querySelector(`tr[data-row-key="${CSS.escape(key)}"] .file-link`);
 
 export function empty(text, glyph) {
   $("empty").replaceChildren(icon(glyph, true), create("p", text));
@@ -103,9 +104,10 @@ function fileRows(app, page) {
   for (const { folder } of page.folders) {
     const entry = { key: folder, name: folder.split("/").at(-1), kind: disk ? "disk" : "folder" };
     const actions = create("div", null, "row-actions");
+    const busyKey = operationKey("folder", folder);
     if (!disk) actions.append(
-      action("移动或重命名文件夹", () => moveFolder(app, folder), { glyph: "edit", iconOnly: true }),
-      action("删除文件夹", () => deleteFolder(app, folder), { variant: "ghost danger", glyph: "trash", iconOnly: true }),
+      action("移动或重命名文件夹", button => moveFolder(app, folder, button), { glyph: "edit", iconOnly: true, busyKey }),
+      action("删除文件夹", button => deleteFolder(app, folder, button), { variant: "ghost danger", glyph: "trash", iconOnly: true, busyKey }),
     );
     rows.push(row("files", entry, ["", "", "", actions], () => app.select("files", folder)));
   }
@@ -118,7 +120,7 @@ function fileRows(app, page) {
     actions.append(
       action(bundle ? "移动或重命名目录包" : "移动或重命名文件",
         () => edit(app, c, bundle), { glyph: "edit", iconOnly: true }),
-      action("移入回收站", () => recycleFile(app, c), { variant: "ghost danger", glyph: "trash", iconOnly: true }),
+      action("移入回收站", button => recycleFile(app, c, button), { variant: "ghost danger", glyph: "trash", iconOnly: true, busyKey: operationKey("recycle", c.container_id) }),
     );
     rows.push(row("files", entry, [tagList(c.tags), versionLabel(c.latest_version), time(c.updated_at), actions],
       () => app.detail(c.container_id, true)));
@@ -233,7 +235,7 @@ export function renderList(app, page, append) {
     : layout === "recycle" ? recycleRows(app, page)
     : layout === "bundle" ? localRows(app, page.entries, localSearch) : workspaceRows(app, page.entries);
   const body = $("rows");
-  const focused = view === "recycle" ? body.querySelector(".file-link:focus") : null;
+  const focused = body.querySelector(".file-link:focus");
   if (append) {
     const incoming = new Set(rows.map(row => row.dataset.rowKey));
     for (const row of Array.from(body.rows)) if (incoming.has(row.dataset.rowKey)) row.remove();
@@ -241,7 +243,7 @@ export function renderList(app, page, append) {
   } else body.replaceChildren(...rows);
   if (focused && !focused.isConnected) {
     const key = focused.closest("tr").dataset.rowKey;
-    rows.find(row => row.dataset.rowKey === key)?.querySelector(".file-link").focus({ preventScroll: true });
+    rowLink(key)?.focus({ preventScroll: true });
   }
   renderListFooter(app.state);
 }
@@ -272,7 +274,7 @@ export function renderDetail(app, { container: { container_id: id, latest_versio
     list.append(item);
   }
   $("detail-content").replaceChildren(list);
-  if (versions.length > 1) $("detail-content").append(action("裁剪历史", () => pruneHistory(app, id, versions)));
+  if (versions.length > 1) $("detail-content").append(action("裁剪历史", button => pruneHistory(app, id, versions, button), { busyKey: operationKey("prune", id) }));
   $("details").hidden = false;
   $("details").scrollTop = 0;
 }

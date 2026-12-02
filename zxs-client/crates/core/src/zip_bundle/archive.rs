@@ -242,15 +242,14 @@ fn archive_member(
     index: usize,
 ) -> Result<(LocalPath, ArchiveMember)> {
     let directory = raw.ends_with('/');
-    let path = LocalPath::parse(if directory {
-        raw.strip_suffix('/').unwrap_or(raw)
-    } else {
-        raw
-    })?;
+    let path = LocalPath::parse(raw.strip_suffix('/').unwrap_or(raw))?;
     if path.is_root() {
         return Err(invalid(format!(
             "invalid_name: unsafe ZIP member path {raw}"
         )));
+    }
+    if directory && file.size() != 0 {
+        return Err(invalid(format!("ZIP 目录含有文件内容 {raw}")));
     }
     let kind = if directory {
         EntryKind::Directory
@@ -287,13 +286,14 @@ mod tests {
     fn extraction_reserves_space_only_for_included_files() -> Result<()> {
         let scratch = TempDir::create(&std::env::temp_dir())?;
         let archive = scratch.child("manual.zip");
-        let rules = b"*.local\n";
+        let rules = b".zxsignore\n*.local\nhidden/\n!hidden/keep.txt\n";
         let kept = b"project notes";
         let mut writer = ZipWriter::new(File::create(&archive)?);
         for (name, bytes) in [
             (".zxsignore", rules.as_slice()),
             ("note.txt", kept.as_slice()),
             ("scratch.local", b"local draft"),
+            ("hidden/keep.txt", b"ignored with its parent"),
         ] {
             writer.start_file(name, SimpleFileOptions::default())?;
             writer.write_all(bytes)?;
@@ -306,6 +306,7 @@ mod tests {
         bundle.extract(&expanded)?;
         assert_eq!(fs::read(expanded.join("note.txt"))?, kept);
         assert!(!expanded.join("scratch.local").exists());
+        assert!(!expanded.join("hidden").exists());
         Ok(())
     }
 }

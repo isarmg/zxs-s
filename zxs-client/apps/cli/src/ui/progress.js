@@ -1,8 +1,7 @@
 import { $, bytes, create } from "./widgets.js";
 
-export async function withTransfer(label, run) {
-  const id = crypto.randomUUID();
-  const percent = create("span", label + " · 准备传输");
+export async function withTransfer(label, run, measure = true) {
+  const percent = create("span", label + (measure ? " · 准备传输" : " · 处理中"));
   const speed = create("span");
   const summary = create("p", null, "transfer-summary");
   summary.append(percent, speed);
@@ -12,6 +11,11 @@ export async function withTransfer(label, run) {
   const row = create("div", null, "transfer");
   row.append(summary, size, bar);
   $("transfers").append(row);
+  if (!measure) {
+    try { return await run(); }
+    finally { row.remove(); }
+  }
+  const id = crypto.randomUUID();
   let finished = false;
   let timer;
   let keep = false;

@@ -38,6 +38,84 @@ struct Inventory {
     files: BTreeMap<FolderPath, Container>,
 }
 
+#[derive(Default)]
+struct TreeConflicts {
+    keep: BTreeSet<FolderPath>,
+    issues: Vec<SyncIssue>,
+}
+
+impl TreeConflicts {
+    // Only a definitive refusal of this item permits independent items to continue.
+    fn confirmed<T>(
+        &mut self,
+        result: Result<T>,
+        path: &FolderPath,
+        directory: &FolderPath,
+        skip_on: &[ConflictReason],
+    ) -> Result<Option<T>> {
+        let error = match result {
+            Ok(receipt) => return Ok(Some(receipt)),
+            Err(error) => error,
+        };
+        if !error
+            .conflict_reason()
+            .is_some_and(|reason| skip_on.contains(&reason))
+        {
+            return Err(error);
+        }
+        let parents = std::iter::successors(Some(directory.clone()), FolderPath::parent);
+        self.keep.extend(parents);
+        self.issues.push(SyncIssue {
+            path: path.as_str().into(),
+            reason: error.to_string(),
+        });
+        Ok(None)
+    }
+
+    fn clean_directories(
+        &mut self,
+        remote: &Remote,
+        folders: BTreeSet<FolderPath>,
+        tree: &mut TreeReport,
+        active: &mut FolderPath,
+    ) -> Result<()> {
+        for path in folders.into_iter().rev() {
+            if self.keep.contains(&path) {
+                continue;
+            }
+            active.clone_from(&path);
+            let deletion = remote.delete_empty(&path);
+            if let Some(removed) =
+                self.confirmed(deletion, &path, &path, &[ConflictReason::FolderNotEmpty])?
+            {
+                tree.removed_folders.push(removed.folder);
+                tree.remaining_folders -= 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(
+        self,
+        stopped: Result<()>,
+        active: &FolderPath,
+        report: &mut SyncReport,
+    ) -> Option<SyncIssue> {
+        let mut issues = self.issues.into_iter();
+        let failure = if let Err(error) = stopped {
+            report.password_rejected |= error.status() == 401;
+            Some(SyncIssue {
+                path: active.as_str().into(),
+                reason: error.to_string(),
+            })
+        } else {
+            issues.next()
+        };
+        report.issues.extend(issues);
+        failure
+    }
+}
+
 fn occupied(path: &FolderPath) -> Error {
     Error::RemoteConflict {
         reason: ConflictReason::TargetOccupied,
@@ -99,33 +177,40 @@ impl Remote {
         }
     }
 
-    // Plan missing parents without merging a new tree into an existing destination.
+    // Return the unoccupied target and its missing parents, deepest first.
+    pub(in crate::service) fn missing_target(
+        &self,
+        target: &FolderPath,
+    ) -> Result<Vec<FolderPath>> {
+        let mut missing = vec![target.clone()];
+        while let Some(child) = missing.last() {
+            let parent = child.parent().ok_or_else(|| invalid("无效的目标路径"))?;
+            match self.folders(&parent, false) {
+                Ok(folders) => {
+                    let name = FileName::parse(child.basename())?;
+                    if folders.iter().any(|item| item.folder == *child)
+                        || self.find_name(&parent, &name)?.is_some()
+                    {
+                        return Err(occupied(child));
+                    }
+                    break;
+                }
+                Err(Error::Remote { status: 404, .. }) if parent.is_subfolder() => {
+                    missing.push(parent);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(missing)
+    }
+
     fn target_folders(
         &self,
         source: &FolderPath,
         target: &FolderPath,
         inventory: &Inventory,
     ) -> Result<Vec<FolderPath>> {
-        let mut missing: Vec<FolderPath> = Vec::new();
-        for path in std::iter::successors(Some(target.clone()), FolderPath::parent) {
-            match self.folders(&path, false) {
-                Ok(_) => {
-                    let Some(first) = missing.last() else {
-                        return Err(occupied(target));
-                    };
-                    let (_, name) = first
-                        .as_str()
-                        .rsplit_once('/')
-                        .ok_or_else(|| invalid("无效的目标路径"))?;
-                    if self.find_name(&path, &FileName::parse(name)?)?.is_some() {
-                        return Err(occupied(first));
-                    }
-                    break;
-                }
-                Err(Error::Remote { status: 404, .. }) if path.is_subfolder() => missing.push(path),
-                Err(error) => return Err(error),
-            }
-        }
+        let missing = self.missing_target(target)?;
         // The destination root itself is created alongside its descendants.
         let mut folders: Vec<_> = missing.into_iter().skip(1).rev().collect();
         for path in &inventory.folders {
@@ -169,9 +254,6 @@ impl Remote {
         };
         let id = &item.container_id;
         let moved = self.patch_existing(id, &change)?;
-        if moved.container_id == *id {
-            return Err(invalid("服务器未返回跨盘移动后的新容器 ID"));
-        }
         if let Some(workspace) = workspace {
             match workspace.db.track_for_container(id) {
                 Ok(Some(track)) => {
@@ -186,12 +268,7 @@ impl Remote {
 
     fn recycle_listed(&self, path: &FolderPath, item: &Container) -> Result<FileReceipt> {
         let entry = self.recycle_file(&item.container_id, Some(item.latest_version), Some(path))?;
-        let archived = entry.container;
-        if archived.container_id != item.container_id
-            || archived.latest_version != item.latest_version
-            || archived.name != item.name
-            || archived.latest_blake3 != item.latest_blake3
-        {
+        if entry.container.latest_blake3 != item.latest_blake3 {
             return Err(invalid("服务器返回的回收项与所选文件不一致"));
         }
         Ok(FileReceipt::RecycleId(entry.recycle.recycle_id))
@@ -203,12 +280,15 @@ impl Remote {
         target: Option<&FolderPath>,
         workspace: Option<&Workspace>,
     ) -> Result<(Folder, SyncReport)> {
+        use ConflictReason::{PathChanged, TargetOccupied, VersionChanged};
+
         let inventory = self.tree_inventory(source)?;
         let create_folders = target
             .map(|target| self.target_folders(source, target, &inventory))
             .transpose()?
             .unwrap_or_default();
         let mut report = SyncReport::default();
+        let mut conflicts = TreeConflicts::default();
         let mut tree = TreeReport {
             remaining_files: inventory.files.len(),
             remaining_folders: inventory.folders.len(),
@@ -232,32 +312,25 @@ impl Remote {
                 let receipt = match target {
                     Some(target) => {
                         let folder = rebase(&item.folder, source, target)?;
-                        self.move_listed(&path, &item, folder, workspace, &mut report)?
+                        self.move_listed(&path, &item, folder, workspace, &mut report)
                     }
-                    None => self.recycle_listed(&path, &item)?,
+                    None => self.recycle_listed(&path, &item),
                 };
-                tree.files.push(TreeFile {
-                    path,
-                    container_id: item.container_id,
-                    receipt,
-                });
-                tree.remaining_files -= 1;
+                let skip_on = [PathChanged, VersionChanged, TargetOccupied];
+                if let Some(receipt) =
+                    conflicts.confirmed(receipt, &path, &item.folder, &skip_on)?
+                {
+                    tree.files.push(TreeFile {
+                        path,
+                        container_id: item.container_id,
+                        receipt,
+                    });
+                    tree.remaining_files -= 1;
+                }
             }
-            for path in inventory.folders.into_iter().rev() {
-                active.clone_from(&path);
-                self.delete_empty(&path)?;
-                tree.removed_folders.push(path);
-                tree.remaining_folders -= 1;
-            }
-            Ok(())
+            conflicts.clean_directories(self, inventory.folders, &mut tree, &mut active)
         })();
-        if let Err(error) = result {
-            report.password_rejected |= error.status() == 401;
-            tree.failure = Some(SyncIssue {
-                path: active.as_str().into(),
-                reason: error.to_string(),
-            });
-        }
+        tree.failure = conflicts.finish(result, &active, &mut report);
         report.tree = Some(tree);
         let folder = target.unwrap_or(source).clone();
         Ok((Folder { folder }, report))

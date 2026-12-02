@@ -13,10 +13,12 @@ use super::{
     rules::{ScannedMember, check_source},
 };
 use crate::{
-    domain::{BUFFER, Blake3Hash, Error, METADATA_LIMIT, MemberHashes, Result, Stamp, invalid},
+    domain::{
+        BUFFER, Blake3Hash, EntryKind, Error, METADATA_LIMIT, MemberHashes, Result, Stamp, invalid,
+    },
     store::{
         digest,
-        layout::{ExactPaths, IGNORE_FILE},
+        layout::{ExactPaths, IGNORE_FILE, kind},
     },
 };
 
@@ -55,9 +57,13 @@ pub fn pack(
     }
     let mut source_paths = ExactPaths::default();
     for (member, source) in members {
-        check_source(source, member.path.depth())?;
         for ancestor in source.ancestors().take(member.path.depth()) {
-            if !source_paths.contains(ancestor)? {
+            let expected = if ancestor == source {
+                member.kind
+            } else {
+                EntryKind::Directory
+            };
+            if kind(ancestor)? != Some(expected) || !source_paths.contains(ancestor)? {
                 return Err(changed(ancestor));
             }
         }
@@ -138,6 +144,9 @@ fn write_member<W: Write + Seek>(
         .system(zip::System::Unix)
         .last_modified_time(DateTime::default());
     let Some(stamp) = &member.stamp else {
+        if kind(path)? != Some(EntryKind::Directory) {
+            return Err(changed(path));
+        }
         writer.add_directory(
             format!("{}/", member.path.as_str()),
             options.unix_permissions(0o755),

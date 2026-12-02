@@ -5,7 +5,7 @@ mod progress;
 mod writes;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{BufReader, Read},
     sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
@@ -162,9 +162,15 @@ impl Remote {
     /// Returns an error if a page cannot be read.
     pub fn recycle_ids(&self) -> Result<Vec<RecycleId>> {
         let mut ids = Vec::new();
+        let mut cursors = BTreeSet::new();
         let mut filter = RecycleFilter::default();
         loop {
             let page = self.recycle(&filter)?;
+            if let Some(next) = &page.next_cursor
+                && (page.entries.is_empty() || !cursors.insert(next.clone()))
+            {
+                return Err(invalid("回收站清单分页未向前推进"));
+            }
             ids.extend(
                 page.entries
                     .into_iter()
@@ -247,7 +253,8 @@ fn response_failure(response: Response<Body>) -> (u16, String, Option<ConflictRe
         |body| {
             (
                 body.message,
-                body.reason.as_deref().and_then(ConflictReason::from_wire),
+                body.reason
+                    .and_then(|reason| serde_json::from_value(reason.into()).ok()),
             )
         },
     );
@@ -295,6 +302,7 @@ mod tests {
         for (status, wire, expected) in [
             (409, "path_changed", Some(ConflictReason::PathChanged)),
             (409, "version_changed", Some(ConflictReason::VersionChanged)),
+            (409, "container_busy", Some(ConflictReason::ContainerBusy)),
             (409, "target_occupied", Some(ConflictReason::TargetOccupied)),
             (
                 409,
@@ -304,6 +312,7 @@ mod tests {
             (409, "future_reason", None),
             (409, "", None),
             (400, "version_changed", None),
+            (503, "container_busy", None),
         ] {
             let mut json = serde_json::json!({"code":"conflict", "message":"original detail"});
             if !wire.is_empty() {

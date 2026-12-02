@@ -91,6 +91,12 @@ impl Workspace {
             result => result?,
         };
         let mut prior = self.db.track_for_container(&request.id)?;
+        if interrupted.is_none()
+            && selected.is_none_or(|number| number == container.latest_version)
+            && let Some(track) = &prior
+        {
+            track.check_revision(&container)?;
+        }
         let tracking = (prior.as_mut(), interrupted.as_mut());
         self.bind_container(remote, &container, tracking)?;
         let historical = history
@@ -143,8 +149,7 @@ impl Workspace {
         let inspect_zip =
             saved_kind.map_or(selection.inspect_zip, |kind| kind == EntryKind::Directory);
         let local = self.checkout_destination(&request, &selection)?;
-        self.require_outside_bundle(local.parent().as_ref())?;
-        let path = self.layout.path(&local)?;
+        let path = self.checkout_path(&local)?;
         preflight_creation(&path)?;
         let staged = if inspect_zip {
             self.check_install_target(&request, &selection, &local, &path)?;
@@ -169,6 +174,11 @@ impl Workspace {
             Some((stage, None)) => self.publish_file(job, &stage),
             None => self.checkout_regular_file(job),
         }
+    }
+
+    fn checkout_path(&self, local: &LocalPath) -> Result<PathBuf> {
+        self.require_outside_bundle(local.parent().as_ref())?;
+        self.layout.path(local)
     }
 
     fn checkout_stage(&self, path: &Path, use_existing_directory: bool) -> Result<TempDir> {

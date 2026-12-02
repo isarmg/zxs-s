@@ -62,6 +62,36 @@ class RecycleClient(ServerCase):
         self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], added)
         self.assertTrue(t.archived(added[0]).is_dir())
 
+    def test_clear_stops_before_deleting_if_a_cursor_repeats(self):
+        t = self.zxs
+        saved = self.recycle("keep.txt")
+        reads, deletes = [], []
+
+        def repeat_page(request, response, content):
+            if request.command == "DELETE" and request.path.startswith("/recycle"):
+                deletes.append(request.path)
+            if request.command != "GET" or not request.path.startswith("/recycle"):
+                return True
+            reads.append(request.path)
+            if len(reads) > 2:
+                return False
+            body = json.dumps({"entries": [saved], "next_cursor": "repeated"}).encode()
+            request.send_response(200)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(body)))
+            request.end_headers()
+            request.wfile.write(body)
+            return False
+
+        with proxy_requests(t.port, repeat_page) as endpoint:
+            t.cli(t.a, "login", endpoint)
+            stopped = self.purge_all()
+        self.assertNotEqual(stopped.returncode, 0)
+        self.assertIn("回收站清单分页未向前推进", stopped.stderr)
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(deletes, [])
+        self.assertTrue(t.archived(saved).is_dir())
+
     def test_clear_reports_partial_progress_and_stops_after_an_unconfirmed_delete(self):
         t = self.zxs
         for index in range(3):

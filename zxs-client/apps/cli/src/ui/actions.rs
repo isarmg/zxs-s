@@ -7,8 +7,8 @@ use zxs_core::{
 };
 
 use super::{
-    Reply, Ui, check_current_profile, json_input, json_response, open_target, read_header,
-    target_changed,
+    Reply, Ui, check_current_profile, json_input, json_response, open_target, read_header, revoke,
+    serialize, target_changed,
 };
 use crate::commands::{CheckoutArgs, CommitArgs, SyncArgs, SyncDeleteArgs};
 use std::{
@@ -133,27 +133,26 @@ pub fn api(state: &Ui, request: &mut Request, observer: Option<TransferObserver>
     let root = workspace_root.clone();
     drop(workspace_root);
     let root = root.as_path();
-    let result = match action {
+    match action {
         Action::BrowseWorkspace { directory } => serialize(Workspace::browse_at(root, &directory)?),
         Action::SearchWorkspace { query } => serialize(Workspace::search_files(root, &query)?),
         Action::Untrack { path, id } => {
             Workspace::open(root)?.untrack(&path, Some(&id))?;
-            Ok(json!({}))
+            Ok(json_response(&json!({})))
         }
         Action::Open { path } => {
             let path = Workspace::local_path(root, &path)?;
             if !path.exists() {
                 return Err(invalid("local path does not exist"));
             }
-            open_target(&path).map(|()| json!({}))
+            open_target(&path).map(|()| json_response(&json!({})))
         }
         action => with_remote(
             &state.remote(profile)?.with_progress(observer),
             root,
             action,
         ),
-    }?;
-    Ok(json_response(&result))
+    }
 }
 
 fn login(state: &Ui, target: Option<&str>, server: &str, password: &str) -> Result<Value> {
@@ -201,17 +200,11 @@ fn logout(state: &Ui, root: &Path, profile: Option<&Profile>) -> Result<(Value, 
     Ok((info(state, root, None), retired))
 }
 
-fn revoke(remote: Option<Remote>) {
-    if let Some(remote) = remote {
-        let _ = remote.logout();
-    }
-}
-
-fn with_remote(remote: &Remote, root: &Path, action: Action) -> Result<Value> {
+fn with_remote(remote: &Remote, root: &Path, action: Action) -> Result<Reply> {
     match action {
         Action::InitBundle { path } => {
             let path = Workspace::open(root)?.init_bundle(&path, remote)?;
-            Ok(json!({ "path": path }))
+            Ok(json_response(&json!({ "path": path })))
         }
         Action::Sync(args) => serialize(args.run(root, remote)?),
         Action::SyncDelete(args) => serialize(args.run(root, remote)?),
@@ -223,11 +216,13 @@ fn with_remote(remote: &Remote, root: &Path, action: Action) -> Result<Value> {
         Action::MoveFolder { from, folder, name } => {
             let to = folder.child(&name)?;
             let (folder, report) = Workspace::move_folder(root, remote, &FolderMove { from, to })?;
-            Ok(crate::folder_receipt(&folder, &report))
+            Ok(json_response(&crate::folder_receipt(&folder, &report)))
         }
         Action::Patch { id, patch } => {
             let (container, report) = Workspace::patch_file(root, remote, &id, &patch)?;
-            Ok(json!({ "container": container, "issues": report.issues }))
+            Ok(json_response(
+                &json!({ "container": container, "issues": report.issues }),
+            ))
         }
         Action::Recycle {
             id,
@@ -241,11 +236,11 @@ fn with_remote(remote: &Remote, root: &Path, action: Action) -> Result<Value> {
             if !recursive {
                 return serialize(folder);
             }
-            Ok(crate::folder_receipt(&folder, &report))
+            Ok(json_response(&crate::folder_receipt(&folder, &report)))
         }
-        Action::Restore { id, patch } => {
-            Ok(json!({ "container": remote.restore(&id, &patch)?, "issues": [] }))
-        }
+        Action::Restore { id, patch } => Ok(json_response(
+            &json!({ "container": remote.restore(&id, &patch)?, "issues": [] }),
+        )),
         Action::List { filter } => serialize(Catalog::open(remote, root)?.list(&filter)?),
         Action::Detail { id } => serialize(remote.detail(&id)?),
         Action::Summary { id } => serialize(remote.summary(&id)?),
@@ -270,10 +265,6 @@ fn display_path(path: &Path) -> String {
     #[cfg(windows)]
     let path = ordinary.as_deref().unwrap_or(path);
     path.to_string_lossy().into_owned()
-}
-
-fn serialize(value: impl serde::Serialize) -> Result<Value> {
-    Ok(serde_json::to_value(value)?)
 }
 
 #[cfg(test)]

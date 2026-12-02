@@ -1285,7 +1285,7 @@ async function checkStaleFilesMutation(t, editing) {
   await dialog.getByRole("alert").getByText(/container not found/).waitFor();
   assert.ok(await page.locator("#notice").isHidden());
   if (editing) assert.equal(await filename.inputValue(), draft);
-  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await dialog.getByRole("button", { name: editing ? "取消" : "关闭", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
 
   assert.ok(await row(file.name).isHidden());
@@ -1706,6 +1706,7 @@ test("a stale rename after a third-party cross-disk move preserves both copies",
 test("a mutation refresh updates the selected file's name and tags without reloading history", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
+  await fixture.updateOriginal("a second published version");
   const [file] = fixture.list("/" + folder);
   const other = "另一个文件.txt";
   const renamed = "远端刚改名.txt";
@@ -1733,11 +1734,17 @@ test("a mutation refresh updates the selected file's name and tags without reloa
     assert.equal(await response, 200);
     fixture.cli(source, "patch", file.container_id, "--name", renamed);
     fixture.cli(source, "patch", file.container_id, "--tags", "原有,另一端新增");
+    await button(file.name).focus();
     release();
     await row(renamed).getByText("另一端新增", { exact: true }).waitFor();
     await dialog.waitFor({ state: "hidden" });
     assert.equal(await button(renamed).getAttribute("aria-current"), "true");
+    assert.ok(await button(renamed).evaluate(node => node === document.activeElement));
     const historyName = await history.getAttribute("aria-label");
+    await button("裁剪历史").click();
+    await button("下一步").click();
+    await dialog.getByText(`/${folder}/${renamed}`, { exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "取消", exact: true }).click();
     await button("添加标签").click();
     const editorPath = await dialog.locator("#dialog-body > p").textContent();
     const tags = dialog.getByRole("textbox", { name: "标签，用逗号分隔", exact: true });
@@ -2074,12 +2081,16 @@ test("a delayed file rename keeps the selected file and pagination in another di
     .getByRole("button", { name: "移动或重命名文件", exact: true }).click();
   await dialog.getByRole("textbox", { name: "名称", exact: true }).fill(renamed);
   const finish = await watchDialogSubmit(page);
+  const samples = [];
+  page.on("request", request => { if (new URL(request.url()).pathname.startsWith("/transfer/")) samples.push(request.url()); });
   const { response, release } = await holdApiResponse(page, request => request.action === "patch",
     async reply => ({ status: reply.status(), body: await reply.json() }));
   try {
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
     const { status, body } = await response;
     assert.deepEqual([status, body.container.container_id, body.container.name], [200, file.container_id, renamed]);
+    await page.getByRole("progressbar", { name: "更新文件", exact: true }).waitFor();
+    assert.deepEqual(samples, []);
     await dialog.getByRole("button", { name: "关闭", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
 
@@ -2301,9 +2312,10 @@ test("a delayed tag save preserves the current page and selection in an unrelate
   }
 });
 
-async function checkLateRecycleKeepsAnotherFolder(t, alreadyRecycled) {
-  const other = "disk0/其他目录";
-  const fixture = await startFixture(t, { observeServer(request) {
+async function checkLateMutationKeepsAnotherFolder(t, operation, alreadyRecycled = false) {
+  const sibling = "资料归档";
+  const other = "disk0/" + sibling;
+  const fixture = await startFixture(t, { secondDisk: operation === "move_folder", observeServer(request) {
     const url = new URL(request.url, "http://localhost");
     if (request.method === "GET" && url.pathname === "/containers" && url.searchParams.get("folder") === "/" + other) {
       url.searchParams.set("limit", "1");
@@ -2326,20 +2338,27 @@ async function checkLateRecycleKeepsAnotherFolder(t, alreadyRecycled) {
   const requests = observeApi(page);
   await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
   await row("disk0").click();
-  await row("资料").click();
-  await row(original.name).click();
-  await fileDetails(page, original.name).waitFor();
-  await page.getByRole("row").filter({ has: page.getByRole("button", { name: original.name, exact: true }) })
-    .getByRole("button", { name: "移入回收站", exact: true }).click();
+  const file = operation === "recycle";
+  const moving = operation === "move_folder";
+  if (file) {
+    await row("资料").click();
+    await row(original.name).click();
+    await fileDetails(page, original.name).waitFor();
+  }
+  const actionLabel = file ? "移入回收站" : moving ? "移动或重命名文件夹" : "删除文件夹";
+  await page.getByRole("row").filter({ has: page.getByRole("button", { name: file ? original.name : "资料", exact: true }) })
+    .getByRole("button", { name: actionLabel, exact: true }).click();
+  if (moving) await dialog.getByRole("textbox", { name: "目录路径" }).fill("/disk1");
+  else if (!file) await dialog.getByRole("checkbox").check();
   if (alreadyRecycled) await fixture.cliAsync(source, "recycle", "move", original.container_id);
   const finished = await watchDialogSubmit(page);
-  const { response, release } = await holdApiResponse(page, request => request.action === "recycle");
+  const { response, release } = await holdApiResponse(page, request => request.action === operation);
   try {
-    await dialog.getByRole("button", { name: "移入回收站", exact: true }).click();
+    await dialog.getByRole("button", { name: file ? actionLabel : moving ? "保存" : "删除", exact: true }).click();
     assert.equal(await response, alreadyRecycled ? 404 : 200);
-    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
-    await page.locator("#crumbs").getByRole("button", { name: "disk0", exact: true }).click();
-    await row("其他目录").click();
+    await dialog.waitFor({ state: "hidden" });
+    if (file) await page.locator("#crumbs").getByRole("button", { name: "disk0", exact: true }).click();
+    await row(sibling).click();
     await row("a.txt").waitFor();
     const more = page.getByRole("button", { name: "加载下一页", exact: true });
     await more.click();
@@ -2353,8 +2372,10 @@ async function checkLateRecycleKeepsAnotherFolder(t, alreadyRecycled) {
     assert.equal(requests("list").length, lists);
     assert.equal(await row("b.txt").getAttribute("aria-current"), "true");
     assert.ok(await history.isVisible());
-    await page.locator(alreadyRecycled ? "#notice[data-error]" : "#notice:not([data-error])")
-      .getByText(alreadyRecycled ? /移入回收站失败/ : "已移入回收站。").waitFor();
+    const notice = page.locator(alreadyRecycled ? "#notice[data-error]" : "#notice:not([data-error])");
+    const success = file ? "已移入回收站。" : moving ? /已移动 1 个文件/ : /已回收 1 个文件/;
+    await notice.getByText(alreadyRecycled ? /移入回收站失败.*container not found/ : success).waitFor();
+    if (alreadyRecycled) assert.ok((await notice.textContent()).includes(`/${folder}/${original.name}`));
     await more.click();
     await row("c.txt").waitFor();
     assert.ok(await history.isVisible());
@@ -2364,9 +2385,55 @@ async function checkLateRecycleKeepsAnotherFolder(t, alreadyRecycled) {
   }
 }
 test("a late recycle receipt leaves another folder's second page and history alone", { timeout: 30_000 },
-  t => checkLateRecycleKeepsAnotherFolder(t, false));
+  t => checkLateMutationKeepsAnotherFolder(t, "recycle"));
 test("a late missing recycle result leaves another folder's second page and history alone", { timeout: 30_000 },
-  t => checkLateRecycleKeepsAnotherFolder(t, true));
+  t => checkLateMutationKeepsAnotherFolder(t, "recycle", true));
+test("a cross-disk move preserves pagination and history in an unrelated folder", { timeout: 30_000 },
+  t => checkLateMutationKeepsAnotherFolder(t, "move_folder"));
+test("a recursive recycle preserves pagination and history in an unrelated folder", { timeout: 30_000 },
+  t => checkLateMutationKeepsAnotherFolder(t, "delete_folder"));
+
+test("a late recycle conflict leaves a newly requested file history usable", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, source } = fixture;
+  const [original] = fixture.list("/" + folder);
+  const name = "另一个文件.txt";
+  await writeFile(join(source, folder, name), "second file");
+  const { data: { container: other } } = fixture.cli(source, "commit", folder + "/" + name);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href);
+  await button("disk0").click();
+  await button("资料").click();
+  await button(original.name).click();
+  await fileDetails(page, original.name).waitFor();
+  await page.getByRole("row").filter({ has: button(original.name) }).getByRole("button", { name: "移入回收站" }).click();
+  await fixture.updateOriginal("another version before confirmation");
+  const recycle = await holdApiResponse(page, request => request.action === "recycle");
+  let history;
+  try {
+    const finished = await watchDialogSubmit(page);
+    await dialog.getByRole("button", { name: "移入回收站" }).click();
+    assert.equal(await recycle.response, 409);
+    await dialog.waitFor({ state: "hidden" });
+    history = await holdApiResponse(page, request => request.action === "detail" && request.id === other.container_id);
+    await button(name).click();
+    assert.equal(await history.response, 200);
+    recycle.release();
+    await finished();
+    assert.ok(await dialog.isHidden());
+    await page.locator("#notice[data-error]").getByText(/请刷新版本信息后重新确认/).waitFor();
+    history.release();
+    await fileDetails(page, name).waitFor();
+    assert.equal(await button(name).getAttribute("aria-current"), "true");
+  } finally {
+    recycle.release();
+    history?.release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
 
 async function checkLateRecycleRefreshesGlobalFilter(t, byTag) {
   const fixture = await startFixture(t);
@@ -2401,7 +2468,7 @@ async function checkLateRecycleRefreshesGlobalFilter(t, byTag) {
     const finished = await watchDialogSubmit(page);
     await dialog.getByRole("button", { name: "移入回收站", exact: true }).click();
     await entered.promise;
-    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
     await page.locator("#crumbs").getByRole("button", { name: "disk0", exact: true }).click();
     await row("其他目录").click();
     await row("另一个文件.txt").waitFor();
@@ -3539,6 +3606,29 @@ for (const append of [false, true]) {
     }
   });
 }
+
+test("refreshing an unchanged session keeps keyboard focus on the current folder breadcrumb", { timeout: 30_000 }, async t => {
+  const { browser, entrance } = await startFixture(t);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").waitFor();
+  const session = await holdApiResponse(page, ({ action }) => action === "session");
+  try {
+    await button("刷新").click();
+    assert.equal(await session.response, 200);
+    const path = page.locator("#crumbs [aria-current=location]");
+    await path.focus();
+    session.release();
+    await page.waitForFunction(() => !document.getElementById("refresh").disabled);
+    assert.ok(await path.evaluate(node => node === document.activeElement));
+  } finally {
+    session.release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
 
 test("a late refresh session check keeps the new folder's later page and selection", { timeout: 30_000 }, async t => {
   const { fixture, page, button, row, after, current, folderList, waitForApi, navigate } = await navigationBrowseFixture(t);
@@ -6550,8 +6640,10 @@ test("the desktop confirms the prune range and keeps a local draft", { timeout: 
 });
 
 async function preparePruneDialog(fixture, page, url = fixture.entrance.href) {
-  await fixture.updateOriginal("second published version");
-  const [file] = fixture.list("/" + fixture.folder);
+  const path = fixture.folder + "/原件.txt";
+  await writeFile(join(fixture.source, path), "second published version");
+  await fixture.cliAsync(fixture.source, "commit", path);
+  const { containers: [file] } = await fixture.cliAsync(fixture.source, "ls", "/" + fixture.folder);
   const button = name => page.getByRole("button", { name, exact: true });
   page.setDefaultTimeout(5_000);
   await page.goto(url);
@@ -6562,6 +6654,87 @@ async function preparePruneDialog(fixture, page, url = fixture.entrance.href) {
   await button("下一步").click();
   return { file, button, dialog: page.getByRole("dialog") };
 }
+
+test("a busy prune retries its confirmed range while another view remains usable", { timeout: 30_000 }, async t => {
+  const attempts = [];
+  const waiting = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(release.resolve);
+  const fixture = await startFixture(t, { async observeServer(request, response) {
+    if (request.method !== "POST" || !request.url.endsWith("/prune")) return;
+    let body = "";
+    if (attempts.length === 0) {
+      for await (const chunk of request) body += chunk;
+      attempts.push({ path: request.url, cut: JSON.parse(body) });
+      waiting.resolve();
+      await release.promise;
+      response.writeHead(409, { "content-type": "application/json" });
+      response.end(JSON.stringify({ code: "conflict", reason: "container_busy", message: "reader fixture busy" }));
+    } else attempts.push({ path: request.url });
+  } });
+  const page = await fixture.browser.newPage();
+  const { file, button, dialog } = await preparePruneDialog(fixture, page);
+  const requests = observeApi(page);
+  await button("永久删除").click();
+  try {
+    await waiting.promise;
+    await dialog.waitFor({ state: "hidden" });
+    await page.locator("#transfers progress").waitFor();
+    assert.ok(await button("裁剪历史").isDisabled());
+    await button("工作区").click();
+    await button("选择工作区").click();
+    await dialog.getByRole("textbox", { name: "工作区目录" }).fill("/unsaved-prune-choice");
+  } finally {
+    release.resolve();
+  }
+  await page.getByText("历史版本已裁剪，本地文件已保留。", { exact: true }).waitFor();
+  assert.deepEqual(attempts.map(attempt => attempt.path), Array(2).fill(`/containers/${file.container_id}/prune`));
+  const confirmed = { first_retained_version: 2, expected_latest_version: 2, expected_first_retained_version: 1 };
+  assert.deepEqual(attempts[0].cut, confirmed);
+  assert.deepEqual(requests("prune").map(request => request.prune), [confirmed, confirmed]);
+  assert.equal(await dialog.getByRole("heading").textContent(), "选择工作区");
+  assert.equal(await dialog.getByRole("textbox", { name: "工作区目录" }).inputValue(), "/unsaved-prune-choice");
+  const { versions } = await fixture.cliAsync(fixture.source, "detail", file.container_id);
+  assert.deepEqual(versions.map(item => item.version), [2]);
+});
+
+test("a changed workspace stops a busy prune before another attempt", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const page = await fixture.browser.newPage();
+  const { button, dialog, file } = await preparePruneDialog(fixture, page);
+  const workspace = join(fixture.root, "另一个工作区");
+  await mkdir(workspace);
+  const seen = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const requests = observeApi(page);
+  await page.route("**/api", async route => {
+    if (route.request().postDataJSON().action !== "prune") return route.continue();
+    seen.resolve();
+    await release.promise;
+    return route.fulfill({ status: 409, json: { code: "conflict", reason: "container_busy", message: "fixture busy" } });
+  });
+  try {
+    const finished = await watchDialogSubmit(page);
+    await button("永久删除").click();
+    await seen.promise;
+    await dialog.waitFor({ state: "hidden" });
+    await button("工作区").click();
+    await button("选择工作区").click();
+    await dialog.getByRole("textbox", { name: "工作区目录" }).fill(workspace);
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    await button("另一个工作区").waitFor();
+    release.resolve();
+    await finished();
+    assert.equal(requests("prune").length, 1);
+    assert.ok(await dialog.isHidden());
+    assert.equal(await page.getByText("历史版本已裁剪，本地文件已保留。", { exact: true }).count(), 0);
+    const { versions } = await fixture.cliAsync(fixture.source, "detail", file.container_id);
+    assert.deepEqual(versions.map(item => item.version), [1, 2]);
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
 
 test("prune history distinguishes a switched workspace from a changed remote history", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
@@ -6592,6 +6765,9 @@ test("prune history distinguishes a switched workspace from a changed remote his
   await current.button("永久删除").click();
   await current.dialog.getByRole("alert").getByText("fixture policy conflict", { exact: true }).waitFor();
   await second.unroute("**/api", genericConflict);
+  await current.dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await current.button("裁剪历史").click();
+  await current.button("下一步").click();
   await fixture.updateOriginal("another client published a version");
   await current.button("永久删除").click();
   await current.dialog.getByRole("alert").getByText(/服务器上的历史已变化/).waitFor();
@@ -6622,7 +6798,7 @@ test("a late prune history refresh cannot put a list error in the next form", { 
     const completed = await watchDialogSubmit(page);
     await button("永久删除").click();
     assert.equal(await response, 200);
-    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
     await page.locator("#edit-tags").click();
     const tags = dialog.locator("input[name=tags]");
     await tags.fill("尚未保存");

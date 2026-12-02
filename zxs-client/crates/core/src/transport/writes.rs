@@ -45,19 +45,25 @@ impl UploadFile {
         Ok(self.hash.as_ref() == Some(expected))
     }
 
+    fn checked_metadata(&self) -> Result<std::fs::Metadata> {
+        let metadata = self.file.metadata()?;
+        if metadata.len() != self.size {
+            return Err(Error::LocalConflict(
+                "local file size changed before upload".into(),
+            ));
+        }
+        Ok(metadata)
+    }
+
     pub(crate) fn ensure_digest(&mut self) -> Result<()> {
         if self.hash.is_some() {
             return Ok(());
         }
         self.file.rewind()?;
-        let before = self.file.metadata()?;
+        let before = self.checked_metadata()?;
         let input = (&mut self.file).take(self.size);
         let (size, hash) = digest::copy(input, io::sink(), digest::buffer_size(self.size))?;
-        let after = self.file.metadata()?;
-        if size != self.size
-            || after.len() != before.len()
-            || after.modified()? != before.modified()?
-        {
+        if size != self.size || self.checked_metadata()?.modified()? != before.modified()? {
             return Err(Error::LocalConflict(
                 "local file changed while calculating BLAKE3".into(),
             ));
@@ -81,6 +87,10 @@ impl Read for UploadReader<'_> {
                 "source was truncated during upload",
             ));
         }
+        // Verify EOF before handing HTTP the final bytes it needs to publish.
+        if count > 0 && self.input.limit() == 0 && self.input.get_mut().read(&mut [0])? != 0 {
+            return Err(io::Error::other("source grew during upload"));
+        }
         if let Some(hasher) = &mut self.hasher {
             hasher.update(&buffer[..count]);
         }
@@ -91,10 +101,9 @@ impl Read for UploadReader<'_> {
 fn exact_destination(
     container: &Container,
     folder: Option<&FolderPath>,
-    name: Option<&FileName>,
+    name: Option<&str>,
 ) -> Result<()> {
-    if folder.is_some_and(|folder| container.folder != *folder)
-        || name.is_some_and(|name| container.name != *name)
+    if folder != Some(&container.folder) || name.is_some_and(|name| container.name.as_str() != name)
     {
         return Err(Error::LocalConflict(
             "服务器返回的文件路径与请求目标不一致".into(),
@@ -111,8 +120,12 @@ impl Remote {
     /// Returns an error if the server rejects the upload or the outcome cannot be confirmed.
     pub fn create(&self, params: &NewContainer, body: &mut UploadFile) -> Result<Commit> {
         validate_tags(&params.tags)?;
-        let commit = self.upload("/containers", params, body)?;
-        exact_destination(&commit.container, Some(&params.folder), Some(&params.name))?;
+        let commit = self.upload("/containers", params, body, 1)?;
+        exact_destination(
+            &commit.container,
+            Some(&params.folder),
+            Some(params.name.as_str()),
+        )?;
         Ok(commit)
     }
 
@@ -125,7 +138,12 @@ impl Remote {
         params: &NewVersion,
         body: &mut UploadFile,
     ) -> Result<Commit> {
-        let commit = self.upload(&format!("/containers/{id}/versions"), params, body)?;
+        let commit = self.upload(
+            &format!("/containers/{id}/versions"),
+            params,
+            body,
+            u64::from(params.expected_version.get()) + 1,
+        )?;
         let container = &commit.container;
         if container.container_id != *id
             || container.folder.child(&container.name)? != params.expected_path
@@ -153,10 +171,24 @@ impl Remote {
     }
 
     pub(crate) fn patch_existing(&self, id: &ContainerId, patch: &Patch) -> Result<Container> {
-        let container = self
+        let container: Container = self
             .send_change(Method::PATCH, &format!("/containers/{id}"), Some(patch))
             .and_then(decode)?;
-        exact_destination(&container, patch.folder.as_ref(), patch.name.as_ref())?;
+        if let Some(from) = &patch.expected_path {
+            let parent = from.parent();
+            let folder = patch.folder.as_ref().or(parent.as_ref());
+            let name = patch
+                .name
+                .as_ref()
+                .map_or(from.basename(), FileName::as_str);
+            exact_destination(&container, folder, Some(name))?;
+            let same_disk = from.disk()? == container.folder.disk()?;
+            if same_disk != (*id == container.container_id) {
+                return Err(invalid("服务器返回的容器 ID 与移动操作不一致"));
+            }
+        } else if container.container_id != *id {
+            return Err(invalid("服务器返回了不同的文件容器"));
+        }
         Ok(container)
     }
 
@@ -169,14 +201,22 @@ impl Remote {
         version: Option<VersionNum>,
         path: Option<&FolderPath>,
     ) -> Result<Recycled> {
-        let version = version.map(|number| number.to_string());
+        let expected_version = version.map(|number| number.to_string());
         let query = super::query(&[
-            ("expected_version", version.as_deref()),
+            ("expected_version", expected_version.as_deref()),
             ("expected_path", path.map(FolderPath::as_str)),
         ]);
         let target = format!("/containers/{id}{query}");
-        self.send_change(Method::DELETE, &target, None::<&()>)
-            .and_then(decode)
+        let entry: Recycled = self
+            .send_change(Method::DELETE, &target, None::<&()>)
+            .and_then(decode)?;
+        if entry.container.container_id != *id
+            || version.is_some_and(|expected| expected != entry.container.latest_version)
+            || path.is_some_and(|expected| expected.basename() != entry.container.name.as_str())
+        {
+            return Err(invalid("服务器返回的回收项与所选文件不一致"));
+        }
+        Ok(entry)
     }
 
     /// # Errors
@@ -191,7 +231,11 @@ impl Remote {
                 Some(restore),
             )
             .and_then(decode)?;
-        exact_destination(&container, Some(&restore.folder), restore.name.as_ref())?;
+        exact_destination(
+            &container,
+            Some(&restore.folder),
+            restore.name.as_ref().map(FileName::as_str),
+        )?;
         Ok(container)
     }
 
@@ -240,32 +284,6 @@ impl Remote {
         self.agent.run(request).map_err(Into::into)
     }
 
-    pub(crate) fn move_folder(&self, change: &super::FolderMove) -> Result<super::Folder> {
-        if let Some(parent) = change.to.parent() {
-            self.prepare_move_parent(&change.from, &parent)?;
-        }
-        let received: super::Folder = self
-            .send_change(Method::PATCH, "/folders", Some(change))
-            .and_then(decode)?;
-        if received.folder != change.to {
-            return Err(Error::LocalConflict(
-                "服务器返回的目录与移动目标不一致".into(),
-            ));
-        }
-        Ok(received)
-    }
-
-    pub(crate) fn delete_empty(&self, folder: &FolderPath) -> Result<super::Folder> {
-        let path = super::folder_url(folder, false);
-        let received: super::Folder = self
-            .send_change(Method::DELETE, &path, None::<&()>)
-            .and_then(decode)?;
-        if received.folder != *folder {
-            return Err(invalid("服务器返回的目录与删除目标不一致"));
-        }
-        Ok(received)
-    }
-
     /// # Errors
     /// Returns an error if the recycle items cannot be removed or the result cannot be confirmed.
     pub fn purge(&self, id: &RecycleId) -> Result<crate::domain::Purged> {
@@ -298,7 +316,13 @@ impl Remote {
         Ok(crate::domain::Purged { purged })
     }
 
-    fn upload(&self, path: &str, params: &impl Serialize, file: &mut UploadFile) -> Result<Commit> {
+    fn upload(
+        &self,
+        path: &str,
+        params: &impl Serialize,
+        file: &mut UploadFile,
+        expected_version: u64,
+    ) -> Result<Commit> {
         const UPLOAD_PARAMS_LIMIT: usize = 120 * 1024;
         let size = file.size;
         let params = URL_SAFE_NO_PAD.encode(serde_json::to_vec(params)?);
@@ -315,9 +339,15 @@ impl Remote {
             self.send_file(request, file)
         });
         let commit: Commit = decode(checked(result?)?)?;
-        if file.hash.as_ref() != Some(&commit.version.blake3) || commit.version.size != size {
+        if file.hash.as_ref() != Some(&commit.version.blake3)
+            || commit.version.size != size
+            || u64::from(commit.version.version.get()) != expected_version
+            || commit.container.latest_version != commit.version.version
+            || commit.container.latest_blake3 != commit.version.blake3
+            || commit.container.name != commit.version.name_at_commit
+        {
             return Err(invalid(
-                "upload receipt did not match the bytes read from disk",
+                "upload receipt did not match the submitted version",
             ));
         }
         Ok(commit)
@@ -328,6 +358,7 @@ impl Remote {
         mut request: super::Builder,
         source: &mut UploadFile,
     ) -> Result<Response<Body>> {
+        source.checked_metadata()?;
         source.file.rewind()?;
         if source.size > 0 {
             request = request.header("expect", "100-continue");
@@ -354,5 +385,37 @@ impl Remote {
             source.hash = Some(Blake3Hash::parse(hasher.finalize().to_hex().to_string())?);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod upload_file_tests {
+    use super::*;
+    use crate::store::layout::TempDir;
+
+    #[test]
+    fn growth_after_open_cannot_confirm_or_upload_a_prefix() -> Result<()> {
+        let dir = TempDir::create(&std::env::temp_dir())?;
+        let path = dir.child("source");
+        std::fs::write(&path, b"original")?;
+        let expected = digest::file(&path)?;
+        let mut fresh = UploadFile::open(&path)?;
+        let mut cached = UploadFile::open(&path)?;
+        cached.ensure_digest()?;
+        std::fs::write(&path, b"original plus edit")?;
+        assert!(matches!(
+            fresh.matches_digest(&expected),
+            Err(Error::LocalConflict(_))
+        ));
+        assert!(fresh.hash.is_none());
+        let remote = Remote::connect("http://127.0.0.1:1")?;
+        for file in [&mut fresh, &mut cached] {
+            let request = ureq::http::Request::builder().uri("http://127.0.0.1:1/containers");
+            assert!(matches!(
+                remote.send_file(request, file),
+                Err(Error::LocalConflict(_))
+            ));
+        }
+        Ok(())
     }
 }

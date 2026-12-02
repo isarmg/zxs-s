@@ -92,6 +92,74 @@ def slow_payloads(port, block_delay=.035, page_limit=None, paused_payloads=None,
 
 
 class TransferBehavior(ServerCase):
+    def test_cli_revokes_the_session_when_saving_credentials_fails(self):
+        t = self.zxs
+        profile = t.config / "profile.json"
+        profile.mkdir(parents=True)
+        session_requests = []
+
+        def observe_sessions(request, response, _):
+            if request.path.startswith("/sessions"):
+                session_requests.append((request.command, request.path, response.status))
+            return True
+
+        with proxy_requests(t.port, observe_sessions) as endpoint:
+            t.cli(t.a, "login", endpoint, expected=1)
+
+        self.assertTrue(profile.is_dir())
+        self.assertEqual(session_requests, [("POST", "/sessions", 201),
+                                            ("DELETE", "/sessions/current", 204)])
+
+    def test_stale_confirmation_cannot_use_new_credentials_at_the_same_address(self):
+        t = self.zxs
+        item = self.create("/disk1", "keep.txt", b"keep this file")["container"]
+        t.cli(t.a, "login", t.endpoint)
+        fields = {"id": item["container_id"], "expected_version": item["latest_version"],
+                  "expected_path": "/disk1/keep.txt"}
+        with ui(t.a, t.config) as action:
+            original = action("session")
+            self.assertEqual(action("list", filter={})["containers"], [item])
+            t.stop()
+            t.env["ZXS_PASSWORD"] = "new-password-at-the-same-address"
+            t.offline("reset-password")
+            t.start()
+            t.cli(t.a, "login", t.endpoint)
+
+            with self.assertRaises(AssertionError) as rejected:
+                action("recycle", **fields)
+            _, status, body = rejected.exception.args[0]
+            self.assertEqual(status, 409, body)
+            refreshed = action("session")
+            self.assertEqual(refreshed["server"], original["server"])
+            self.assertNotEqual(refreshed["target"], original["target"])
+            self.assertEqual(action("list", filter={})["containers"], [item])
+            self.assertEqual(action("recycle", **fields)["container"]["container_id"], item["container_id"])
+
+    def test_retiring_the_previous_profile_does_not_block_the_new_connection(self):
+        t = self.zxs
+        retiring, release = Event(), Event()
+
+        def pause_session_revocation(request, response, _):
+            if request.command == "DELETE" and request.path == "/sessions/current":
+                retiring.set()
+                release.wait(5)
+            return True
+
+        with proxy_requests(t.port, pause_session_revocation) as old_endpoint, \
+                ui(t.a, t.config) as action, ThreadPoolExecutor(max_workers=2) as tasks:
+            action("login", server=old_endpoint, password=t.env["ZXS_PASSWORD"])
+            t.cli(t.a, "login", t.endpoint)
+            self.assertEqual(action("session")["server"], t.endpoint)
+            replacing = tasks.submit(action, "list", filter={})
+            try:
+                self.assertTrue(retiring.wait(5), "the previous authenticated session was not revoked")
+                independent = tasks.submit(action, "list", filter={})
+                self.assertEqual(independent.result(timeout=1.5)["containers"], [])
+                self.assertFalse(replacing.done())
+            finally:
+                release.set()
+            self.assertEqual(replacing.result(timeout=5)["containers"], [])
+
     def test_cli_upload_honors_the_encoded_header_limit(self):
         t = self.zxs
         t.cli(t.a, "login", t.endpoint)
@@ -111,6 +179,41 @@ class TransferBehavior(ServerCase):
         self.assertIn("Zxs-Params exceeds 120 KiB", refused.stderr)
         self.assertEqual(source.read_bytes(), b"keep local")
         self.assertFalse((t.data / "disk1/over-limit.txt").exists())
+
+    def test_inconsistent_append_receipts_leave_tracking_at_the_confirmed_version(self):
+        t = self.zxs
+        requests = []
+
+        def replace_receipt(request, response, content):
+            if request.command != "POST" or not request.path.endswith("/versions"):
+                return True
+            receipt = json.loads(content)
+            requests.append(request.path)
+            if receipt["container"]["name"] == "version.txt":
+                receipt["container"]["latest_version"] = receipt["version"]["version"] = 42
+            else:
+                receipt["container"]["latest_blake3"] = "0" * 64
+            changed = json.dumps(receipt).encode()
+            request.send_response(response.status)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(changed)))
+            request.end_headers()
+            request.wfile.write(changed)
+            return False
+
+        with proxy_requests(t.port, replace_receipt) as endpoint:
+            t.cli(t.a, "login", endpoint)
+            for name in ("version.txt", "hash.txt"):
+                with self.subTest(name=name):
+                    cid = self.create("/disk1", name, b"old")["container"]["container_id"]
+                    local = t.a / t.cli(t.a, "checkout", cid)["local"]
+                    local.write_bytes(b"submitted")
+                    t.cli(t.a, "commit", local, expected=1)
+                    tracked = next(row for row in t.cli(t.a, "status")["entries"] if row["container_id"] == cid)
+                    self.assertEqual(tracked["version"], 1)
+                    self.assertEqual(local.read_bytes(), b"submitted")
+                    self.assertEqual(self.detail(cid)["container"]["latest_version"], 2)
+                    self.assertEqual(requests.count(f"/containers/{cid}/versions"), 1)
 
     def test_commit_waits_for_publication_receipt_after_the_last_byte(self):
         t = self.zxs
@@ -162,6 +265,33 @@ class TransferBehavior(ServerCase):
             self.assertEqual(t.http("GET", path + "/1/payload", 200)[0], b"original")
             self.assertEqual(t.cli(t.a, "commit", relative)["data"]["version"]["version"], 2)
             self.assertEqual(t.http("GET", path + "/2/payload", 200)[0], shortened)
+
+    def test_upload_source_growing_during_transfer_cannot_publish_a_prefix(self):
+        t = self.zxs
+        original = self.create("/disk1", "growing.txt", b"original")
+        cid = original["container"]["container_id"]
+        path = f"/containers/{cid}/versions"
+        draft = b"submitted bytes\n" * 32768
+        attempts = []
+
+        def grow_source(request):
+            if request.path == path:
+                attempts.append(request.path)
+                with local.open("ab") as source:
+                    source.write(b" plus edit")
+
+        with slow_payloads(t.port, before_continue=grow_source) as endpoint:
+            t.cli(t.a, "login", endpoint)
+            local = t.a / t.cli(t.a, "checkout", cid)["local"]
+            local.write_bytes(draft)
+            failed = run([CLIENT, "--workspace", t.a, "commit", local], env=t.env,
+                         timeout=6, text=True, capture_output=True)
+            self.assertEqual(attempts, [path])
+            self.assertEqual(failed.returncode, 1, (failed.stdout, failed.stderr))
+            self.assertIn("source grew during upload", failed.stderr)
+            self.assertEqual(self.detail(cid)["versions"], [original["version"]])
+            self.assertEqual(t.cli(t.a, "status")["entries"][0]["version"], 1)
+            self.assertEqual(local.read_bytes(), draft + b" plus edit")
 
     def test_commit_reports_a_remote_move_between_preflight_and_append(self):
         t = self.zxs
@@ -263,6 +393,40 @@ class TransferBehavior(ServerCase):
         self.assertEqual(moved["latest_version"], 1)
         self.assertFalse(list(stage.iterdir()))
 
+    def test_tree_operation_stops_when_a_committed_receipt_is_lost(self):
+        t = self.zxs
+        for moving in (True, False):
+            with self.subTest(moving=moving):
+                source = "/disk1/Move" if moving else "/disk1/Recycle"
+                target = "/disk2/Moved"
+                a = self.create(source, "a.txt", b"a")["container"]["container_id"]
+                b = self.create(source, "b.txt", b"b")["container"]["container_id"]
+                method = "PATCH" if moving else "DELETE"
+                attempts = []
+
+                def lose_first_receipt(request, response, _):
+                    path = urlsplit(request.path).path
+                    if request.command == method and path.startswith("/containers/"):
+                        attempts.append((path, response.status))
+                        return path != f"/containers/{a}"
+                    return True
+
+                operation = ("mv-folder", source, target) if moving else ("rmdir", source, "--recursive")
+                with proxy_requests(t.port, lose_first_receipt) as endpoint:
+                    t.cli(t.a, "login", endpoint)
+                    report = t.cli(t.a, *operation, expected=1)["tree"]
+
+                self.assertEqual(attempts, [(f"/containers/{a}", 200)])
+                self.assertEqual((report["files"], report["remaining_files"]), ([], 2))
+                self.assertEqual(report["failure"]["path"], source + "/a.txt")
+                self.assertEqual(self.detail(b)["container"]["folder"], source)
+                t.http("GET", f"/containers/{a}", 404)
+                if moving:
+                    self.assertEqual([c["name"] for c in self.listing(folder=target)["containers"]], ["a.txt"])
+                else:
+                    items = t.http("GET", "/recycle", 200)[0]["entries"]
+                    self.assertEqual([entry["container"]["container_id"] for entry in items], [a])
+
     def test_prune_rejects_an_inflight_upload_and_rechecks_the_cut_on_retry(self):
         t = self.zxs
         first = self.create("/disk1", "cut.txt", b"oldest")
@@ -292,7 +456,7 @@ class TransferBehavior(ServerCase):
             start_append(upload, confirmed)
             rejected, _ = t.http("POST", base + "/prune", 409, proposal)
             self.assertEqual(rejected["code"], "conflict")
-            self.assertNotIn("reason", rejected)
+            self.assertEqual(rejected["reason"], "container_busy")
             self.assertEqual(t.http("GET", base + "/versions/1/payload", 200)[0], b"oldest")
             self.assertEqual(self.append(other, 1, b"independent update")["version"]["version"], 2)
             upload.send(b"xt")

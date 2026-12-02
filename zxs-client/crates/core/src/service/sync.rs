@@ -20,6 +20,19 @@ mod move_paths;
 mod tree;
 pub use tree::TreeReport;
 
+type Pending<T> = BTreeMap<ContainerId, (Container, T)>;
+
+fn require_scope<'a>(
+    scope: &FolderPath,
+    mut paths: impl Iterator<Item = &'a FolderPath>,
+) -> Result<()> {
+    if paths.all(|path| path.within(scope)) {
+        Ok(())
+    } else {
+        Err(super::invalid("服务器清单包含所选目录之外的路径"))
+    }
+}
+
 #[derive(Default, Serialize)]
 pub struct SyncReport {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -72,15 +85,18 @@ impl Workspace {
             remote.lookup_containers(tracks.iter().map(|track| &track.container_id))?;
         let mut report = SyncReport::default();
         let mut pending = BTreeMap::new();
+        let update = |container: &Container, track: Track, report: &mut SyncReport| {
+            let path = track.path.as_str().into();
+            let result = self.sync_container(remote, container, Some(track));
+            report.record_sync(&container.container_id, path, result);
+        };
         for track in tracks {
             if let Some(container) = containers.remove(&track.container_id) {
                 if self.moved_mirror(&track, &container)?.is_some() {
-                    pending.insert(track.container_id, container);
-                    continue;
+                    pending.insert(track.container_id.clone(), (container, track));
+                } else {
+                    update(&container, track, &mut report);
                 }
-                let path = track.path.as_str().into();
-                let result = self.sync_container(remote, &container, Some(track));
-                report.record_sync(&container.container_id, path, result);
             } else if track.endpoint == remote.endpoint() {
                 if !track.remote_missing {
                     self.db.remote_missing(&track.path, true)?;
@@ -93,9 +109,7 @@ impl Workspace {
                 });
             }
         }
-        self.sync_pending(pending, |entry| {
-            self.sync_entry(remote, entry, false, &mut report);
-        })?;
+        self.sync_pending(pending, |entry, track| update(entry, track, &mut report))?;
         if include_bundle_warnings {
             self.sync_warnings(".", BTreeSet::new(), &mut report);
         }
@@ -109,8 +123,10 @@ impl Workspace {
     pub fn sync_directory(&self, remote: &Remote, folder: &FolderPath) -> Result<SyncReport> {
         let mut report = SyncReport::default();
         let children = remote.folders(folder, true)?;
+        require_scope(folder, children.iter().map(|child| &child.folder))?;
         let selected = (folder.as_str() != "/").then_some(folder);
-        let tracked = self.db.reserved_paths()?;
+        let scope = LocalPath::parse(selected.map_or(".", |folder| &folder.as_str()[1..]))?;
+        let tracked = self.db.reserved_paths(&scope)?;
         let mut directories = BTreeSet::new();
         let mut blocked = BTreeMap::new();
         let descendants = children.iter().map(|child| &child.folder);
@@ -122,7 +138,6 @@ impl Workspace {
                 directories.insert(local);
             }
         }
-        let scope = LocalPath::parse(selected.map_or(".", |folder| &folder.as_str()[1..]))?;
         let mut absent = self
             .db
             .reconciliation_candidates(&scope, remote.endpoint())?;
@@ -143,7 +158,7 @@ impl Workspace {
             true
         };
         let mut failed = BTreeSet::new();
-        self.sync_pending(deferred, |entry| {
+        self.sync_pending(deferred, |entry, ()| {
             if let Some(local) = blocked.remove(&entry.folder)
                 && !retry_folder(local, &mut report)
             {
@@ -209,7 +224,7 @@ impl Workspace {
         folder: &FolderPath,
         directories: &BTreeSet<LocalPath>,
         report: &mut SyncReport,
-    ) -> Result<BTreeMap<ContainerId, Container>> {
+    ) -> Result<Pending<()>> {
         let mut filter = Filter {
             recursive: true,
             folder: Some(folder.clone()),
@@ -217,7 +232,11 @@ impl Workspace {
         };
         let mut deferred = BTreeMap::new();
         loop {
-            let page = match remote.list(&filter) {
+            let listing = remote.list(&filter).and_then(|page| {
+                require_scope(folder, page.containers.iter().map(|entry| &entry.folder))?;
+                Ok(page)
+            });
+            let page = match listing {
                 Err(error) if filter.cursor.is_some() => {
                     report.inventory_incomplete = true;
                     report.issue(folder.as_str().into(), &error);
@@ -235,7 +254,7 @@ impl Workspace {
                         .is_none_or(|parent| !directories.contains(&parent))
                     || self.db.occupant(&destination, id)?.is_some()
                 {
-                    deferred.insert(id.clone(), entry);
+                    deferred.insert(id.clone(), (entry, ()));
                 } else {
                     self.sync_entry(remote, &entry, false, report);
                 }
@@ -247,22 +266,30 @@ impl Workspace {
         }
     }
 
-    fn sync_pending(
+    fn sync_pending<T>(
         &self,
-        mut pending: BTreeMap<ContainerId, Container>,
-        mut apply: impl FnMut(&Container),
+        mut pending: Pending<T>,
+        mut apply: impl FnMut(&Container, T),
     ) -> Result<()> {
-        while let Some((_, entry)) = pending.pop_first() {
+        while let Some((_, mut entry)) = pending.pop_first() {
             let mut chain = Vec::new();
-            let mut next = Some(entry);
-            while let Some(entry) = next {
-                next = std::iter::successors(Some(self.destination(&entry)?), LocalPath::parent)
-                    .find_map(|path| self.db.occupant(&path, &entry.container_id).transpose())
-                    .transpose()?
-                    .and_then(|id| pending.remove(&id));
+            while !pending.is_empty() {
+                let container = &entry.0;
+                let next =
+                    std::iter::successors(Some(self.destination(container)?), LocalPath::parent)
+                        .find_map(|path| {
+                            self.db.occupant(&path, &container.container_id).transpose()
+                        })
+                        .transpose()?
+                        .and_then(|id| pending.remove(&id));
+                let Some(next) = next else { break };
                 chain.push(entry);
+                entry = next;
             }
-            chain.iter().rev().for_each(&mut apply);
+            apply(&entry.0, entry.1);
+            for (container, tracking) in chain.into_iter().rev() {
+                apply(&container, tracking);
+            }
         }
         Ok(())
     }

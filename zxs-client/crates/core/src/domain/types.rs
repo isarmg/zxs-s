@@ -70,13 +70,15 @@ pub(super) fn component(value: &str) -> Result<()> {
     validate_component(value).map_err(|error| invalid(error.to_string()))
 }
 
+const MAX_PATH_BYTES: usize = 1024;
+
 fn folder(value: &str) -> Result<()> {
     if value == "/" {
         return Ok(());
     }
     let tail = value
         .strip_prefix('/')
-        .filter(|_| value.len() <= 1024)
+        .filter(|_| value.len() <= MAX_PATH_BYTES)
         .ok_or_else(|| invalid("invalid_name: invalid folder path or length"))?;
     tail.split('/').try_for_each(component)
 }
@@ -109,7 +111,11 @@ impl FolderPath {
     /// # Errors
     /// Returns an error if the combined path exceeds the folder path length limit.
     pub fn child(&self, name: &FileName) -> Result<Self> {
-        Self::parse(format!("{}/{name}", self.0.trim_end_matches('/')))
+        let path = format!("{}/{name}", self.0.trim_end_matches('/'));
+        if path.len() > MAX_PATH_BYTES {
+            return Err(invalid("invalid_name: invalid folder path or length"));
+        }
+        Ok(Self(path))
     }
 
     #[must_use]
@@ -123,6 +129,10 @@ impl FolderPath {
         } else {
             Self(parent.into())
         })
+    }
+
+    pub(crate) fn basename(&self) -> &str {
+        self.0.rsplit('/').next().unwrap_or_default()
     }
 
     pub(crate) fn within(&self, scope: &Self) -> bool {
@@ -139,7 +149,7 @@ impl FolderPath {
     }
 
     pub(crate) fn disk(&self) -> Result<DiskName> {
-        if self == &Self::root() {
+        if self.0 == "/" {
             return Err(invalid(
                 "请将文件放入工作区内的数据盘目录，或通过 --folder /<数据盘> 指定提交位置",
             ));

@@ -121,16 +121,18 @@ class WorkspaceBehavior(ServerCase):
         self.assertTrue(normal.stdout.endswith(b"\n"))
         self.assertEqual(len(normal.stdout.splitlines()), 1)
 
-        reader, writer = os.pipe()
-        os.close(reader)
-        try:
-            closed = subprocess.run([*command, "disk1/closed-output"], env=t.env, stdout=writer,
-                                    stderr=subprocess.PIPE, timeout=20, check=False)
-        finally:
-            os.close(writer)
-        self.assertEqual(closed.returncode, 1, closed.stderr)
-        self.assertIn(b"zxs-cli:", closed.stderr)
-        self.assertNotIn(b"panicked", closed.stderr)
+        for args in (("init-bundle", "disk1/closed-output"), ("ui",)):
+            with self.subTest(command=args[0]):
+                reader, writer = os.pipe()
+                os.close(reader)
+                try:
+                    closed = subprocess.run([CLIENT, "--workspace", t.a, *args], env=t.env,
+                                            stdout=writer, stderr=subprocess.PIPE, timeout=20)
+                finally:
+                    os.close(writer)
+                self.assertEqual(closed.returncode, 1, closed.stderr)
+                self.assertIn(b"zxs-cli:", closed.stderr)
+                self.assertNotIn(b"panicked", closed.stderr)
 
     def test_cli_file_search_respects_the_selected_folder(self):
         t = self.zxs
@@ -236,6 +238,46 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual((local / "draft.txt").read_bytes(), b"working copy")
         self.assertEqual(list(occupied.iterdir()), [])
         self.assertFalse((local / ".zxsignore").exists())
+
+    def test_bundle_init_checks_the_first_missing_remote_ancestor(self):
+        t = self.zxs
+        t.cli(t.a, "login", t.endpoint)
+        container = self.create("/disk1", "occupied", b"remote file")["container"]
+        for relative in ("occupied/direct", "occupied/nested/deeper", "new/nested/draft"):
+            with self.subTest(relative=relative):
+                local = t.a / "disk1" / relative
+                local.mkdir(parents=True)
+                (local / "note").write_bytes(b"local work")
+                if relative.startswith("occupied/"):
+                    self.assertIn("/disk1/occupied", self.failure(t.a, "init-bundle", local))
+                    self.assertEqual((local / "note").read_bytes(), b"local work")
+                    self.assertFalse((local / ".zxsignore").exists())
+                    self.assertFalse(local.with_suffix(".zip").exists())
+                else:
+                    initialized = t.a / t.cli(t.a, "init-bundle", local)
+                    self.assertEqual(initialized, local.with_suffix(".zip"))
+                    self.assertTrue((initialized / ".zxsignore").is_file())
+        self.assertEqual(self.listing(folder="/disk1")["containers"], [container])
+        self.assertEqual(t.http("GET", "/folders?folder=/disk1", 200)[0]["folders"], [])
+
+    @skipUnless(tracing_available(), "requires strace to observe bundle directory fsyncs")
+    def test_bundle_sync_persists_new_nested_empty_directories(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        initial = self.create("/disk1", "project.zip", bundle_bytes("", {}))
+        cid = initial["container"]["container_id"]
+        local = t.b / self.checkout(cid)["local"]
+        self.append(cid, 1, bundle_bytes("", {"new/left/": "", "new/right/deep/": ""}))
+        trace = t.root / "bundle-sync.log"
+        result = subprocess.run(["strace", "-qq", "-y", "-e", "trace=fsync", "-o", trace,
+                                 CLIENT, "--workspace", t.b, "sync"], env=t.env,
+                                capture_output=True, text=True, timeout=20, check=True)
+        self.assertEqual(json.loads(result.stdout)["updated"], 1)
+        self.assertTrue((local / "new/left").is_dir())
+        self.assertTrue((local / "new/right/deep").is_dir())
+        calls = trace.read_text()
+        for directory in [local, local / "new", local / "new/right"]:
+            self.assertIn(f"<{directory}>)", calls)
 
     def test_explicit_submit_keeps_members_inside_a_new_directory_bundle(self):
         t = self.zxs
@@ -420,6 +462,16 @@ class WorkspaceBehavior(ServerCase):
             self.assertEqual(requests, expected)
 
         self.assertEqual(self.detail(cid)["container"]["latest_version"], 2)
+
+    def test_catalog_root_does_not_hide_invalid_list_filters(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        root = t.cli(t.b, "ls", "/")
+        self.assertEqual((root["containers"], [row["folder"] for row in root["folders"]]),
+                         ([], ["/disk1", "/disk2"]))
+        for flag, value in (("--limit", "0"), ("--cursor", "invalid!"), ("--tag", "a/b")):
+            with self.subTest(flag=flag):
+                t.cli(t.b, "ls", "/", flag, value, expected=1)
 
     def test_catalog_marks_only_the_tracked_current_directory_bundle(self):
         t = self.zxs
@@ -971,6 +1023,45 @@ class WorkspaceBehavior(ServerCase):
         row, = t.cli(t.b, "status")["entries"]
         self.assertEqual((row["path"], row["state"]), ("disk1/project.zip/private.txt", "untracked"))
         self.assertEqual(self.detail(cid)["container"]["latest_version"], 1)
+
+    def test_checkout_respects_a_local_bundle_created_during_download(self):
+        t = self.zxs
+        archive = bundle_bytes("", {"note.txt": "published"})
+        cases = (("file.txt", b"new", False), ("project.zip", archive, False),
+                 ("existing.txt", b"already here", True), ("existing.zip", archive, True))
+        for name, data, occupied in cases:
+            with self.subTest(name=name):
+                cid = self.create("/disk1", name, data)["container"]["container_id"]
+                outer = t.b / "disk1" / (name + ".zip")
+                outer.mkdir()
+                target = outer / name
+                if occupied:
+                    if name.endswith(".zip"):
+                        target.mkdir()
+                    else:
+                        target.write_bytes(data)
+                marker = outer / ".zxsignore"
+
+                def mark_bundle(request, response, _):
+                    if request.path.endswith("/payload") and response.status == 200:
+                        marker.write_bytes(b"local-only\n")
+                    return True
+
+                with proxy_requests(t.port, mark_bundle) as endpoint:
+                    t.cli(t.b, "login", endpoint)
+                    flags = ("--backup",) if occupied else ()
+                    reason = self.failure(t.b, "checkout", cid, "--to", target, *flags)
+                self.assertIn("路径与本地目录包冲突", reason)
+                self.assertEqual(marker.read_bytes(), b"local-only\n")
+                if name == "existing.txt":
+                    self.assertEqual(target.read_bytes(), data)
+                elif occupied:
+                    self.assertEqual(list(target.iterdir()), [])
+                else:
+                    self.assertFalse(target.exists())
+                with open_database(t.b / ".zxs/workspace.sqlite") as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM tracks").fetchone(), (0,))
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM interrupted_checkout").fetchone(), (0,))
 
     def test_first_bundle_checkout_preserves_a_late_occupant_and_installs_the_tree_on_retry(self):
         t = self.zxs
@@ -2411,10 +2502,16 @@ class WorkspaceBehavior(ServerCase):
         def rewrite(request, response, data):
             if request.path.endswith("/payload"):
                 payloads.append(request.path)
-            if revision is None or not request.path.startswith("/containers?ids="):
+            listing = request.path.startswith("/containers?ids=")
+            if revision is None or (not listing and request.path != f"/containers/{cid}"):
                 return True
             page = json.loads(data)
-            page["containers"][0].update(latest_version=revision, latest_blake3=digest)
+            if listing:
+                container = page["containers"][0]
+            else:
+                container = page["container"]
+                page["versions"] = [item for item in page["versions"] if item["version"] <= revision]
+            container.update(latest_version=revision, latest_blake3=digest)
             body = json.dumps(page).encode()
             request.send_response(response.status)
             request.send_header("Content-Type", "application/json")
@@ -2433,6 +2530,8 @@ class WorkspaceBehavior(ServerCase):
                     issue, = report["issues"]
                     self.assertEqual(issue["path"], "disk1/note.txt")
                     self.assertIn(reason, issue["reason"])
+                    for flags in ((), ("--backup",), ("--version", str(revision))):
+                        self.assertIn(reason, self.failure(t.b, "checkout", cid, *flags))
                     self.assertEqual(report["updated"], 0)
                     self.assertEqual(local.read_bytes(), b"second")
                     row, = t.cli(t.b, "status")["entries"]
@@ -2861,6 +2960,36 @@ class WorkspaceBehavior(ServerCase):
             make_bundle(unregistered)
             t.cli(t.b, "commit", unregistered, expected=1)
             self.assertEqual(len(checks), 1)
+
+    @skipUnless(hasattr(os, "mkfifo"), "requires POSIX named pipes")
+    def test_directory_commit_reports_a_special_tracked_file_and_submits_its_neighbor(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        tracked = t.b / "disk1/tracked.txt"
+        tracked.write_bytes(b"original")
+        cid = t.cli(t.b, "commit", tracked)["data"]["container"]["container_id"]
+        tracked.unlink()
+        os.mkfifo(tracked)
+        separate = tracked.with_name("separate.txt")
+        separate.write_bytes(b"independent")
+
+        states = {"disk1/tracked.txt": "modified", "disk1/separate.txt": "untracked"}
+        status = t.cli(t.b, "status")
+        self.assertEqual({row["path"]: row["state"] for row in status["entries"]}, states)
+        with ui(t.b, t.config) as action:
+            page = action("browse_workspace", directory="disk1")
+            self.assertEqual({row["path"]: row["state"] for row in page["entries"]}, states)
+            report = action("commit_directory", directory="disk1")
+        self.assertEqual(report["committed"], 1)
+        issue, = report["issues"]
+        self.assertEqual(issue["path"], "disk1/tracked.txt")
+        self.assertIn("unsupported local entry", issue["reason"])
+        self.assertTrue(tracked.is_fifo())
+        self.assertEqual(self.detail(cid)["container"]["latest_version"], 1)
+        self.assertEqual(t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0], b"original")
+        new, = self.listing(folder="/disk1", q="separate")["containers"]
+        self.assertEqual(t.http("GET", f"/containers/{new['container_id']}/versions/1/payload", 200)[0],
+                         separate.read_bytes())
 
     def test_invalid_tracked_bundle_does_not_block_other_workspace_changes(self):
         t = self.zxs

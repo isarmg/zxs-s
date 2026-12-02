@@ -42,8 +42,16 @@ pub struct Db(Connection);
 
 impl Db {
     pub fn read_only(path: &Path) -> Result<Option<Self>> {
-        if !path.try_exists()? {
-            return Ok(None);
+        match path.metadata() {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => {
+                return Err(invalid(format!(
+                    "workspace index must be a regular file: {}",
+                    path.display()
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
         }
         let connection = open_index(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         match index_version(&connection)? {
@@ -86,9 +94,24 @@ impl Db {
         )
     }
 
-    pub fn reserved_paths(&self) -> Result<BTreeSet<String>> {
-        let keys = "SELECT json_quote(key) FROM tracks UNION SELECT json_quote(key) FROM interrupted_checkout";
-        Ok(self.all(keys, [])?.into_iter().collect())
+    pub fn reserved_paths(&self, scope: &LocalPath) -> Result<BTreeSet<String>> {
+        let (filter, args) = if scope.is_root() {
+            ("", Vec::new())
+        } else {
+            // An outer tracked directory or interrupted checkout can block the entire scope.
+            let ancestors: Vec<_> =
+                std::iter::successors(Some(scope.clone()), LocalPath::parent).collect();
+            let key = scope.as_str();
+            (
+                "WHERE key IN (SELECT value FROM json_each(?1)) OR (key>=?2 AND key<?3)",
+                vec![json(&ancestors)?, format!("{key}/"), format!("{key}0")],
+            )
+        };
+        let sql = format!("WITH reserved(key) AS (SELECT key FROM tracks UNION ALL SELECT key FROM interrupted_checkout)
+                           SELECT key FROM reserved {filter}");
+        let mut query = self.0.prepare_cached(&sql)?;
+        let rows = query.query_map(rusqlite::params_from_iter(args), |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn track_for_container(&self, id: &ContainerId) -> Result<Option<Track>> {
@@ -358,9 +381,48 @@ fn json(data: &impl Serialize) -> Result<String> {
 mod tests {
     use super::{Db, OpenFlags, SCHEMA, SCHEMA_VERSION, open_index};
     use crate::{
-        domain::{Error, InterruptedCheckout, Result},
+        domain::{Error, InterruptedCheckout, LocalPath, Result},
         store::layout::TempDir,
     };
+
+    #[test]
+    fn scoped_reservations_include_ancestors_and_exclude_neighbor_prefixes() -> Result<()> {
+        let temporary = TempDir::create(&std::env::temp_dir())?;
+        let db = Db::open(&temporary.child("workspace.sqlite"))?;
+        for path in [
+            "disk/中",
+            "disk/中/Target",
+            "disk/中/Target/a",
+            "disk/中/Target-old",
+            "disk/中/target",
+        ] {
+            db.0.execute("INSERT INTO tracks VALUES(?1,'{}')", [path])?;
+        }
+        for (id, path) in [
+            ("1", "disk"),
+            ("2", "disk/中/Target/a"),
+            ("3", "disk/中/Target/sub/b"),
+            ("4", "other"),
+        ] {
+            db.0.execute(
+                "INSERT INTO interrupted_checkout VALUES(?1,?2,'{}')",
+                [id, path],
+            )?;
+        }
+        let scoped = db.reserved_paths(&LocalPath::parse("disk/中/Target")?)?;
+        assert_eq!(
+            scoped.into_iter().collect::<Vec<_>>(),
+            [
+                "disk",
+                "disk/中",
+                "disk/中/Target",
+                "disk/中/Target/a",
+                "disk/中/Target/sub/b"
+            ]
+        );
+        assert_eq!(db.reserved_paths(&LocalPath::parse(".")?)?.len(), 8);
+        Ok(())
+    }
 
     #[test]
     fn interrupted_availability_defaults_to_live_and_clears_when_rebound() -> Result<()> {

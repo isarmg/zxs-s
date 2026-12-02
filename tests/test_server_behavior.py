@@ -47,7 +47,8 @@ class ServerBehavior(ServerCase):
                         try:
                             pending = pool.submit(t.http, method, route, 200, move if method == "PATCH" else None)
                             self.assertTrue(copying.wait(timeout=5), "operation did not reach the source copy")
-                            self.assertEqual(t.prune(cid, 2, 2, 1, status=409)["code"], "conflict")
+                            refusal = t.prune(cid, 2, 2, 1, status=409)
+                            self.assertEqual((refusal["code"], refusal["reason"]), ("conflict", "container_busy"))
                             self.assertEqual(t.prune(idle, 2, 2, 1), b"")
                         finally:
                             fcntl.fcntl(lease, fcntl.F_SETLEASE, fcntl.F_UNLCK)

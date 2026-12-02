@@ -131,24 +131,33 @@ test("retrying folder deletion shows its receipt when refreshing the list fails"
   await button("资料").waitFor({ state: "detached" });
 });
 
-for (const [moving, title] of [
+for (const [moving, title, reconnect] of [
   [true, "a cross-disk directory move retains the first new ID and reports the file that could not move"],
   [false, "recursive recycle retains the first archive ID and reports the file that could not be recycled"],
+  [false, "recursive recycle keeps its partial receipt when a newer form closes and the workspace must reconnect", true],
 ]) test(title, { timeout: 45_000 }, async t => {
   const mutations = [];
-  const fixture = await startFixture(t, { secondDisk: moving, observeServer(request, response) {
+  const reachedSecond = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(release.resolve);
+  const fixture = await startFixture(t, { secondDisk: moving, async observeServer(request, response) {
     const match = /^\/containers\/([0-9a-f]+)$/.exec(new URL(request.url, "http://localhost").pathname);
     if (!match || request.method !== (moving ? "PATCH" : "DELETE")) return;
     mutations.push(match[1]);
     if (mutations.length === 2) {
+      reachedSecond.resolve();
+      await release.promise;
+      if (reconnect) return fixture.restart("changed-after-first-archive");
       response.writeHead(503, { "content-type": "application/json" });
       response.end(JSON.stringify({ message: "fixture file operation unavailable" }));
     }
   } });
   const { browser, entrance, source, folder } = fixture;
-  const extra = folder + "/extra.txt";
-  await writeFile(join(source, extra), "another file");
-  await fixture.cliAsync(source, "commit", extra);
+  for (const name of ["extra.txt", "额外.txt"]) {
+    const path = folder + "/" + name;
+    await writeFile(join(source, path), name);
+    await fixture.cliAsync(source, "commit", path);
+  }
   const original = (await fixture.cliAsync(source, "ls", "/" + folder)).containers;
   const page = await browser.newPage();
   page.setDefaultTimeout(8_000);
@@ -162,19 +171,49 @@ for (const [moving, title] of [
   } else {
     await dialog.getByRole("checkbox").check();
   }
-  const receipt = page.waitForResponse(response => response.url().endsWith("/api") &&
-    response.request().postDataJSON().action === (moving ? "move_folder" : "delete_folder"));
+  const action = moving ? "move_folder" : "delete_folder";
+  const isOperation = request => request.url().endsWith("/api") && request.postDataJSON().action === action;
+  const calls = [];
+  page.on("request", request => { if (isOperation(request)) calls.push(request); });
+  const receipt = page.waitForResponse(response => isOperation(response.request()));
   await dialog.getByRole("button", { name: moving ? "保存" : "删除", exact: true }).click();
-  const { tree } = await (await receipt).json();
-  assert.deepEqual(mutations.slice().sort(), original.map(file => file.container_id).sort());
-  const done = original.find(file => file.container_id === mutations[0]);
-  const pending = original.find(file => file.container_id === mutations[1]);
+  try {
+    await reachedSecond.promise;
+    await dialog.waitFor({ state: "hidden" });
+    await page.locator("#transfers progress").waitFor();
+    assert.ok(await button(moving ? "移动或重命名文件夹" : "删除文件夹").isDisabled());
+    if (!moving) {
+      await button("工作区").click();
+      await button("选择工作区").click();
+      await dialog.getByRole("textbox", { name: "工作区目录" }).fill("/unsaved-workspace-choice");
+    }
+  } finally {
+    release.resolve();
+  }
+  const { tree, password_rejected } = await (await receipt).json();
+  assert.equal(password_rejected, Boolean(reconnect));
+  const [done, ...remaining] = original;
+  assert.equal(calls.length, 1);
+  assert.deepEqual(mutations, [done.container_id, remaining[0].container_id]);
   assert.deepEqual(tree.files.map(file => file.container_id), [done.container_id]);
-  assert.deepEqual([tree.remaining_files, tree.remaining_folders, tree.removed_folders], [1, 1, []]);
-  await dialog.getByRole("heading", { name: "目录操作未完成" }).waitFor();
-  await dialog.getByText(/还有 1 个文件和 1 个源目录未确认完成/).waitFor();
-  await dialog.getByText(/fixture file operation unavailable/).waitFor();
-  assert.deepEqual((await fixture.cliAsync(source, "ls", "/" + folder)).containers, [pending]);
+  assert.deepEqual([tree.remaining_files, tree.remaining_folders, tree.removed_folders], [2, 1, []]);
+  const output = moving ? dialog : page.locator("#notice");
+  if (moving) await dialog.getByRole("heading", { name: "目录操作未完成" }).waitFor();
+  await output.getByText(/还有 2 个文件和 1 个源目录未确认完成/).waitFor();
+  if (!reconnect) assert.match(tree.failure.reason, /fixture file operation unavailable/);
+  await output.getByText(tree.failure.reason, { exact: false }).waitFor();
+  if (!moving) {
+    assert.equal(await dialog.getByRole("heading").textContent(), "选择工作区");
+    assert.equal(await dialog.getByRole("textbox", { name: "工作区目录" }).inputValue(), "/unsaved-workspace-choice");
+  }
+  if (reconnect) {
+    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    await dialog.getByRole("heading", { name: "连接服务器" }).waitFor();
+    assert.ok(await output.getByText(/已回收 1 个文件/).isVisible());
+    await fixture.restart("browser-fixture-password");
+    await fixture.cliAsync(source, "login", fixture.endpoint);
+  }
+  assert.deepEqual((await fixture.cliAsync(source, "ls", "/" + folder)).containers, remaining);
   if (moving) {
     const [moved] = (await fixture.cliAsync(source, "ls", "/disk1/资料")).containers;
     assert.deepEqual([moved.name, tree.files[0].new_container_id], [done.name, moved.container_id]);
@@ -506,6 +545,7 @@ for (const [mutation, keepRow] of [["restore", true], ["recycle", true], ["recyc
     const requests = [];
     await page.route("**/api", async route => {
       if (route.request().postDataJSON().action !== mutation) return route.continue();
+      assert.equal(route.request().headers()["x-zxs-transfer"], undefined);
       requests.push(route.request().postDataJSON());
       const response = await route.fetch();
       accepted.resolve(response.status());
@@ -515,7 +555,7 @@ for (const [mutation, keepRow] of [["restore", true], ["recycle", true], ["recyc
     try {
       await dialog.getByRole("button", { name: label, exact: true }).click();
       assert.equal(await accepted.promise, 200);
-      await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+      if (restoring) await dialog.getByRole("button", { name: "关闭", exact: true }).click();
       await dialog.waitFor({ state: "hidden" });
       if (!restoring) await button("回收站").click();
       await button("存档一.txt").waitFor();
@@ -885,7 +925,6 @@ for (const [switchWorkspace, title] of [
     const { status, body } = await accepted.promise;
     assert.deepEqual([status, body.container.container_id], [200, file.container_id]);
     await assert.rejects(readFile(join(data, folder, file.name, "v000001", file.name), "utf8"), { code: "ENOENT" });
-    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
     let reloaded;
     if (switchWorkspace) {

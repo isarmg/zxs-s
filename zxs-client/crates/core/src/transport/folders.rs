@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use super::{Error, Folder, FolderPath, Method, Remote, Result, decode};
+use super::{
+    Error, Folder, FolderMove, FolderPath, Method, Remote, Result, decode, folder_url, invalid,
+};
 
 /// Directory information observed during one operation. A parent that disappears
 /// after being observed must fail the pending write, even during a multi-file commit.
@@ -56,10 +58,14 @@ impl Remote {
     /// Returns an error if a directory cannot be verified or created.
     pub fn create_folder(&self, folder: &Folder) -> Result<(Folder, bool)> {
         folder.folder.require_child()?;
-        if let Some(parent) = folder.folder.parent() {
+        let result = self.create_one_folder(folder);
+        if matches!(result, Err(Error::Remote { status: 404, .. }))
+            && let Some(parent) = folder.folder.parent().filter(FolderPath::is_subfolder)
+        {
             KnownFolders::default().ensure(self, &parent)?;
+            return self.create_one_folder(folder);
         }
-        self.create_one_folder(folder)
+        result
     }
 
     pub(crate) fn create_one_folder(&self, folder: &Folder) -> Result<(Folder, bool)> {
@@ -72,6 +78,32 @@ impl Remote {
             ));
         }
         Ok((received, created))
+    }
+
+    pub(crate) fn move_folder(&self, change: &FolderMove) -> Result<Folder> {
+        if let Some(parent) = change.to.parent() {
+            self.prepare_move_parent(&change.from, &parent)?;
+        }
+        let received: Folder = self
+            .send_change(Method::PATCH, "/folders", Some(change))
+            .and_then(decode)?;
+        if received.folder != change.to {
+            return Err(Error::LocalConflict(
+                "服务器返回的目录与移动目标不一致".into(),
+            ));
+        }
+        Ok(received)
+    }
+
+    pub(crate) fn delete_empty(&self, folder: &FolderPath) -> Result<Folder> {
+        let path = folder_url(folder, false);
+        let received: Folder = self
+            .send_change(Method::DELETE, &path, None::<&()>)
+            .and_then(decode)?;
+        if received.folder != *folder {
+            return Err(invalid("服务器返回的目录与删除目标不一致"));
+        }
+        Ok(received)
     }
 
     pub(super) fn prepare_move_parent(&self, from: &FolderPath, target: &FolderPath) -> Result<()> {

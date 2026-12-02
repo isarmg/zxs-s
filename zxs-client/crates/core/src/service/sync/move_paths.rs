@@ -75,22 +75,18 @@ impl Workspace {
                 folder: Some(moved.folder.clone()),
                 ..Filter::default()
             };
-            let prefix = format!("{}/", moved.folder);
             let mut pending = BTreeMap::new();
-            let mut tracks = BTreeMap::new();
             let listing = (|| loop {
                 let page = remote.list(&filter)?;
                 for container in page.containers {
-                    if (container.folder == moved.folder
-                        || container.folder.as_str().starts_with(&prefix))
+                    if container.folder.within(&moved.folder)
                         && let Some(track) =
                             workspace.db.track_for_container(&container.container_id)?
                     {
-                        if tracks.contains_key(&container.container_id)
+                        if pending.contains_key(&container.container_id)
                             || workspace.moved_mirror(&track, &container)?.is_some()
                         {
-                            tracks.insert(container.container_id.clone(), track);
-                            pending.insert(container.container_id.clone(), container);
+                            pending.insert(container.container_id.clone(), (container, track));
                         } else {
                             workspace.follow_track(remote, &container, track, &mut report);
                         }
@@ -103,18 +99,14 @@ impl Workspace {
             })();
             let old_folder = LocalPath::parse(&change.from.as_str()[1..])?;
             let mut emptied = BTreeSet::new();
-            workspace.sync_pending(pending, |entry| {
-                if let Some(track) = tracks.remove(&entry.container_id) {
-                    let old = track.path.clone();
-                    if workspace.follow_track(remote, entry, track, &mut report) {
-                        emptied.extend(
-                            std::iter::successors(old.parent(), LocalPath::parent).take_while(
-                                |directory| {
-                                    directory == &old_folder || directory.below(&old_folder)
-                                },
-                            ),
-                        );
-                    }
+            workspace.sync_pending(pending, |entry, track| {
+                let old = track.path.clone();
+                if workspace.follow_track(remote, entry, track, &mut report) {
+                    emptied.extend(
+                        std::iter::successors(old.parent(), LocalPath::parent).take_while(
+                            |directory| directory == &old_folder || directory.below(&old_folder),
+                        ),
+                    );
                 }
             })?;
             // Remove only directories emptied by this move, children before their parents.

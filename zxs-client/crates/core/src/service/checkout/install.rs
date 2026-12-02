@@ -79,6 +79,7 @@ impl Workspace {
         };
         job.install.verify_file(current.as_ref())?;
         let backup = if current.as_ref() == Some(hash) && job.install.source_elsewhere().is_none() {
+            self.checkout_path(&job.install.local)?;
             job.install.previous_backup(self)
         } else {
             let retirement = self.prepare_retirement(&job.install)?;
@@ -118,9 +119,7 @@ impl Workspace {
         )?;
         if job.install.previous.is_none() && !job.install.owns_target() {
             let contents = zip_bundle::finish_bundle(&expanded, &plan, None)?;
-            if self.layout.path(&job.install.local)? != *path {
-                return Err(occupied_path(path));
-            }
+            self.checkout_path(&job.install.local)?;
             match move_new(&expanded, path) {
                 Ok(()) => return self.record_checkout(job, contents, None),
                 Err(Error::Io(error)) if error.kind() == ErrorKind::CrossesDevices => {}
@@ -310,7 +309,7 @@ impl Workspace {
             .and_then(|path| path.strip_prefix(&self.layout.root).ok())
             .map(Path::to_path_buf);
         let reserved = job.install.reserves_target();
-        let path = &job.install.path;
+        let path = &self.checkout_path(&job.install.local)?;
         if reserved {
             fs::create_dir_all(parent(path)?)?;
             fs::create_dir(path).map_err(|error| match error.kind() {

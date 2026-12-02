@@ -25,6 +25,8 @@ pub enum Error {
     VersionChanged(String),
     #[error("{0}")]
     TargetOccupied(String),
+    #[error("container has an in-flight write")]
+    ContainerBusy,
     #[error("the folder is not empty")]
     FolderNotEmpty,
     #[error("storage requires recovery to complete this request")]

@@ -7,29 +7,21 @@ pub use local::*;
 pub use model::*;
 pub use types::*;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, thiserror::Error)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, thiserror::Error,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ConflictReason {
     #[error("文件位置已改变，请刷新并确认新位置")]
     PathChanged,
     #[error("版本已改变，请刷新版本信息后重新确认")]
     VersionChanged,
+    #[error("此文件正在写入，结束后可以重试")]
+    ContainerBusy,
     #[error("目标路径已被占用，请选择其他位置或名称")]
     TargetOccupied,
     #[error("目录中仍有内容。如需回收整个目录，请明确选择递归删除")]
     FolderNotEmpty,
-}
-
-impl ConflictReason {
-    pub(crate) fn from_wire(value: &str) -> Option<Self> {
-        match value {
-            "path_changed" => Some(Self::PathChanged),
-            "version_changed" => Some(Self::VersionChanged),
-            "target_occupied" => Some(Self::TargetOccupied),
-            "folder_not_empty" => Some(Self::FolderNotEmpty),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, thiserror::Error)]

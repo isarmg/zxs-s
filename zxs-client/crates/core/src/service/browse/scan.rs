@@ -1,11 +1,11 @@
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
 };
 
 use super::{
     EntryKind, IGNORE_FILE, LocalPath, MAX_UNTRACKED, Result, ScanPurpose, Status, WORKSPACE_DIR,
-    WorkspaceSearch, has_manifest, invalid, local_entry, read_directory, untracked,
+    WorkspaceSearch, has_manifest, invalid, local_entry, local_kind, read_directory, untracked,
 };
 use crate::store::layout::Layout;
 
@@ -42,12 +42,13 @@ pub(super) fn search_files(
 
 pub(super) struct Scan<'a> {
     layout: &'a Layout,
-    parents: &'a HashSet<String>,
-    tracked: &'a HashSet<String>,
+    parents: &'a HashSet<LocalPath>,
+    tracked: &'a HashSet<LocalPath>,
     links: &'a mut Vec<PathBuf>,
     pub(super) entries: Vec<Status>,
     pub(super) invalid_locations: BTreeSet<LocalPath>,
     pub(super) directories: Vec<LocalPath>,
+    pub(super) local_kinds: BTreeMap<LocalPath, EntryKind>,
     pub(super) invalid_names: Vec<(PathBuf, String)>,
     purpose: ScanPurpose,
 }
@@ -55,7 +56,7 @@ pub(super) struct Scan<'a> {
 impl<'a> Scan<'a> {
     pub(super) fn new(
         layout: &'a Layout,
-        (parents, tracked): (&'a HashSet<String>, &'a HashSet<String>),
+        (parents, tracked): (&'a HashSet<LocalPath>, &'a HashSet<LocalPath>),
         links: &'a mut Vec<PathBuf>,
         purpose: ScanPurpose,
     ) -> Self {
@@ -67,13 +68,14 @@ impl<'a> Scan<'a> {
             entries: Vec::new(),
             invalid_locations: BTreeSet::new(),
             directories: Vec::new(),
+            local_kinds: BTreeMap::new(),
             invalid_names: Vec::new(),
             purpose,
         }
     }
 
     pub(super) fn scan(&mut self, root: &LocalPath) -> Result<bool> {
-        if self.tracked.contains(&root.key()) {
+        if self.tracked.contains(root) {
             return Ok(false);
         }
         let physical = self.layout.path(root)?;
@@ -97,11 +99,11 @@ impl<'a> Scan<'a> {
                 }
                 continue;
             }
-            let regular = file_type.is_file();
-            if !(regular || file_type.is_dir())
-                || name == WORKSPACE_DIR
-                || regular && name == IGNORE_FILE
-            {
+            let Some(kind) = local_kind(file_type) else {
+                continue;
+            };
+            let regular = kind == EntryKind::File;
+            if name == WORKSPACE_DIR || regular && name == IGNORE_FILE {
                 continue;
             }
             has_entries = true;
@@ -119,8 +121,10 @@ impl<'a> Scan<'a> {
                 }
             };
             let actual = next.path();
-            let key = path.key();
-            if self.tracked.contains(&key) {
+            if matches!(self.purpose, ScanPurpose::Browse) {
+                self.local_kinds.insert(path.clone(), kind);
+            }
+            if self.tracked.contains(&path) {
                 continue;
             }
             let bundle = !regular && self.is_new_bundle(&path, &actual)?;
@@ -149,7 +153,7 @@ impl<'a> Scan<'a> {
         if !has_manifest(physical)? {
             return Ok(false);
         }
-        if path.depth() < 2 || self.parents.contains(&path.key()) {
+        if path.depth() < 2 || self.parents.contains(path) {
             self.invalid_locations.insert(path.clone());
             return Ok(false);
         }

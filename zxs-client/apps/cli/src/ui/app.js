@@ -1,24 +1,21 @@
 import { api, connect, editTags, getTarget, initBundle, onSessionRejected, selectWorkspace, post, purge, recoverAfterReport, setTarget, submitCurrentDirectory, switchAccount } from "./api.js";
-import { empty, renderDetail, renderList, renderListFooter, renderView, tagList } from "./view.js";
+import { empty, renderDetail, renderList, renderListFooter, renderView, rowLink, tagList } from "./view.js";
 import { $, action, busy, create, dismissDialog, getDialogVersion, icon, report, resetBusy, show } from "./widgets.js";
 
 const state = {
   view: "files", folder: "/", cursor: null, selectedFile: null, server: null, workspace: "",
   workspaceName: null, workspaceBundle: undefined, bundleWarnings: [], search: false,
-  listRequest: 0, detailRequest: 0, checkoutRequest: 0, sessionRequest: 0,
+  listRequest: 0, detailRequest: 0, checkoutRequest: 0, sessionRequest: 0, browseVersion: 0, selectionVersion: 0,
 };
 const app = { state, select, setConnection, load, loadAfterFolderChange, detail, closeDetail, updateFileTags };
 const shell = document.querySelector(".shell");
 let filterTimer;
 let folderChangeRefresh;
-let browseVersion = 0;
 
 function setConnection(info, recovering = false) {
-  const changed = setTarget(info.target, recovering && !info.server && info.workspace === state.workspace);
-  if (changed) {
-    state.bundleWarnings = [];
-    resetBusy($("refresh"), $("next"), $("sync"), $("submit-local"), $("init-bundle"));
-  }
+  if (!setTarget(info.target, recovering && !info.server && info.workspace === state.workspace)) return false;
+  state.bundleWarnings = [];
+  resetBusy($("refresh"), $("next"), $("sync"), $("submit-local"), $("init-bundle"));
   state.server = info.server;
   state.workspace = info.workspace;
   state.workspaceName = info.workspace_name;
@@ -32,7 +29,7 @@ function setConnection(info, recovering = false) {
   account.setAttribute("aria-label", account.title);
   renderFileActions();
   renderPath();
-  return changed;
+  return true;
 }
 
 function renderPath() {
@@ -110,7 +107,7 @@ async function load(append = false, version = getDialogVersion(), { background =
     $("purge-all").hidden = state.view !== "recycle" || !$("rows").rows.length;
     const containers = detailRequest === state.detailRequest ? page.containers : undefined;
     const selected = containers?.find(item => item.container_id === state.selectedFile?.container_id);
-    if (state.selectedFile && !fileRow(state.selectedFile.container_id)) closeDetail();
+    if (state.selectedFile && !rowLink(state.selectedFile.container_id)) closeDetail();
     else if (selected && selected.latest_version !== state.selectedFile.latest_version) {
       closeDetail(false, selected);
       await detail(selected.container_id, false, true, version, { background });
@@ -164,11 +161,11 @@ async function recoverConnection(current) {
 
 async function refresh(checkSession = true, version = getDialogVersion(), options) {
   const target = getTarget();
-  const browse = browseVersion;
+  const { browseVersion } = state;
   const request = checkSession ? ++state.sessionRequest : null;
   const session = checkSession ? await api("session") : null;
   if (target !== getTarget() || (request !== null && request !== state.sessionRequest)) return;
-  if (browse !== browseVersion && session?.target === target?.key) return;
+  if (browseVersion !== state.browseVersion && session?.target === target?.key) return;
   const { view, workspace, folder, selectedFile, detailRequest } = state;
   if (session && setConnection(session)) return select(view, view === "workspace" && session.workspace === workspace ? folder : undefined);
   if (await load(false, version, options) && selectedFile && detailRequest === state.detailRequest &&
@@ -177,19 +174,15 @@ async function refresh(checkSession = true, version = getDialogVersion(), option
   }
 }
 
-function browseBusy(node, job) {
-  const target = getTarget();
-  const browse = browseVersion;
-  return busy(node, job, false, () => getTarget() === target && browse === browseVersion);
-}
-
-function workspaceBusy(node, job) {
-  const target = getTarget();
-  return busy(node, job, false, () => getTarget() === target);
+function bindToolbarAction(id, job, scopedToView = false) {
+  $(id).addEventListener("click", ({ currentTarget }) => {
+    const target = getTarget(), { browseVersion } = state;
+    return busy(currentTarget, job, false, () => target === getTarget() && (!scopedToView || browseVersion === state.browseVersion));
+  });
 }
 
 function retireBrowse() {
-  ++browseVersion;
+  ++state.browseVersion;
   resetBusy($("refresh"), $("next"));
 }
 
@@ -221,12 +214,8 @@ function renderFileActions() {
 async function syncLocal() {
   const origin = { target: getTarget(), dialog: getDialogVersion() };
   const folder = state.view === "files" ? state.folder : null;
-  const result = await api("sync", { folder }).catch(error => {
-    if (origin.target === getTarget()) {
-      throw error;
-    }
-  });
-  if (!result || origin.target !== getTarget()) return;
+  const result = await api("sync", { folder });
+  if (origin.target !== getTarget()) return;
   state.bundleWarnings = result.bundle_warnings;
   let emptyResult = folder ? "目录已同步" : "没有需要同步的项目";
   if (!result.password_rejected && !result.inventory_incomplete) {
@@ -258,13 +247,14 @@ function loadView(view, folder, cursor, q, tag) {
 }
 
 async function detail(id, focus = false, fromList = false, version = getDialogVersion(), { background = false } = {}) {
+  if (focus) ++state.selectionVersion;
   if (state.selectedFile && state.selectedFile.container_id !== id) closeDetail();
   const request = ++state.detailRequest;
-  const currentRow = () => request === state.detailRequest && state.view === "files" ? fileRow(id) : undefined;
+  const currentLink = () => request === state.detailRequest && state.view === "files" ? rowLink(id) : undefined;
   const data = await api("detail", { id }, getTarget(), { recoverAfterCurrentDialog: background }).catch(error => {
-    if (error.status !== 404 && currentRow()) throw error;
+    if (error.status !== 404 && currentLink()) throw error;
   });
-  const title = currentRow()?.querySelector(".file-link").title;
+  const title = currentLink()?.title;
   if (!title) return;
   if (!data || (state.search ? title : `${state.folder}/${title}`) !== `${data.container.folder}/${data.container.name}`) {
     closeDetail();
@@ -276,16 +266,17 @@ async function detail(id, focus = false, fromList = false, version = getDialogVe
 }
 
 function closeDetail(restoreFocus = false, selection = null) {
+  if (restoreFocus) ++state.selectionVersion;
   const id = state.selectedFile?.container_id;
   ++state.detailRequest;
   $("details").hidden = true;
   $("detail-content").replaceChildren();
   renderSelection(selection);
-  if (restoreFocus && id) fileRow(id)?.querySelector(".file-link").focus({ preventScroll: true });
+  if (restoreFocus) rowLink(id)?.focus({ preventScroll: true });
 }
 
 function updateFileTags({ container_id: id, tags }, matches) {
-  const row = fileRow(id);
+  const row = rowLink(id)?.closest("tr");
   if (matches) row?.querySelector(".tag-pills").replaceWith(tagList(tags));
   else row?.remove();
   if (state.selectedFile?.container_id === id) {
@@ -295,14 +286,12 @@ function updateFileTags({ container_id: id, tags }, matches) {
   if (!matches) renderListFooter(state);
 }
 
-const fileRow = id => Array.from($("rows").rows).find(row => row.dataset.rowKey === id);
-
 function renderSelection(container = state.selectedFile) {
   state.selectedFile = container;
   if (container) $("details").setAttribute("aria-label", container.name);
   renderFileActions();
   $("rows").querySelector('.file-link[aria-current="true"]')?.removeAttribute("aria-current");
-  fileRow(container?.container_id)?.querySelector(".file-link").setAttribute("aria-current", "true");
+  rowLink(container?.container_id)?.setAttribute("aria-current", "true");
 }
 
 function moveFocus(event) {
@@ -362,9 +351,9 @@ $("filters").addEventListener("input", () => {
   clearTimeout(filterTimer);
   filterTimer = setTimeout(() => { if (state.view !== "recycle") load(); }, 180);
 });
-$("refresh").addEventListener("click", event => browseBusy(event.currentTarget, refresh));
-$("sync").addEventListener("click", event => workspaceBusy(event.currentTarget, syncLocal));
-$("next").addEventListener("click", event => browseBusy(event.currentTarget, () => load(true)));
+bindToolbarAction("refresh", refresh, true);
+bindToolbarAction("next", () => load(true), true);
+bindToolbarAction("sync", syncLocal);
 $("close-detail").addEventListener("click", () => closeDetail(true));
 $("dialog-close").addEventListener("click", dismissDialog);
 $("dialog-cancel").addEventListener("click", dismissDialog);
@@ -372,9 +361,9 @@ $("form-dialog").addEventListener("keydown", event => {
   if (event.isComposing && (event.key === "Enter" || event.key === "Escape")) event.preventDefault();
 });
 $("form-dialog").addEventListener("cancel", event => { event.preventDefault(); dismissDialog(); });
-$("submit-local").addEventListener("click", event => workspaceBusy(event.currentTarget, () => submitCurrentDirectory(app)));
+bindToolbarAction("submit-local", () => submitCurrentDirectory(app));
 $("workspace-location").addEventListener("click", () => selectWorkspace(app));
-$("init-bundle").addEventListener("click", event => workspaceBusy(event.currentTarget, () => initBundle(app)));
+bindToolbarAction("init-bundle", () => initBundle(app));
 $("edit-tags").addEventListener("click", () => editTags(app, state.selectedFile));
 $("purge-all").addEventListener("click", () => purge(app));
 $("account").addEventListener("click", () => switchAccount(app));

@@ -80,13 +80,17 @@ impl Layout {
     }
 }
 
-pub fn lock_file(path: &Path) -> Result<File> {
-    let lock = OpenOptions::new()
+pub(super) fn open_lock(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(path)?;
+        .open(path)
+}
+
+pub fn lock_file(path: &Path) -> Result<File> {
+    let lock = open_lock(path)?;
     match lock.try_lock() {
         Ok(()) => Ok(lock),
         Err(TryLockError::WouldBlock) => Err(Error::LocalConflict(
@@ -148,9 +152,22 @@ pub fn stamp(path: &Path) -> Result<Stamp> {
 }
 
 pub fn read_small(path: &Path) -> Result<Vec<u8>> {
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags, open};
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        File::from(open(path, flags, Mode::empty()).map_err(io::Error::from)?)
+    };
+    #[cfg(not(unix))]
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(invalid(format!(
+            "metadata must be a regular file: {}",
+            path.display()
+        )));
+    }
     let mut data = Vec::new();
-    File::open(path)?
-        .take(METADATA_LIMIT as u64 + 1)
+    file.take(METADATA_LIMIT as u64 + 1)
         .read_to_end(&mut data)?;
     if data.len() > METADATA_LIMIT {
         return Err(invalid(format!(

@@ -20,6 +20,57 @@ def bundle(a, b):
 
 
 class ScopedSync(ServerCase):
+    def test_directory_sync_rejects_sibling_paths_before_applying_a_listing(self):
+        t = self.zxs
+        scope, sibling = "/disk1/Docs", "/disk1/Docs-other"
+        first, last, missing = [self.create(scope, name)["container"] for name in ("a.txt", "z.txt", "missing.txt")]
+        outside = self.create(sibling, "outside.txt")["container"]
+        mode, payloads = None, []
+
+        def wrong_scope(request, response, data):
+            if mode and request.path.endswith("/payload"):
+                payloads.append(request.path)
+            if mode == "folders" and request.path.startswith("/folders?") and "recursive=true" in request.path:
+                reply = {"folders": [{"folder": sibling}]}
+            elif mode == "containers" and request.path.startswith("/containers?folder="):
+                if "&cursor=" in request.path:
+                    reply = json.loads(data)
+                    reply["containers"].append(outside)
+                else:
+                    reply = t.http("GET", request.path + "&limit=1", 200)[0]
+            else:
+                return True
+            content = json.dumps(reply).encode()
+            request.send_response(response.status)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(content)))
+            request.end_headers()
+            request.wfile.write(content)
+            return False
+
+        selected = t.b / "disk1/Docs"
+        with proxy_requests(t.port, wrong_scope) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            mode = "folders"
+            self.assertIsNone(t.cli(t.b, "sync", "--folder", scope, expected=1))
+            self.assertFalse(selected.exists())
+            self.assertFalse((t.b / "disk1/Docs-other").exists())
+            mode = None
+            t.cli(t.b, "checkout", missing["container_id"])
+            t.http("DELETE", "/containers/" + missing["container_id"], 200)
+            mode = "containers"
+            report = t.cli(t.b, "sync", "--folder", scope, expected=1)
+        self.assertTrue(report["inventory_incomplete"])
+        self.assertEqual((report["updated"], report["remote_missing"]), (1, []))
+        issue, = report["issues"]
+        self.assertEqual(issue["path"], scope)
+        self.assertEqual(payloads, [f"/containers/{first['container_id']}/versions/1/payload"])
+        self.assertTrue((selected / first["name"]).is_file())
+        self.assertFalse((selected / last["name"]).exists())
+        self.assertFalse((t.b / "disk1/Docs-other").exists())
+        rows = {row["container_id"]: row for row in t.cli(t.b, "status")["entries"]}
+        self.assertFalse(rows[missing["container_id"]]["remote_missing"])
+
     def test_directory_sync_only_checks_manifests_for_the_scope_and_custom_destinations(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

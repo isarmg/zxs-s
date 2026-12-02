@@ -9,7 +9,9 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use crate::{
     domain::{EntryKind, Error, LocalPath, Member, Result, Stamp, invalid},
-    store::layout::{IGNORE_FILE, WORKSPACE_DIR, exact_entry, kind, move_new, read_small},
+    store::layout::{
+        IGNORE_FILE, WORKSPACE_DIR, exact_entry, kind, move_new, read_small, sync_directory,
+    },
 };
 
 pub struct Rules(Gitignore, blake3::Hash);
@@ -55,13 +57,17 @@ impl Rules {
     }
 
     pub fn ignores(&self, path: &LocalPath, is_dir: bool) -> bool {
-        if path.as_str() == IGNORE_FILE || path.is_root() {
+        if self.0.num_ignores() == 0 || path.is_root() {
             return false;
         }
-        self.0.matched(Path::new(path.as_str()), is_dir).is_ignore()
-            || path
-                .parent()
-                .is_some_and(|parent| self.ignores(&parent, true))
+        let path = Path::new(path.as_str());
+        path.ancestors()
+            .take_while(|ancestor| !ancestor.as_os_str().is_empty())
+            .any(|ancestor| self.ignores_entry(ancestor, is_dir || ancestor != path))
+    }
+
+    fn ignores_entry(&self, path: &Path, is_dir: bool) -> bool {
+        path != Path::new(IGNORE_FILE) && self.0.matched(path, is_dir).is_ignore()
     }
 }
 
@@ -78,6 +84,7 @@ pub fn init_bundle(root: &Path, destination: &Path) -> Result<()> {
     file.write_all(b"# Gitignore syntax. Only these rules control the zxs-s bundle.\n.git/\n.zxs/\ntarget/\nnode_modules/\n.DS_Store\n")?;
     file.sync_all()?;
     drop(file);
+    sync_directory(root)?;
     if root != destination {
         move_new(root, destination)?;
     }
@@ -167,22 +174,17 @@ fn scan(
             }
             continue;
         }
-        let Some(name) = raw_name.to_str() else {
-            if !raw_name.as_encoded_bytes().contains(&b'\\') && raw_ignored() {
-                continue;
-            }
-            return Err(invalid("invalid_name: bundle path is not UTF-8"));
-        };
-        let relative = match current.child(name) {
+        let relative = raw_name
+            .to_str()
+            .ok_or_else(|| invalid("invalid_name: bundle path is not UTF-8"))
+            .and_then(|name| current.child(name));
+        let relative = match relative {
             Ok(path) => path,
-            Err(error) => {
-                if !name.contains('\\') && raw_ignored() {
-                    continue;
-                }
-                return Err(error);
-            }
+            Err(_) if !raw_name.as_encoded_bytes().contains(&b'\\') && raw_ignored() => continue,
+            Err(error) => return Err(error),
         };
-        if rules.ignores(&relative, file_type.is_dir()) {
+        // The scan only descends into included directories.
+        if rules.ignores_entry(Path::new(relative.as_str()), file_type.is_dir()) {
             continue;
         }
         let source = entry.path();

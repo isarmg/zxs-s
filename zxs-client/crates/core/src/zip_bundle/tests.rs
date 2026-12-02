@@ -77,7 +77,7 @@ fn bundle_is_deterministic_and_honors_only_the_manifest() -> Result<()> {
     fs::create_dir(&root)?;
     fs::create_dir(root.join("ignored"))?;
     fs::create_dir(root.join("empty"))?;
-    let rules = b"ignored/\n*.tmp\n!keep.tmp\n";
+    let rules = b".zxsignore\nignored/\n!ignored/one.txt\n*.tmp\n!keep.tmp\n";
     fs::write(root.join(".zxsignore"), rules)?;
     fs::write(root.join(".gitignore"), "visible.txt\n")?;
     fs::write(root.join("ignored/one.txt"), "ignore this")?;
@@ -174,6 +174,38 @@ fn pack_rejects_over_budget_before_writing_an_archive() -> Result<()> {
     let mut exact = super::SizeBudget { limit: 2, used: 0 };
     exact.include(2)?;
     assert!(exact.include(1).is_err());
+    Ok(())
+}
+
+#[test]
+fn pack_rejects_a_scanned_directory_replaced_by_a_file() -> Result<()> {
+    let scratch = TempDir::create(&std::env::temp_dir())?;
+    let root = scratch.child("source");
+    fs::create_dir(&root)?;
+    fs::write(root.join(".zxsignore"), b"")?;
+    let changed = root.join("notes");
+    fs::create_dir(&changed)?;
+    let members = required_members(&root)?;
+    fs::remove_dir(&changed)?;
+    fs::write(&changed, b"new local notes")?;
+    assert!(matches!(
+        pack(&members, &scratch.child("archive.zip"), blake3::hash(b"")),
+        Err(Error::LocalConflict(_))
+    ));
+    assert_eq!(fs::read(changed)?, b"new local notes");
+    Ok(())
+}
+
+#[test]
+fn a_directory_entry_with_file_contents_is_not_silently_extracted_as_empty() -> Result<()> {
+    let scratch = TempDir::create(&std::env::temp_dir())?;
+    let archive = scratch.child("notes.zip");
+    let mut writer = ZipWriter::new(File::create(&archive)?);
+    writer.start_file(".zxsignore", SimpleFileOptions::default())?;
+    writer.start_file("drafts/", SimpleFileOptions::default())?;
+    writer.write_all(b"written as a directory by mistake")?;
+    writer.finish()?;
+    assert!(matches!(Bundle::open(&archive), Err(Error::Invalid(_))));
     Ok(())
 }
 
@@ -583,6 +615,7 @@ fn backup_checks_a_directory_replacement_before_moving_local_members() -> Result
     let draft = root.join("Draft/sub/notes.txt");
     fs::write(&private, b"ignored contents")?;
     fs::write(&draft, b"local draft")?;
+    let with_draft = required_snapshot(&root)?;
 
     let archive = stage.child("incoming.zip");
     let mut zip = ZipWriter::new(File::create(&archive)?);
@@ -598,17 +631,19 @@ fn backup_checks_a_directory_replacement_before_moving_local_members() -> Result
     zip.finish()?;
     let mut bundle = Bundle::open(&archive)?.ok_or_else(|| invalid("expected a test bundle"))?;
 
-    assert!(matches!(
-        plan_bundle(
-            &root,
-            &stage.child("rejected"),
-            &mut bundle,
-            Some(&previous),
-            true,
-            None
-        ),
-        Err(Error::LocalConflict(_))
-    ));
+    for (name, snapshot) in [("untracked", &previous), ("tracked", &with_draft)] {
+        assert!(matches!(
+            plan_bundle(
+                &root,
+                &stage.child(name),
+                &mut bundle,
+                Some(snapshot),
+                true,
+                None
+            ),
+            Err(Error::LocalConflict(_))
+        ));
+    }
     assert_eq!(fs::read(&private)?, b"ignored contents");
     assert_eq!(fs::read(&draft)?, b"local draft");
     assert_eq!(fs::read(root.join("shared.txt"))?, b"first version");

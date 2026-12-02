@@ -63,7 +63,7 @@ export function action(text, job, { variant = "ghost", glyph, iconOnly = false, 
     node.dataset.busyKey = busyKey;
     if (pending.has(busyKey)) setBusy(node, true);
   }
-  node.addEventListener("click", () => busy(node, job, inDialog));
+  node.addEventListener("click", () => busy(node, () => job(node), inDialog));
   return node;
 }
 
@@ -114,18 +114,19 @@ export function bytes(value) {
 }
 
 let noticeTimer;
-export function show(message, failed = false) {
+export function show(message, kind = "success") {
   const notice = $("notice");
   clearTimeout(noticeTimer);
   notice.hidden = !message;
-  notice.toggleAttribute("data-error", failed);
+  if (kind === "success") notice.removeAttribute("data-error");
+  else notice.setAttribute("data-error", kind);
   if (!message) { notice.replaceChildren(); return; }
   notice.replaceChildren(
-    icon(failed ? "error" : "check"),
+    icon(kind === "success" ? "check" : "error"),
     create("p", message),
     action("关闭提示", () => show(""), { glyph: "close", iconOnly: true }),
   );
-  noticeTimer = setTimeout(() => { notice.hidden = true; }, failed ? 8000 : 3500);
+  if (kind !== "partial") noticeTimer = setTimeout(() => { notice.hidden = true; }, kind === "error" ? 8000 : 3500);
 }
 
 export function field(name, label, options = {}) {
@@ -146,7 +147,7 @@ function inlineError(message) {
 
 function reportDialogFailure(title, message, version) {
   if (version === dialogVersion && $("form-dialog").open) inlineError(message);
-  else if (dismissedDialogVersion === version) show(title + "失败：" + message, true);
+  else if (dismissedDialogVersion === version) show(title + "失败：" + message, "error");
 }
 
 export function report(message, version = dialogVersion) {

@@ -14,7 +14,7 @@ export function setTarget(current, keepNotice = false) {
   target = { key: current, recoveredFrom: keepNotice ? target : null, tagSaves: new Map() };
   closeDialog();
   $("transfers").replaceChildren();
-  if (!keepNotice || $("notice").hasAttribute("data-error")) show("");
+  if (!keepNotice || $("notice").getAttribute("data-error") === "error") show("");
   return true;
 }
 
@@ -40,13 +40,13 @@ const showsFileFolders = (app, ...folders) => folders.includes(app.state.folder)
   Boolean($("search").value || $("filters").elements.tag.value);
 const transferLabels = {
   checkout: "检出", commit: "提交", commit_directory: "提交目录", sync: "同步",
-  move_folder: "移动目录", restore: "还原", patch: "更新文件",
+  restore: "还原", patch: "更新文件",
 };
 export function api(action, args = {}, expectedTarget = target, { recoverAfterCurrentDialog = false } = {}) {
   const label = action === "patch" && !changesFilePath(args.patch) ? null : transferLabels[action];
   const version = getDialogVersion();
   const send = id => post("/api", { action, ...args }, id, expectedTarget?.key);
-  return (label ? withTransfer(label, send) : send(null)).catch(async error => {
+  return (label ? withTransfer(label, send, action !== "restore" && action !== "patch") : send(null)).catch(async error => {
     const recoveryDialog = recoverAfterCurrentDialog ? getDialogVersion() : version;
     const current = () => expectedTarget === target && canReportDialog(recoveryDialog);
     if (error.status === 401 && action !== "login" && action !== "session" && current()) {
@@ -58,9 +58,10 @@ export function api(action, args = {}, expectedTarget = target, { recoverAfterCu
 
 async function update(app, action, args, shouldRefresh = () => true, refreshMissing = () => true) {
   const origin = target;
-  const result = await api(action, args).catch(async error => {
+  const recoverAfterCurrentDialog = action === "recycle" || action === "move_folder" || args.recursive;
+  const result = await api(action, args, origin, { recoverAfterCurrentDialog }).catch(async error => {
     if (origin === target && error.status === 404 && refreshMissing() &&
-        ((app.state.view === "files" && ["patch", "recycle", "move_folder"].includes(action)) ||
+        ((app.state.view === "files" && ["patch", "recycle", "move_folder", "delete_folder"].includes(action)) ||
          (app.state.view === "recycle" && args.id && ["restore", "purge"].includes(action)) ||
          (app.state.view === "workspace" && ["checkout", "commit", "sync_delete"].includes(action)))) {
       await app.load(false, null);
@@ -152,7 +153,36 @@ export function selectWorkspace(app) {
   });
 }
 
-export function moveFolder(app, from) {
+function confirmedInBackground(app, button, label, path, run) {
+  closeDialog();
+  const origin = target, version = getDialogVersion(), { browseVersion, selectionVersion } = app.state;
+  const here = () => target === origin && version === getDialogVersion() && browseVersion === app.state.browseVersion &&
+    selectionVersion === app.state.selectionVersion;
+  return busy(button, async () => {
+    try { await withTransfer(label + " · " + path, () => run(here, origin), false); }
+    catch (error) {
+      if (target !== origin) return;
+      if (here()) dialog(label + "失败", [create("p", path)], { warning: error.message, dismiss: "关闭" });
+      else show(label + "失败 · " + path + "。" + error.message, "error");
+    }
+  });
+}
+
+async function updateFolder(app, args, here) {
+  const source = args.from ?? args.folder;
+  const destination = args.from && `${args.folder}/${args.name}`;
+  const affects = () => {
+    const { view, folder } = app.state;
+    if (view !== "files") return view === "workspace" || !destination;
+    if (showsFileFolders(app, source.slice(0, source.lastIndexOf("/")), source, destination)) return true;
+    if (folder.startsWith(source + "/")) return true;
+    return destination && (folder.startsWith(destination + "/") || destination.startsWith(folder + "/"));
+  };
+  const result = await update(app, destination ? "move_folder" : "delete_folder", args, affects, affects);
+  return showPathUpdate(result, here, destination ? "移动" : "回收");
+}
+
+export function moveFolder(app, from, button) {
   const slash = from.lastIndexOf("/");
   const name = from.slice(slash + 1);
   const folder = from.slice(0, slash) || "/";
@@ -162,18 +192,23 @@ export function moveFolder(app, from) {
     label: "保存", submit: async (form, isOpen) => {
       const args = { from, name: form.get("name"), folder: form.get("folder") };
       if (args.name === name && args.folder === folder) return;
-      return showPathUpdate(await update(app, "move_folder", args, () => app.state.view !== "recycle"), isOpen, "移动");
+      const move = here => updateFolder(app, args, here);
+      return from.split("/")[1] === args.folder.split("/")[1] ? move(isOpen)
+        : confirmedInBackground(app, button, "移动目录", from, move);
     },
   });
 }
 
-export function deleteFolder(app, folder) {
+export function deleteFolder(app, folder, button) {
   dialog("删除文件夹", [create("p", folder),
     field("recursive", "逐项回收目录内的文件并删除空目录。中途停止时，已回收的文件保留在回收站。", { type: "checkbox" }),
   ], {
     label: "删除", danger: true,
-    submit: async (form, isOpen) => showPathUpdate(
-      await update(app, "delete_folder", { folder, recursive: form.has("recursive") }), isOpen, "回收"),
+    submit: (form, isOpen) => {
+      const recursive = form.has("recursive");
+      const remove = here => updateFolder(app, { folder, recursive }, here);
+      return recursive ? confirmedInBackground(app, button, "回收目录", folder, remove) : remove(isOpen);
+    },
   });
 }
 
@@ -219,7 +254,7 @@ async function purgeSelection(app, ids, origin, version) {
   if (target !== origin || !canReportOwnDialog(version)) return;
   const message = failure ? `已彻底删除 ${purged} 项，剩余 ${remaining} 项未确认。${failure.message}` : `已彻底删除 ${purged} 项。`;
   if (failure && version === getDialogVersion()) dialog("清理未完成", [create("p", message)], { dismiss: "关闭" });
-  else show(message, Boolean(failure));
+  else show(message, failure ? "error" : "success");
 }
 
 export function connect(app, server = app.state.server) {
@@ -292,12 +327,25 @@ function showPathUpdate(result, isOpen, verb) {
     const details = [...(failure ? [failure] : []), ...issues].map(issue => issue.path + " — " + issue.reason);
     if (tree) details.unshift(message);
     if (isOpen()) dialog(title, details.map(text => create("p", text)), { dismiss: "关闭" });
-    else show(tree ? details.join(" ") : title + "。", Boolean(failure));
+    else show(tree ? details.join(" ") : title + "。", failure ? "partial" : "success");
   }
   return recoverAfterReport(result);
 }
 
-export function pruneHistory(app, id, versions) {
+async function pruneWhenAvailable(id, prune, origin) {
+  let delay = 250;
+  while (origin === target) {
+    try { return await api("prune", { id, prune }, origin, { recoverAfterCurrentDialog: true }); }
+    catch (error) { if (error.status !== 409 || error.reason !== "container_busy") throw error; }
+    await new Promise(resolve => setTimeout(resolve, delay));
+    delay = Math.min(2000, delay * 2);
+  }
+}
+
+export function pruneHistory(app, id, versions, button) {
+  const file = app.state.selectedFile;
+  if (file?.container_id !== id) return;
+  const path = file.folder + "/" + file.name;
   const first = versions[0].version, latest = versions.at(-1).version;
   const choice = field("boundary", "版本号或保留版数", { type: "number", required: true, min: 1, value: latest });
   const count = field("count", "按保留版数计算", { type: "checkbox" });
@@ -305,19 +353,18 @@ export function pruneHistory(app, id, versions) {
     const value = Number(form.get("boundary"));
     const boundary = form.has("count") ? latest + 1 - value : value;
     if (!Number.isInteger(boundary) || boundary <= first || boundary > latest) throw new Error("请输入有效的保留范围。");
-    dialog("确认裁剪历史", [create("p", `永久删除 v${first}–v${boundary - 1}，保留 v${boundary}–v${latest}。`)], {
-      label: "永久删除", danger: true, submit: async () => {
-        const origin = target;
-        await api("prune", { id, prune: { first_retained_version: boundary,
-          expected_first_retained_version: first, expected_latest_version: latest } }, origin).catch(async error => {
-          if (origin === target && error.status === 404 && app.state.view === "files") await app.load(false, null);
-          if (error.reason === "version_changed") throw new Error("服务器上的历史已变化，请关闭窗口并刷新后重新选择。");
+    dialog("确认裁剪历史", [create("p", path, "meta"), create("p", `永久删除 v${first}–v${boundary - 1}，保留 v${boundary}–v${latest}。`)], {
+      label: "永久删除", danger: true, submit: () => confirmedInBackground(app, button, "裁剪历史", path, async (_here, origin) => {
+        await pruneWhenAvailable(id, { first_retained_version: boundary,
+          expected_first_retained_version: first, expected_latest_version: latest }, origin).catch(async error => {
+          if (origin === target && error.status === 404 && app.state.view === "files" && showsFileFolders(app, file.folder)) await app.load(false, null);
+          if (error.reason === "version_changed") throw new Error("服务器上的历史已变化，请刷新后重新选择。");
           throw error;
         });
         if (origin !== target) return;
         show("历史版本已裁剪，本地文件已保留。");
         if (app.state.selectedFile?.container_id === id) await app.detail(id, false, false, null, { background: true }).catch(() => {});
-      },
+      }),
     });
   } });
 }
@@ -344,15 +391,15 @@ export function editTags(app, container) {
   } });
 }
 
-export function recycleFile(app, { container_id: id, folder, name, latest_version }) {
+export function recycleFile(app, { container_id: id, folder, name, latest_version }, button) {
   const expected_path = `${folder}/${name}`;
   dialog("移入回收站", [create("p", `「${expected_path}」（v${latest_version}）将移入回收站，可从回收站还原。`)], {
-    label: "移入回收站", danger: true, submit: async () => {
+    label: "移入回收站", danger: true, submit: () => confirmedInBackground(app, button, "移入回收站", expected_path, async () => {
       const affectsView = () => app.state.view !== "files" || showsFileFolders(app, folder);
       if (!await update(app, "recycle", { id, expected_path, expected_version: latest_version }, affectsView, affectsView)) return;
       if (app.state.selectedFile?.container_id === id) app.closeDetail();
       show("已移入回收站。");
-    },
+    }),
   });
 }
 

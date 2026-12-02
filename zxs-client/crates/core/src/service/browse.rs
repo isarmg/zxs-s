@@ -194,19 +194,13 @@ impl Workspace {
         let paths = track_paths
             .iter()
             .chain(checkouts.iter().map(|entry| &entry.path));
-        let (parents, tracked) = tracked_paths(paths.clone());
-        let mut entries: BTreeMap<_, _> = paths
-            .filter_map(|path| {
-                let child = direct_child(directory, path)?;
-                (&child != path).then(|| (child.key(), directory_entry(child, false)))
-            })
+        let (parents, tracked) = tracked_paths(paths);
+        let direct = |path: &LocalPath| path.parent().as_ref() == Some(directory);
+        let mut entries: BTreeMap<_, _> = parents
+            .iter()
+            .filter(|path| direct(path))
+            .map(|path| (path.key(), directory_entry(path.clone(), false)))
             .collect();
-
-        let key = directory.key();
-        let at_level = |path: &LocalPath| {
-            (directory.is_root() && path.is_root())
-                || path.parent().is_some_and(|parent| parent.key() == key)
-        };
         let tracks = self.db.child_tracks(directory)?;
         let (tracked_status, mut links, mut warnings) =
             inspect::status(self, &tracks, checkouts, (directory, false))?;
@@ -225,10 +219,26 @@ impl Workspace {
         }
         for status in tracked_status
             .into_iter()
-            .filter(|status| at_level(&status.path) && visible(status))
+            .filter(|status| {
+                visible(status)
+                    && (direct(&status.path) || directory.is_root() && status.path.is_root())
+            })
             .chain(scan.entries)
         {
-            entries.insert(status.path.key(), self.entry(status)?);
+            let local_kind = match status.state {
+                FileState::Missing => None,
+                _ if status.path.is_root() => Some(EntryKind::Directory),
+                _ => scan.local_kinds.remove(&status.path),
+            };
+            let can_submit = !status.remote_missing && !matches!(status.state, FileState::Clean);
+            entries.insert(
+                status.path.key(),
+                WorkspaceEntry {
+                    status,
+                    local_kind,
+                    can_submit,
+                },
+            );
         }
         warnings.extend(scan.invalid_locations);
         let mut entries: Vec<_> = entries.into_values().collect();
@@ -252,20 +262,6 @@ impl Workspace {
             .into_iter()
             .collect()
     }
-
-    fn entry(&self, status: Status) -> Result<WorkspaceEntry> {
-        let local_kind = if matches!(status.state, FileState::Missing) {
-            None
-        } else {
-            kind(&self.layout.path(&status.path)?)?
-        };
-        let can_submit = !status.remote_missing && !matches!(status.state, FileState::Clean);
-        Ok(WorkspaceEntry {
-            status,
-            local_kind,
-            can_submit,
-        })
-    }
 }
 
 fn directory_entry(child: LocalPath, can_submit: bool) -> WorkspaceEntry {
@@ -281,18 +277,18 @@ fn visible(status: &Status) -> bool {
 }
 
 pub(super) fn contains(directory: &LocalPath, path: &LocalPath) -> bool {
-    directory.is_root() || directory.key() == path.key() || direct_child(directory, path).is_some()
+    directory == path || path.below(directory)
 }
 
 fn tracked_paths<'a>(
     paths: impl Iterator<Item = &'a LocalPath>,
-) -> (HashSet<String>, HashSet<String>) {
+) -> (HashSet<LocalPath>, HashSet<LocalPath>) {
     let mut parents = HashSet::new();
     let mut tracked = HashSet::new();
     for path in paths {
-        tracked.insert(path.key());
+        tracked.insert(path.clone());
         for ancestor in std::iter::successors(path.parent(), LocalPath::parent) {
-            if !parents.insert(ancestor.key()) {
+            if !parents.insert(ancestor) {
                 break;
             }
         }
@@ -315,28 +311,20 @@ fn local_entry(
     name: &std::ffi::OsStr,
     file_type: fs::FileType,
 ) -> Option<DirectoryEntry> {
-    let name = name.to_str()?;
-    let kind = if file_type.is_file() {
-        EntryKind::File
-    } else if file_type.is_dir() {
-        EntryKind::Directory
-    } else {
-        return None;
-    };
-    let path = directory.child(name).ok()?;
-    Some(DirectoryEntry { path, kind })
+    Some(DirectoryEntry {
+        path: directory.child(name.to_str()?).ok()?,
+        kind: local_kind(file_type)?,
+    })
 }
 
-fn direct_child(directory: &LocalPath, path: &LocalPath) -> Option<LocalPath> {
-    let key = directory.key();
-    let mut child = path.clone();
-    while let Some(parent) = child.parent() {
-        if parent.key() == key {
-            return Some(child);
-        }
-        child = parent;
+fn local_kind(file_type: fs::FileType) -> Option<EntryKind> {
+    if file_type.is_file() {
+        Some(EntryKind::File)
+    } else if file_type.is_dir() {
+        Some(EntryKind::Directory)
+    } else {
+        None
     }
-    None
 }
 
 pub(super) fn untracked(path: LocalPath, bundle: bool) -> Status {

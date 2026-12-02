@@ -185,7 +185,7 @@ class ContainerPublication(ServerCase):
                 self.assertTrue((t.path(first) / "v000002/first").is_file())
                 busy = t.prune(cid, 1, 1, 1, status=409)
                 self.assertEqual(busy["code"], "conflict")
-                self.assertNotIn("reason", busy)
+                self.assertEqual(busy["reason"], "container_busy")
                 # Neither root can be a container path or block a whole disk during preflight.
                 for container, claimed, status, code in [
                     (others[0], "/disk1", 409, "path_changed"),

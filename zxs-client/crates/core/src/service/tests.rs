@@ -102,6 +102,22 @@ fn workspace_listing_keeps_missing_tracked_paths_reachable() -> Result<()> {
 }
 
 #[test]
+fn workspace_listing_retains_the_directory_type_for_a_root_record() -> Result<()> {
+    let temporary = TempDir::create(&std::env::temp_dir())?;
+    let root = temporary.child("workspace");
+    fs::create_dir(&root)?;
+    let workspace = Workspace::open(&root)?;
+    workspace
+        .db
+        .save_track(&fixture_track(".", Snapshot::File(stamp(&root)?))?, None)?;
+    let rows = change_rows(&workspace, ".")?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status.path.as_str(), ".");
+    assert_eq!(rows[0].local_kind, Some(EntryKind::Directory));
+    Ok(())
+}
+
+#[test]
 fn workspace_search_skips_paths_with_combining_marks() -> Result<()> {
     let temporary = TempDir::create(&std::env::temp_dir())?;
     let root = temporary.child("workspace");
@@ -333,6 +349,25 @@ fn interrupted_bundle_checkout_can_list_partial_local_contents() -> Result<()> {
         workspace.scan_directory(&path, ScanPurpose::Commit),
         Err(super::Error::Invalid(message)) if message == "请在工作区打开该目录包并提交"
     ));
+    #[cfg(unix)]
+    {
+        let saved = temporary.child("saved");
+        fs::rename(&target, &saved)?;
+        std::os::unix::fs::symlink(&saved, &target)?;
+        fs::write(root.join("disk0/sibling.txt"), b"sibling")?;
+        let changes = serde_json::to_value(workspace.browse(Path::new("disk0"))?)?;
+        assert_eq!(
+            changes["symlink_warnings"],
+            serde_json::json!(["disk0/recover"])
+        );
+        let rows = change_rows(&workspace, "disk0")?;
+        assert_eq!(rows.len(), 2);
+        assert!(matches!(rows[0].status.state, FileState::Interrupted));
+        assert_eq!(rows[0].local_kind, None);
+        assert_eq!(rows[1].status.path.as_str(), "disk0/sibling.txt");
+        fs::remove_file(&target)?;
+        fs::rename(&saved, &target)?;
+    }
     assert!(workspace.untrack(Path::new("disk0/RECOVER"), None).is_err());
     assert_eq!(workspace.db.all_checkouts()?.len(), 1);
     workspace.untrack(Path::new("disk0/recover"), None)?;
