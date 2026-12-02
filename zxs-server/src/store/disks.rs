@@ -180,8 +180,8 @@ impl Store {
         Ok(disks)
     }
 
-    pub fn recycle_targets(&self) -> Result<RecycleTargets> {
-        let mut targets = Vec::new();
+    pub fn recycle_target(&self, bytes: u64) -> Result<DiskName> {
+        let mut best = None;
         for disk in &self.paths.recycle_disks {
             if self.check_online_disk(DiskKind::Recycle, disk).is_err() {
                 continue;
@@ -189,23 +189,15 @@ impl Store {
             let path = self.paths.disk_root(DiskKind::Recycle, &disk.name);
             let stats = rustix::fs::statvfs(&path).map_err(io::Error::from)?;
             let free = stats.f_bavail.saturating_mul(stats.f_frsize);
-            targets.push((disk.name.clone(), free));
+            if best.is_none_or(|(_, most)| free >= most) {
+                best = Some((&disk.name, free));
+            }
         }
-        Ok(RecycleTargets(targets))
-    }
-}
-
-pub struct RecycleTargets(Vec<(DiskName, u64)>);
-
-impl RecycleTargets {
-    pub fn select(&mut self, bytes: u64) -> Result<DiskName> {
-        let (disk, free) = self
-            .0
-            .iter_mut()
-            .max_by_key(|(_, free)| *free)
-            .ok_or(Error::RecycleOffline)?;
-        *free = free.checked_sub(bytes).ok_or(Error::RecycleFull)?;
-        Ok(disk.clone())
+        let (name, free) = best.ok_or(Error::RecycleOffline)?;
+        if free < bytes {
+            return Err(Error::RecycleFull);
+        }
+        Ok(name.clone())
     }
 }
 
@@ -213,20 +205,20 @@ impl RecycleTargets {
 mod tests {
     use crate::test_support::{TestDir, prepare_disk};
 
-    use super::{DiskName, Error, RecycleTargets, Result, fs};
+    use super::{Error, Result, fs};
 
     #[test]
-    fn recycle_selects_the_most_space_and_accounts_for_prior_allocations() -> Result<()> {
-        let first = DiskName::parse("rec1")?;
-        let second = DiskName::parse("rec2")?;
-        let mut targets = RecycleTargets(vec![(first.clone(), 50), (second.clone(), 80)]);
-        assert!(matches!(targets.select(81), Err(Error::RecycleFull)));
-        assert_eq!(targets.select(40)?, second);
-        assert_eq!(targets.select(45)?, first);
-        assert_eq!(targets.select(40)?, second);
-        assert!(matches!(targets.select(6), Err(Error::RecycleFull)));
+    fn recycle_distinguishes_insufficient_space_from_no_online_disk() -> Result<()> {
+        let root = TestDir::create()?;
+        let store = root.store()?;
+        assert_eq!(store.recycle_target(1)?.as_str(), "rec1");
         assert!(matches!(
-            RecycleTargets(Vec::new()).select(0),
+            store.recycle_target(u64::MAX),
+            Err(Error::RecycleFull)
+        ));
+        fs::rename(&store.paths.recycle, root.0.join("offline"))?;
+        assert!(matches!(
+            store.recycle_target(0),
             Err(Error::RecycleOffline)
         ));
         Ok(())

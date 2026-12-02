@@ -2,8 +2,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zxs_core::{
     Catalog, ContainerId, FileName, Filter, FolderMove, FolderPath, Patch, Profile, Prune,
-    RecycleFilter, RecycleId, Remote, Restore, Result, TransferObserver, Workspace, invalid,
-    select_workspace,
+    RecycleFilter, RecycleId, Remote, Restore, Result, TransferObserver, VersionNum, Workspace,
+    invalid, select_workspace,
 };
 
 use super::{
@@ -57,6 +57,8 @@ enum Action {
     },
     Recycle {
         id: ContainerId,
+        expected_version: VersionNum,
+        expected_path: FolderPath,
     },
     Restore {
         id: RecycleId,
@@ -220,22 +222,26 @@ fn with_remote(remote: &Remote, root: &Path, action: Action) -> Result<Value> {
         }
         Action::MoveFolder { from, folder, name } => {
             let to = folder.child(&name)?;
-            let (moved, report) = Workspace::move_folder(root, remote, &FolderMove { from, to })?;
-            Ok(json!({
-                "folder": moved.folder,
-                "issues": report.issues,
-                "password_rejected": report.password_rejected,
-            }))
+            let (folder, report) = Workspace::move_folder(root, remote, &FolderMove { from, to })?;
+            Ok(crate::folder_receipt(&folder, &report))
         }
         Action::Patch { id, patch } => {
             let (container, report) = Workspace::patch_file(root, remote, &id, &patch)?;
             Ok(json!({ "container": container, "issues": report.issues }))
         }
-        Action::Recycle { id } => serialize(remote.recycle_file(&id, None)?),
+        Action::Recycle {
+            id,
+            expected_version,
+            expected_path,
+        } => serialize(remote.recycle_file(&id, Some(expected_version), Some(&expected_path))?),
         Action::RecycleIds => serialize(remote.recycle_ids()?),
         Action::Purge { id } => serialize(remote.purge(&id)?),
         Action::DeleteFolder { folder, recursive } => {
-            serialize(remote.delete_folder(&folder, recursive)?)
+            let (folder, report) = remote.delete_folder(&folder, recursive)?;
+            if !recursive {
+                return serialize(folder);
+            }
+            Ok(crate::folder_receipt(&folder, &report))
         }
         Action::Restore { id, patch } => {
             Ok(json!({ "container": remote.restore(&id, &patch)?, "issues": [] }))

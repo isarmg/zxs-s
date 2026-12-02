@@ -27,8 +27,6 @@ pub enum Error {
     TargetOccupied(String),
     #[error("the folder is not empty")]
     FolderNotEmpty,
-    #[error("{0}")]
-    FolderMoving(String),
     #[error("storage requires recovery to complete this request")]
     Recovery,
     #[error("registered disk {0} is unavailable")]

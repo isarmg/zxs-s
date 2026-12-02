@@ -8,7 +8,7 @@ use crate::{
 };
 
 use super::{
-    Change, Container, ContainerId, ContainerPage, Detail, Error, File, Filter, Patch,
+    Change, Container, ContainerId, ContainerPage, Detail, Error, File, Filter, FolderPath, Patch,
     RecycleFilter, RecycleId, RecycleInfo, RecyclePage, Recycled, Resource, ResourceGuard, Restore,
     Result, State, Store, TxId, Version, VersionNum, hex, invalid, new_tx_id, now,
     publication::{Staged, finish_publication},
@@ -86,7 +86,6 @@ impl State {
         container.tags = patch.tags.map_or(container.tags, sort_tags);
         self.available((&container.folder, &container.name), Some(&previous))?;
         let tx_id = new_tx_id()?;
-        let write = self.writes.admit(&tx_id, &[&movement.from, &movement.to])?;
         if previous == container {
             return Ok(previous);
         }
@@ -95,14 +94,15 @@ impl State {
         }
         if previous.folder.disk()? == container.folder.disk()? {
             let result = self.transact_patch(&tx_id, previous, container, false);
-            return finish_publication((guard, write), result);
+            return finish_publication(guard, result);
         }
+        let write = self.writes.admit(id)?;
         drop(guard);
         container.id = super::new_container_id()?;
         let mut staged = Staged::new(write, None);
         let prepared = self
             .store
-            .prepare_move(&movement, &tx_id, &mut staged.stages, |copied| {
+            .prepare_move(&movement, &tx_id, &mut staged.stage, |copied| {
                 Store::prepare_copy(copied, &self.indexed_history(&previous)?, &container.id)
             });
         self.publish(staged, &patch_resources(id, &movement), || {
@@ -157,28 +157,43 @@ impl State {
         Ok((container, self.transact(tx_id, &change)?))
     }
 
-    pub fn recycle(&self, id: &ContainerId, expected: Option<VersionNum>) -> Result<Recycled> {
+    pub fn recycle(
+        &self,
+        id: &ContainerId,
+        expected: Option<VersionNum>,
+        expected_path: Option<&FolderPath>,
+    ) -> Result<Recycled> {
         let tx_id = new_tx_id()?;
         let (history, path, write) = {
             let (container, _guard) = self.locked_container(id)?;
+            let path = container.folder.child(&container.name)?;
+            if expected_path.is_some_and(|expected| expected != &path) {
+                return Err(Error::PathChanged(format!(
+                    "container path changed to {path}"
+                )));
+            }
             if let Some(expected) = expected {
                 check_expected(container.latest_version, expected)?;
             }
-            let path = container.folder.child(&container.name)?;
-            let write = self.writes.admit(&tx_id, &[&path])?;
-            (self.db.frozen_history(container)?, path, write)
+            let write = self.writes.admit(id)?;
+            (self.db.history(container)?, path, write)
         };
         let container = &history.container;
         self.store.paths.data_disk(&container.folder)?;
-        let recycle_disk = self
-            .store
-            .recycle_targets()?
-            .select(history.payload_size())?;
-        let entry = recycle_entry(now(), container, recycle_disk)?;
+        let entry = Recycled {
+            recycle: RecycleInfo {
+                recycle_id: RecycleId::parse(hex(random::<16>()?))?,
+                recycled_at: now(),
+            },
+            container: container.into(),
+            recycle_disk: self.store.recycle_target(history.payload_size())?,
+        };
         let staged = Staged::new(
             write,
-            self.store
-                .stage(DiskKind::Recycle, &entry.recycle_disk, &tx_id)?,
+            Some(
+                self.store
+                    .stage(DiskKind::Recycle, &entry.recycle_disk, &tx_id)?,
+            ),
         );
         let prepared = self.store.prepare_archive(&tx_id, &entry, &history);
         let recycle_id = entry.recycle.recycle_id.clone();
@@ -192,7 +207,7 @@ impl State {
             prepared?;
             let change = Change::Recycle {
                 source: path.clone(),
-                entries: vec![entry.clone()],
+                entry: entry.clone(),
             };
             let cleanup = self.transact(&tx_id, &change)?;
             Ok((entry, cleanup))
@@ -213,31 +228,29 @@ impl State {
             Resource::Container(&id),
             Resource::Path(&path),
         ];
-        let write = {
+        {
             let _guard = self.lock_resources(&keys)?;
             self.db.recycled(recycle_id)?;
             self.available((&container.folder, &container.name), None)?;
-            self.writes.admit(&tx_id, &[&path])?
-        };
+        }
         let disk = self.store.paths.data_disk(&container.folder)?;
-        let mut staged = Staged::new(write, None);
-        let versions = self
+        let (stage, versions) = self
             .store
             .stage(DiskKind::Data, &disk, &tx_id)
             .and_then(|stage| {
-                staged.stages = Some(stage);
-                self.store.prepare_restore(
+                let versions = self.store.prepare_restore(
                     &entry,
                     &self.store.paths.staged_tree(&disk, &tx_id),
                     &container,
-                )
+                )?;
+                Ok((stage, versions))
             })
             .or_else(|error| {
                 let _guard = self.lock_resources(&[Resource::Archive(recycle_id)])?;
                 self.db.recycled(recycle_id)?;
                 Err(error)
             })?;
-        self.publish(staged, &keys, || {
+        self.publish(stage, &keys, || {
             self.db.recycled(recycle_id)?;
             self.available((&container.folder, &container.name), None)?;
             container.latest_blake3 = versions.last().map(|version| version.blake3.clone());
@@ -266,19 +279,4 @@ fn patch_resources<'a>(id: &'a ContainerId, movement: &'a FolderMove) -> [Resour
         Resource::Path(&movement.from),
         Resource::Path(&movement.to),
     ]
-}
-
-pub(super) fn recycle_entry(
-    at: u64,
-    c: &Container,
-    recycle_disk: crate::domain::DiskName,
-) -> Result<Recycled> {
-    Ok(Recycled {
-        recycle: RecycleInfo {
-            recycle_id: RecycleId::parse(hex(random::<16>()?))?,
-            recycled_at: at,
-        },
-        container: c.into(),
-        recycle_disk,
-    })
 }

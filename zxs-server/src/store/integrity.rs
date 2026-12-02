@@ -1,8 +1,7 @@
 use std::{fs::File, io::Read, path::Path};
 
 use crate::domain::{
-    BUFFER, ContainerId, ContainerMeta, Detail, DiskName, Error, Recycled, Result, Version,
-    invalid, sort_tags, update_hash,
+    BUFFER, ContainerId, ContainerMeta, Detail, Error, Result, Version, update_hash,
 };
 
 use super::{
@@ -13,30 +12,6 @@ use super::{
 impl Store {
     pub fn verify_versions(path: &Path) -> Result<usize> {
         Ok(verified_versions(path, &container_meta(path)?, None)?.len())
-    }
-
-    pub fn verify_archive(&self, disk: &DiskName, batch: &Path) -> Result<usize> {
-        let (entry, meta) = self.archive_entry(disk, batch)?;
-        let path = batch.join(entry.container.name.as_str());
-        Ok(verified_versions(&path, &meta, None)?.len())
-    }
-
-    pub fn archive_snapshot(&self, disk: &DiskName, batch: &Path) -> Result<Recycled> {
-        let (mut entry, meta) = self.archive_entry(disk, batch)?;
-        let path = batch.join(entry.container.name.as_str());
-        let versions = read_versions(&path, &meta)?;
-        entry.container.tags = sort_tags(entry.container.tags);
-        entry.container.latest_blake3 = versions.last().map(|version| version.blake3.clone());
-        Ok(entry)
-    }
-
-    fn archive_entry(&self, disk: &DiskName, batch: &Path) -> Result<(Recycled, ContainerMeta)> {
-        let (entry, meta) = Self::read_recycled(disk, batch)
-            .map_err(|error| invalid(format!("{}: {error}", batch.display())))?;
-        if self.paths.recycled_entry(&entry) != batch {
-            return Err(Error::IncompleteHistory(batch.into()));
-        }
-        Ok((entry, meta))
     }
 
     // Rewrite identity only on a verified staged copy; recycle keeps the original ID.

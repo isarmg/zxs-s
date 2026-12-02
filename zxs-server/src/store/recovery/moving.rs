@@ -44,16 +44,6 @@ impl Store {
         }
     }
 
-    pub(super) fn install_move(
-        &self,
-        from: &FolderPath,
-        to: &FolderPath,
-        tx: &TxId,
-    ) -> Result<PathBuf> {
-        self.publish_staged_tree(to, tx)?;
-        self.detach_source(from, tx)
-    }
-
     pub(super) fn publish_staged_tree(&self, to: &FolderPath, tx: &TxId) -> Result<()> {
         let staged = self.paths.staged_tree(&self.paths.data_disk(to)?, tx);
         rename_into(&staged, &self.paths.folder(to))

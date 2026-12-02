@@ -16,13 +16,14 @@ use serde::{Deserialize, Serialize};
 use super::{
     DiskKind, Layout, Store,
     fs_ops::{
-        atomic_json, entries, mkdir, mkdir_new, read_json, remove_empty_folder, remove_file,
-        remove_tree_if_present, rename, rename_into, rename_noreplace, sync, write_staged_json,
+        atomic_json, container_meta, entries, mkdir, mkdir_new, read_json, remove_empty_folder,
+        remove_file, remove_tree_if_present, rename, rename_into, rename_noreplace, sync,
+        write_staged_json,
     },
 };
 use crate::domain::{
     Change, Commit, Container, ContainerId, ContainerMeta, DiskId, DiskName, Error, FileName,
-    FolderPath, RecycleId, Result, TxId, VersionNum, invalid,
+    RecycleId, Result, TxId, VersionNum, invalid,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -139,20 +140,14 @@ impl Store {
                 add(Data, &detail.container.folder.disk()?)?;
                 add(Recycle, &entry.recycle_disk)?;
             }
-            Change::CreateFolder { folder } | Change::DeleteFolder { folder } => {
-                add(Data, &folder.disk()?)?;
-            }
-            Change::Recycle { source, entries } => {
+            Change::CreateFolder { folder }
+            | Change::DeleteFolder { folder }
+            | Change::MoveFolder { from: folder, .. } => add(Data, &folder.disk()?)?,
+            Change::Recycle { source, entry } => {
                 add(Data, &source.disk()?)?;
-                for entry in entries {
-                    add(Recycle, &entry.recycle_disk)?;
-                }
+                add(Recycle, &entry.recycle_disk)?;
             }
             Change::Prune { container, .. } => add(Data, &container.folder.disk()?)?,
-            Change::MoveFolder { from, to, .. } => {
-                add(Data, &from.disk()?)?;
-                add(Data, &to.disk()?)?;
-            }
             Change::Purge(entry) => add(Recycle, &entry.recycle_disk)?,
         }
         Ok(disks)
@@ -193,7 +188,7 @@ impl Store {
                 container,
                 staged,
             } => self.patch(previous, container, tx, *staged)?,
-            Change::Recycle { source, entries } => Some(self.apply_archives(source, tx, entries)?),
+            Change::Recycle { source, entry } => Some(self.apply_archive(source, tx, entry)?),
             Change::Restore { detail, entry } => {
                 Some(self.install_restore(&detail.container, entry, tx)?)
             }
@@ -202,17 +197,9 @@ impl Store {
                 mkdir_new(&self.paths.folder(folder))?;
                 None
             }
-            Change::MoveFolder {
-                from,
-                to,
-                replacements,
-            } => {
-                if replacements.is_some() {
-                    Some(self.install_move(from, to, tx)?)
-                } else {
-                    self.move_folder(from, to)?;
-                    None
-                }
+            Change::MoveFolder { from, to } => {
+                rename_into(&self.paths.folder(from), &self.paths.folder(to))?;
+                None
             }
             Change::DeleteFolder { folder } => {
                 remove_empty_folder(&self.paths.folder(folder))?;
@@ -284,7 +271,8 @@ impl Store {
         if staged {
             let from = previous.folder.child(&previous.name)?;
             let to = container.folder.child(&container.name)?;
-            return Ok(Some(self.install_move(&from, &to, tx)?));
+            self.publish_staged_tree(&to, tx)?;
+            return Ok(Some(self.detach_source(&from, tx)?));
         }
         let source = self.paths.container(previous);
         let target = self.paths.container(container);
@@ -294,10 +282,6 @@ impl Store {
             rename_into(&source, &target)?;
         }
         Ok(None)
-    }
-
-    fn move_folder(&self, from: &FolderPath, to: &FolderPath) -> Result<()> {
-        rename_into(&self.paths.folder(from), &self.paths.folder(to))
     }
 }
 
@@ -310,7 +294,7 @@ fn entry_exists(path: &Path) -> Result<bool> {
 }
 
 fn require_container(path: &Path, id: &ContainerId) -> Result<ContainerMeta> {
-    let container: ContainerMeta = read_json(&Layout::metadata(path))?;
+    let container = container_meta(path)?;
     if &container.id != id {
         return Err(Error::Recovery);
     }

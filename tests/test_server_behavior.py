@@ -17,7 +17,51 @@ from smoke import EMPTY_HASH, PASSWORD, SERVER, context_connection, open_databas
 
 
 class ServerBehavior(ServerCase):
-    def test_cross_disk_folder_move_allows_registered_names_that_differ_only_in_case(self):
+    def test_prune_rejects_an_inflight_copy_of_the_same_history(self):
+        import fcntl
+        import os
+        import signal
+        from threading import Event
+
+        t = self.zxs
+        idle = self.create("/disk1", "idle.txt", b"old")["container"]["container_id"]
+        self.append(idle, 1, b"new")
+        for method in ("PATCH", "DELETE"):
+            with self.subTest(method=method):
+                name = method.lower() + ".txt"
+                first = self.create("/disk1", name, b"first")
+                cid = first["container"]["container_id"]
+                second = self.append(cid, 1, b"second")["version"]
+                route = f"/containers/{cid}"
+                move = {"expected_path": f"/disk1/{name}", "folder": "/disk2"}
+                content = t.path(first["container"]) / "v000001" / name
+                copying = Event()
+                previous = signal.signal(signal.SIGIO, lambda *_: copying.set())
+                try:
+                    with ThreadPoolExecutor(max_workers=1) as pool, content.open("rb") as lease:
+                        fcntl.fcntl(lease, fcntl.F_SETOWN, os.getpid())
+                        try:
+                            fcntl.fcntl(lease, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+                        except OSError as error:
+                            self.skipTest(f"test filesystem does not support file leases: {error}")
+                        try:
+                            pending = pool.submit(t.http, method, route, 200, move if method == "PATCH" else None)
+                            self.assertTrue(copying.wait(timeout=5), "operation did not reach the source copy")
+                            self.assertEqual(t.prune(cid, 2, 2, 1, status=409)["code"], "conflict")
+                            self.assertEqual(t.prune(idle, 2, 2, 1), b"")
+                        finally:
+                            fcntl.fcntl(lease, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                        result, _ = pending.result(timeout=5)
+                finally:
+                    signal.signal(signal.SIGIO, previous)
+                if method == "DELETE":
+                    rid = result["recycle"]["recycle_id"]
+                    result, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk2"})
+                target = result["container_id"]
+                self.assertEqual(self.detail(target)["versions"], [first["version"], second])
+                self.assertEqual(t.http("GET", f"/containers/{target}/versions/1/payload", 200)[0], b"first")
+
+    def test_cross_disk_container_move_distinguishes_registered_names_that_differ_only_in_case(self):
         t = self.zxs
         other = t.data / "DISK1"
         if other.exists():
@@ -29,7 +73,11 @@ class ServerBehavior(ServerCase):
         t.start()
         t.login_session()
         old = self.create("/disk1/folder", "original.txt", b"body")["container"]["container_id"]
-        t.http("PATCH", "/folders", 200, {"from": "/disk1/folder", "to": "/DISK1/folder"})
+        error, _ = t.http("PATCH", "/folders", 400, {"from": "/disk1/folder", "to": "/DISK1/folder"})
+        self.assertEqual(error["code"], "invalid_request")
+        t.make_folders("/DISK1/folder")
+        t.http("PATCH", f"/containers/{old}", 200,
+               {"expected_path": "/disk1/folder/original.txt", "folder": "/DISK1/folder"})
         item, = self.listing(folder="/DISK1/folder")["containers"]
         self.assertNotEqual(item["container_id"], old)
         self.assertEqual(t.http("GET", f"/containers/{item['container_id']}/versions/1/payload", 200)[0], b"body")
@@ -773,10 +821,10 @@ class ServerBehavior(ServerCase):
             current = target
         self.assertEqual(t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0], b"protected bytes")
 
-    def test_invalid_folder_requests_do_not_freeze_an_active_upload(self):
+    def test_invalid_folder_requests_do_not_interrupt_an_active_upload(self):
         t = self.zxs
         source = "/disk1/Uploads"
-        occupied = "/disk2/Occupied"
+        occupied = "/disk1/Occupied"
         first = self.create(source, "clip.mp4", b"original")
         cid = first["container"]["container_id"]
         path = f"/containers/{cid}"
@@ -795,9 +843,9 @@ class ServerBehavior(ServerCase):
             conflict, _ = t.http("PATCH", "/folders", 409, {"from": source, "to": occupied})
             self.assertEqual(conflict["message"], f"folder already exists as {occupied}")
             different = source.lower()
-            missing, _ = t.http("PATCH", "/folders", 404, {"from": different, "to": "/disk2/Unused"})
+            missing, _ = t.http("PATCH", "/folders", 404, {"from": different, "to": "/disk1/Unused"})
             self.assertEqual(missing["message"], "folder not found")
-            missing, _ = t.http("DELETE", f"/folders?folder={different}&recursive=true", 404)
+            missing, _ = t.http("DELETE", f"/folders?folder={different}", 404)
             self.assertEqual(missing["message"], "folder not found")
             t.http("POST", "/folders", 201, {"folder": source + "/New"})
             upload.send(body[5:])
@@ -810,84 +858,74 @@ class ServerBehavior(ServerCase):
     def test_folder_move_conflict_leaves_both_trees_and_can_be_retried(self):
         t = self.zxs
         original = self.create("/disk1/Source/Nested", "note.txt", b"source")["container"]
-        occupant = self.create("/disk2/Target", "note.txt", b"destination")["container"]
+        occupant = self.create("/disk1/Target", "note.txt", b"destination")["container"]
         t.make_folders("/disk1/Source/Empty/Child")
-        move = {"from": "/disk1/Source", "to": "/disk2/Target"}
+        move = {"from": "/disk1/Source", "to": "/disk1/Target"}
         t.http("PATCH", "/folders", 409, move)
         self.assertEqual(self.detail(original["container_id"])["container"], original)
         self.assertEqual(self.detail(occupant["container_id"])["container"], occupant)
         self.assertTrue((t.data / "disk1/Source/Empty/Child").is_dir())
         self.assertEqual((t.path(original) / "v000001/note.txt").read_bytes(), b"source")
         self.assertEqual((t.path(occupant) / "v000001/note.txt").read_bytes(), b"destination")
-        self.assertEqual(list((t.data / "disk2/.zxs/staging").iterdir()), [])
-        t.http("PATCH", "/folders", 200, move | {"to": "/disk2/Moved"})
+        self.assertEqual(list((t.data / "disk1/.zxs/staging").iterdir()), [])
+        t.http("PATCH", "/folders", 200, move | {"to": "/disk1/Moved"})
         self.assertFalse((t.data / "disk1/Source").exists())
-        self.assertTrue((t.data / "disk2/Moved/Empty/Child").is_dir())
-        t.http("GET", f"/containers/{original['container_id']}", 404)
-        (moved,) = self.listing(folder="/disk2/Moved/Nested")["containers"]
-        self.assertNotEqual(moved["container_id"], original["container_id"])
+        self.assertTrue((t.data / "disk1/Moved/Empty/Child").is_dir())
+        (moved,) = self.listing(folder="/disk1/Moved/Nested")["containers"]
+        self.assertEqual(moved["container_id"], original["container_id"])
         self.assertEqual((moved["folder"], moved["latest_blake3"]),
-                         ("/disk2/Moved/Nested", original["latest_blake3"]))
+                         ("/disk1/Moved/Nested", original["latest_blake3"]))
         self.assertEqual((t.path(moved) / "v000001/note.txt").read_bytes(), b"source")
         self.assertEqual((t.path(occupant) / "v000001/note.txt").read_bytes(), b"destination")
 
-    def test_cross_disk_folder_move_checks_empty_descendants_before_publication(self):
+    def test_bulk_tree_writes_are_rejected_without_changing_either_disk(self):
         t = self.zxs
         source = "/disk1/Source"
-        move = {"from": source, "to": "/disk2/Moved"}
+        target = "/disk2/Moved"
         original = self.create(source, "note.txt", b"source")["container"]
         t.make_folders(source + "/Empty")
-        root = t.data / "disk1/Source"
-
-        held = root.rename(t.root / "original-tree")
-        root.symlink_to(held, target_is_directory=True)
-        error, _ = t.http("PATCH", "/folders", 409, move)
-        self.assertEqual(error["reason"], "target_occupied")
-        self.assertTrue(root.is_symlink())
-        root.unlink()
-        t.http("PATCH", "/folders", 404, move)
-        held.rename(root)
-
-        (root / "Unindexed").mkdir()
-        error, _ = t.http("PATCH", "/folders", 409, move)
-        self.assertIn("folder missing from index", error["message"])
-        self.assertTrue((root / "Unindexed").is_dir())
-        (root / "Unindexed").rmdir()
-
-        (root / "Empty").rmdir()
-        error, _ = t.http("PATCH", "/folders", 409, move)
-        self.assertIn("folder missing from disk", error["message"])
+        for method, route, body in (
+            ("PATCH", "/folders", {"from": source, "to": target}),
+            ("DELETE", f"/folders?folder={source}&recursive=true", None),
+            ("DELETE", f"/folders?folder={source}/Empty&recursive=false", None),
+        ):
+            with self.subTest(route=route):
+                error, _ = t.http(method, route, 400, body)
+                self.assertEqual(error["code"], "invalid_request")
+        self.assertEqual(t.http("GET", f"/folders?folder={source}&recursive=true", 200)[0]["folders"],
+                         [{"folder": source + "/Empty"}])
         self.assertEqual(self.detail(original["container_id"])["container"], original)
         self.assertEqual((t.path(original) / "v000001/note.txt").read_bytes(), b"source")
         self.assertFalse((t.data / "disk2/Moved").exists())
         self.assertEqual(list((t.data / "disk2/.zxs/staging").iterdir()), [])
         self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
-
-        (root / "Empty").mkdir()
-        t.http("PATCH", "/folders", 200, move)
-        self.assertTrue((t.data / "disk2/Moved/Empty").is_dir())
-
-    def test_directory_operations_preserve_a_tree_with_an_unindexed_container(self):
-        t = self.zxs
-        folder = "/disk1/Source"
-        indexed = self.create(folder + "/Nested", "note.txt", b"saved original")["container"]
-        extra = t.data / "disk1/Source/from-backup.txt"
-        copytree(t.path(indexed), extra)
-        meta_path = extra / ".zxs"
-        metadata = json.loads(meta_path.read_bytes())
-        metadata["container_id"] = "f" * 32
-        meta_path.write_text(json.dumps(metadata), encoding="utf-8")
-
-        move = {"from": folder, "to": "/disk2/Moved"}
-        moved, _ = t.http("PATCH", "/folders", 409, move)
-        recycled, _ = t.http("DELETE", f"/folders?folder={folder}&recursive=true", 409)
-        for error in (moved, recycled):
-            self.assertIn("container missing from index", error["message"])
-            self.assertIn(extra.name, error["message"])
-        self.assertEqual((extra / "v000001/note.txt").read_bytes(), b"saved original")
-        self.assertEqual((t.path(indexed) / "v000001/note.txt").read_bytes(), b"saved original")
-        self.assertFalse((t.data / "disk2/Moved").exists())
         self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
+
+    def test_recycling_snapshot_rejects_relocated_or_newer_file_without_side_effects(self):
+        t = self.zxs
+        first = self.create("/disk1/Source", "notes.txt", b"first", tags=("keep",))
+        cid = first["container"]["container_id"]
+        route = f"/containers/{cid}"
+        source = "/disk1/Source/notes.txt"
+        current = "/disk1/Source/renamed.txt"
+        t.http("PATCH", route, 200, {"expected_path": source, "name": "renamed.txt"})
+        second = self.append(cid, 1, b"latest")
+        for params, reason in [
+            ({"expected_path": source}, "path_changed"),
+            ({"expected_path": source, "expected_version": 1}, "path_changed"),
+            ({"expected_path": current, "expected_version": 1}, "version_changed"),
+        ]:
+            with self.subTest(params=params):
+                error, _ = t.http("DELETE", route + "?" + urlencode(params), 409)
+                self.assertEqual(error["reason"], reason)
+        self.assertEqual(self.detail(cid), {"container": second["container"],
+                                           "versions": [first["version"], second["version"]]})
+        self.assertEqual(t.http("GET", route + "/versions/2/payload", 200)[0], b"latest")
+        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
+        self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
+        entry, _ = t.http("DELETE", route + "?" + urlencode({"expected_path": current, "expected_version": 2}), 200)
+        self.assertEqual(entry["container"]["container_id"], cid)
+        self.assertEqual(entry["container"]["latest_version"], 2)
 
     def test_container_move_rejects_occupied_disk_path_before_journaling(self):
         t = self.zxs
@@ -964,7 +1002,7 @@ class ServerBehavior(ServerCase):
         t = self.zxs
         for disk in ("disk1", "disk2"):
             with self.subTest(disk=disk):
-                source = f"/disk1/Source-{disk}"
+                source = f"/{disk}/Source"
                 original = self.create(source + "/Nested", "note.txt", b"source content")["container"]
                 cid = original["container_id"]
                 target = f"/{disk}/Target"
@@ -988,11 +1026,7 @@ class ServerBehavior(ServerCase):
                 self.assertFalse((t.data / source.lstrip("/")).exists())
                 (moved,) = self.listing(folder=target + "/Nested")["containers"]
                 new_id = moved["container_id"]
-                if disk == "disk1":
-                    self.assertEqual(new_id, cid)
-                else:
-                    self.assertNotEqual(new_id, cid)
-                    t.http("GET", f"/containers/{cid}", 404)
+                self.assertEqual(new_id, cid)
                 self.assertEqual(moved["folder"], target + "/Nested")
                 self.assertEqual(t.http("GET", f"/containers/{new_id}/versions/1/payload", 200)[0],
                                  b"source content")
@@ -1052,7 +1086,7 @@ class ServerBehavior(ServerCase):
             ("POST", "/containers", b"new", upload_headers({"folder": missing, "name": "new.txt"})),
             ("PATCH", f"/containers/{cid}", {"expected_path": "/disk1/source/original.txt",
                                                "folder": missing}, {}),
-            ("PATCH", "/folders", {"from": "/disk1/source", "to": leaf}, {}),
+            ("PATCH", "/folders", {"from": "/disk1/source", "to": "/disk1/missing/child"}, {}),
             ("POST", restore, {"folder": missing}, {}),
         )
         for method, target, body, headers in requests:
@@ -1265,10 +1299,11 @@ class ServerBehavior(ServerCase):
         t.login_session()
         expected = {"code": "recycle_storage_offline", "message": "no recycle disk is online"}
         self.assertEqual(t.http("DELETE", path, 507)[0], expected)
-        self.assertEqual(t.http("DELETE", "/folders?folder=/disk1/Docs&recursive=true", 507)[0], expected)
+        self.assertEqual(t.http("DELETE", "/folders?folder=/disk1/Docs", 409)[0]["reason"], "folder_not_empty")
         self.assertEqual(self.detail(cid)["versions"], [commit["version"]])
         self.assertEqual(t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0], b"original")
-        t.http("DELETE", "/folders?folder=/disk1/Empty&recursive=true", 200)
+        t.http("DELETE", "/folders?folder=/disk1/Empty/Nested", 200)
+        t.http("DELETE", "/folders?folder=/disk1/Empty", 200)
         self.assertFalse((t.data / "disk1/Empty").exists())
         self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
         t.stop()
@@ -1279,7 +1314,7 @@ class ServerBehavior(ServerCase):
         self.assertEqual(archived["container"]["container_id"], cid)
         self.assertEqual((t.archived(archived) / "note.txt/v000001/note.txt").read_bytes(), b"original")
 
-    def test_empty_tree_recycle_scans_the_source_without_probing_recycle_disks(self):
+    def test_empty_folder_delete_checks_disk_contents_without_probing_recycle_disks(self):
         t = self.zxs
         kept = self.create("/disk1", "kept.txt", b"original")["container"]
         t.make_folders("/disk1/Empty/Nested")
@@ -1288,14 +1323,15 @@ class ServerBehavior(ServerCase):
         copytree(t.path(kept), backup)
         t.recycle.rename(t.root / "detached-recycle")
 
-        request = "/folders?folder=/disk1/Empty&recursive=true"
+        request = "/folders?folder=/disk1/Empty/Nested"
         conflict, _ = t.http("DELETE", request, 409)
-        self.assertIn("container missing from index", conflict["message"])
+        self.assertEqual(conflict["reason"], "folder_not_empty")
         self.assertEqual((backup / "v000001/kept.txt").read_bytes(), b"original")
         backup.rename(t.root / "saved-backup")
         with (t.root / "server.log").open("rb") as log:
             log.seek(0, 2)
             t.http("DELETE", request, 200)
+            t.http("DELETE", "/folders?folder=/disk1/Empty", 200)
             self.assertNotIn(b"disk is unavailable", log.read())
             failure, _ = t.http("DELETE", f"/containers/{kept['container_id']}", 507)
             self.assertEqual(failure["code"], "recycle_storage_offline")
@@ -1363,7 +1399,7 @@ class ServerBehavior(ServerCase):
         restored = t.http("POST", url, 200, {"folder": "/disk2"})[0]
         self.assertEqual(restored["latest_blake3"], source["latest_blake3"])
 
-    def test_blocked_single_purge_allows_unrelated_writes_and_recursive_recycling(self):
+    def test_blocked_single_purge_allows_unrelated_writes_and_recycling(self):
         import fcntl
         import os
         import signal
@@ -1372,7 +1408,7 @@ class ServerBehavior(ServerCase):
         t = self.zxs
         ids = [self.create("/disk1", name, b"v1")["container"]["container_id"]
                for name in ("archived.txt", "active.txt")]
-        self.create("/disk1/Incoming", "incoming.txt", b"incoming")
+        cid = self.create("/disk1/Incoming", "incoming.txt", b"incoming")["container"]["container_id"]
         archived, _ = t.http("DELETE", f"/containers/{ids[0]}", 200)
         reading = Event()
         previous = signal.signal(signal.SIGIO, lambda *_: reading.set())
@@ -1387,11 +1423,11 @@ class ServerBehavior(ServerCase):
                     item = f"/recycle/{archived['recycle']['recycle_id']}"
                     purge = pool.submit(t.http, "DELETE", item, 200)
                     self.assertTrue(reading.wait(timeout=5), "purge did not open the archive")
-                    incoming = pool.submit(t.http, "DELETE", "/folders?folder=/disk1/Incoming&recursive=true", 200)
+                    incoming = pool.submit(t.http, "DELETE", f"/containers/{cid}", 200)
                     self.assertEqual(self.append(ids[1], 1, b"v2")["version"]["version"], 2)
                     payload = f"/containers/{ids[1]}/versions/2/payload"
                     self.assertEqual(t.http("GET", payload, 200)[0], b"v2")
-                    self.assertEqual(incoming.result(timeout=5)[0]["folder"], "/disk1/Incoming")
+                    self.assertEqual(incoming.result(timeout=5)[0]["container"]["container_id"], cid)
                 finally:
                     fcntl.fcntl(meta, fcntl.F_SETLEASE, fcntl.F_UNLCK)
                 self.assertEqual(purge.result()[0]["purged"], 1)
@@ -1662,21 +1698,19 @@ class ServerBehavior(ServerCase):
         self.assertEqual(t.http("GET", f"/containers/{other['container_id']}/versions/1/payload", 200)[0],
                          b"available")
 
-    def test_same_disk_move_and_recursive_recycle_check_the_physical_source(self):
+    def test_same_disk_move_and_empty_delete_check_the_physical_source(self):
         t = self.zxs
         folder = "/disk1/Source"
         t.make_folders(folder)
         source = t.data / "disk1/Source"
         saved = source.rename(t.root / "saved-source")
         move = {"from": folder, "to": "/disk1/Moved"}
-        recycle = f"/folders?folder={folder}&recursive=true"
-        requests = (("PATCH", "/folders", move), ("DELETE", recycle, None))
-        for method, route, body in requests:
-            error, _ = t.http(method, route, 404, body)
-            self.assertEqual(error["code"], "not_found")
+        remove = f"/folders?folder={folder}"
+        error, _ = t.http("PATCH", "/folders", 404, move)
+        self.assertEqual(error["code"], "not_found")
 
         source.write_bytes(b"ordinary file")
-        for method, route, body in requests:
+        for method, route, body in (("PATCH", "/folders", move), ("DELETE", remove, None)):
             error, _ = t.http(method, route, 409, body)
             self.assertEqual(error["reason"], "target_occupied")
         self.assertEqual(source.read_bytes(), b"ordinary file")
@@ -1687,17 +1721,18 @@ class ServerBehavior(ServerCase):
         saved.rename(source)
         t.http("PATCH", "/folders", 200, move)
 
-    def test_folder_tree_operations_reject_a_detached_source_before_scanning(self):
+    def test_folder_operations_reject_a_detached_source_disk(self):
         t = self.zxs
         original = self.create("/disk1/source", "original.txt", b"original")["container"]
+        t.make_folders("/disk1/empty")
         disk = t.data / "disk1"
         detached = disk.rename(t.root / "detached-disk")
 
-        failed, _ = t.http("PATCH", "/folders", 503, {"from": "/disk1/source", "to": "/disk2/moved"})
+        failed, _ = t.http("PATCH", "/folders", 503, {"from": "/disk1/source", "to": "/disk1/moved"})
         self.assertEqual(failed["code"], "disk_unavailable")
-        failed, _ = t.http("DELETE", "/folders?folder=/disk1/source&recursive=true", 503)
+        failed, _ = t.http("DELETE", "/folders?folder=/disk1/empty", 503)
         self.assertEqual(failed["code"], "disk_unavailable")
-        self.assertFalse((t.data / "disk2/moved").exists())
+        self.assertFalse((detached / "moved").exists())
         self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
         self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
         t.http("POST", "/folders", 201, {"folder": "/disk2/working"})
@@ -1706,25 +1741,64 @@ class ServerBehavior(ServerCase):
         cid = original["container_id"]
         self.assertEqual(t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0], b"original")
 
-    def test_append_with_disk_index_version_disagreement_leaves_no_marker(self):
+    def test_append_with_invalid_disk_version_boundaries_leaves_no_marker(self):
         t = self.zxs
         created = self.create("/disk1", "pointer.txt", b"original")["container"]
         cid = created["container_id"]
         formal = t.path(created)
         pointer = formal / ".zxs"
         old = pointer.read_bytes()
-        incorrect = json.loads(old)
-        incorrect["latest_version"] = 2
-        pointer.write_text(json.dumps(incorrect), encoding="utf-8")
-
-        t.http("POST", f"/containers/{cid}/versions", 503, b"new",
-               upload_headers({"expected_version": 1, "expected_path": "/disk1/pointer.txt"}))
-        self.assertEqual(json.loads(pointer.read_bytes()), incorrect)
-        self.assertFalse((formal / "v000002").exists())
-        self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
+        for field, status in [("latest_version", 503), ("first_retained_version", 500)]:
+            with self.subTest(field=field):
+                t.stop()
+                incorrect = json.loads(old) | {field: 2}
+                pointer.write_text(json.dumps(incorrect), encoding="utf-8")
+                t.start()
+                t.login_session()
+                error, _ = t.http("POST", f"/containers/{cid}/versions", status, b"new",
+                                  upload_headers({"expected_version": 1, "expected_path": "/disk1/pointer.txt"}))
+                self.assertEqual(error["code"], "recovery_required" if status == 503 else "internal")
+                self.assertEqual(json.loads(pointer.read_bytes()), incorrect)
+                self.assertEqual((formal / "v000001/pointer.txt").read_bytes(), b"original")
+                self.assertFalse((formal / "v000002").exists())
+                self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
         t.http("POST", "/folders", 201, {"folder": "/disk2/working"})
         pointer.write_bytes(old)
         self.assertEqual(self.append(cid, 1, b"new")["version"]["version"], 2)
+
+    def test_mismatched_index_version_number_cannot_serve_another_revision(self):
+        t = self.zxs
+        first = self.create("/disk1", "revision.txt", b"first")
+        cid = first["container"]["container_id"]
+        self.append(cid, 1, b"second")
+        detail = self.detail(cid)
+        route = f"/containers/{cid}"
+        path = t.path(first["container"])
+        index = t.data / ".zxs/index.sqlite"
+        t.stop()
+        with open_database(index) as db:
+            original, wrong = [row[0] for row in db.execute(
+                "SELECT data FROM versions WHERE id=? ORDER BY version", (cid,))]
+            db.execute("UPDATE versions SET data=? WHERE id=? AND version=1", (wrong, cid))
+        t.start()
+        t.login_session()
+        bad, _ = t.http("GET", route + "/versions/1/payload", 500)
+        self.assertEqual(bad["code"], "internal")
+        self.assertEqual(t.http("HEAD", route + "/versions/1/payload", 500)[0], b"")
+        self.assertEqual(t.http("GET", route, 500)[0]["code"], "internal")
+        self.assertEqual(t.http("GET", route + "/versions/2/payload", 200)[0], b"second")
+        self.assertEqual(t.http("GET", route + "/versions/3/payload", 404)[0]["message"], "version not found")
+        self.assertEqual((path / "v000001/revision.txt").read_bytes(), b"first")
+        self.assertEqual((path / "v000002/revision.txt").read_bytes(), b"second")
+        t.stop()
+        with open_database(index) as db:
+            self.assertEqual(db.execute("SELECT data FROM versions WHERE id=? AND version=1", (cid,)).fetchone(),
+                             (wrong,))
+            db.execute("UPDATE versions SET data=? WHERE id=? AND version=1", (original, cid))
+        t.start()
+        t.login_session()
+        self.assertEqual(self.detail(cid), detail)
+        self.assertEqual(t.http("GET", route + "/versions/1/payload", 200)[0], b"first")
 
     def test_failed_pointer_write_removes_partial_staging_before_journaling(self):
         from functools import partial
@@ -1998,7 +2072,7 @@ class ServerBehavior(ServerCase):
                               ("latest_blake3", 0), ("data", 0)])
             data, = db.execute("SELECT data FROM containers WHERE id=?", (cid,)).fetchone()
             self.assertNotIn("container_id", json.loads(data))
-        t.http("PATCH", "/folders", 200, {"from": "/disk1/Work", "to": "/disk2/Moved"})
+        t.http("PATCH", f"/containers/{cid}", 200, {"expected_path": "/disk1/Work/history.txt", "folder": "/disk2"})
         moved, = self.listing(folder="/disk2", recursive="true", tag="project")["containers"]
         new_id = moved["container_id"]
         self.assertNotEqual(new_id, cid)

@@ -5,11 +5,11 @@ use zeroize::Zeroizing;
 
 use super::{
     Arc, AxState, Blake3Hash, ContainerId, HeaderMap, Json, Path, QueryInput, RecycleId, Response,
-    Result, ResultJson, Shared, StatusCode, VersionNum, blocking, blocking_change, checked,
-    checked_query, header, input_error, invalid, token,
+    Result, ResultJson, Shared, StatusCode, VersionNum, blocking, checked, checked_query, header,
+    input_error, invalid, token,
 };
 use crate::{
-    domain::{Commit, Container, Patch, Prune, Recycled, Restore},
+    domain::{Commit, Container, FolderPath, Patch, Prune, Recycled, Restore},
     service::{UploadHeaders, UploadIntent},
 };
 
@@ -23,6 +23,7 @@ pub struct Login {
 #[serde(deny_unknown_fields)]
 pub struct RecycleGuard {
     expected_version: Option<VersionNum>,
+    expected_path: Option<FolderPath>,
 }
 
 pub async fn login(
@@ -59,7 +60,7 @@ pub async fn prune(
     body: ResultJson<Prune>,
 ) -> Result<StatusCode> {
     let request = checked(body)?;
-    blocking_change(state, true, move |state| state.prune(&id, request)).await?;
+    blocking(move || state.prune(&id, request)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -69,7 +70,7 @@ pub async fn recycle(
     guard: QueryInput<RecycleGuard>,
 ) -> Result<Json<Recycled>> {
     let guard = checked_query(guard)?;
-    blocking(move || state.recycle(&id, guard.expected_version))
+    blocking(move || state.recycle(&id, guard.expected_version, guard.expected_path.as_ref()))
         .await
         .map(Json)
 }

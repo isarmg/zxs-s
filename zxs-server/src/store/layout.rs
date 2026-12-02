@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::domain::{
-    Container, DiskName, FileName, FolderPath, RecycleInfo, Recycled, Result, TxId, Version,
+    Container, DiskName, FileName, FolderPath, RecycleId, Recycled, Result, TxId, Version,
     VersionNum, invalid,
 };
 
@@ -127,10 +127,6 @@ impl Layout {
     pub fn container(&self, container: &Container) -> PathBuf {
         self.container_at(&container.folder, &container.name)
     }
-    pub fn incoming_entry(&self, tx: &TxId, entry: &Recycled) -> PathBuf {
-        self.stage(DiskKind::Recycle, &entry.recycle_disk, tx)
-            .join(entry.recycle.recycle_id.as_str())
-    }
     pub fn staged_tree(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
         self.stage(DiskKind::Data, disk, tx).join("tree")
     }
@@ -141,12 +137,21 @@ impl Layout {
         self.purging(kind, disk).join(tx.as_str())
     }
     pub fn recycled_entry(&self, entry: &Recycled) -> PathBuf {
-        self.recycle_batch(&entry.recycle_disk, &entry.recycle)
+        self.recycle_batch(
+            &entry.recycle_disk,
+            &entry.recycle.recycle_id,
+            entry.recycle.recycled_at,
+        )
     }
-    pub fn recycle_batch(&self, disk: &DiskName, recycle: &RecycleInfo) -> PathBuf {
-        let date = recycle_date(recycle.recycled_at);
+    pub(super) fn recycle_batch(
+        &self,
+        disk: &DiskName,
+        id: &RecycleId,
+        recycled_at: u64,
+    ) -> PathBuf {
+        let date = recycle_date(recycled_at);
         self.disk_root(DiskKind::Recycle, disk)
-            .join(format!("{date}_{}", recycle.recycle_id))
+            .join(format!("{date}_{id}"))
     }
     pub fn metadata(directory: &Path) -> PathBuf {
         directory.join(".zxs")

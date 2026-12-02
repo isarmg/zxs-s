@@ -16,7 +16,7 @@ pub use domain::{
 };
 pub use service::{
     Catalog, Checkout, CheckoutRequest, CheckoutResult, CommitOutcome, CommitRequest,
-    ConflictChoice, SyncReport, Workspace,
+    ConflictChoice, SyncReport, TreeReport, Workspace,
 };
 pub use store::workspace_location::{configured_workspace, select_workspace};
 pub use store::{Profile, random_hex};

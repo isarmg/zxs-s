@@ -149,6 +149,10 @@ impl Remote {
         if let (Some(from), Some(folder)) = (&patch.expected_path, &patch.folder) {
             self.prepare_move_parent(from, folder)?;
         }
+        self.patch_existing(id, patch)
+    }
+
+    pub(crate) fn patch_existing(&self, id: &ContainerId, patch: &Patch) -> Result<Container> {
         let container = self
             .send_change(Method::PATCH, &format!("/containers/{id}"), Some(patch))
             .and_then(decode)?;
@@ -156,15 +160,22 @@ impl Remote {
         Ok(container)
     }
 
+    /// Recycles a container, applying any path and version observed when it was selected.
     /// # Errors
-    ///
-    /// Returns an error if the container cannot be recycled or the outcome is unknown.
-    pub fn recycle_file(&self, id: &ContainerId, expected: Option<VersionNum>) -> Result<Recycled> {
-        let path = match expected {
-            Some(version) => format!("/containers/{id}?expected_version={version}"),
-            None => format!("/containers/{id}"),
-        };
-        self.send_change(Method::DELETE, &path, None::<&()>)
+    /// Returns an error if either condition changed, the operation failed, or the outcome is unknown.
+    pub fn recycle_file(
+        &self,
+        id: &ContainerId,
+        version: Option<VersionNum>,
+        path: Option<&FolderPath>,
+    ) -> Result<Recycled> {
+        let version = version.map(|number| number.to_string());
+        let query = super::query(&[
+            ("expected_version", version.as_deref()),
+            ("expected_path", path.map(FolderPath::as_str)),
+        ]);
+        let target = format!("/containers/{id}{query}");
+        self.send_change(Method::DELETE, &target, None::<&()>)
             .and_then(decode)
     }
 
@@ -244,16 +255,15 @@ impl Remote {
         Ok(received)
     }
 
-    /// # Errors
-    /// Returns an error if the server rejects the directory deletion.
-    pub fn delete_folder(
-        &self,
-        folder: &super::FolderPath,
-        recursive: bool,
-    ) -> Result<super::Folder> {
-        let path = super::folder_url(folder, recursive);
-        self.send_change(Method::DELETE, &path, None::<&()>)
-            .and_then(decode)
+    pub(crate) fn delete_empty(&self, folder: &FolderPath) -> Result<super::Folder> {
+        let path = super::folder_url(folder, false);
+        let received: super::Folder = self
+            .send_change(Method::DELETE, &path, None::<&()>)
+            .and_then(decode)?;
+        if received.folder != *folder {
+            return Err(invalid("服务器返回的目录与删除目标不一致"));
+        }
+        Ok(received)
     }
 
     /// # Errors

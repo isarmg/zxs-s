@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from select import select
-from subprocess import PIPE, Popen, TimeoutExpired, run
+from subprocess import PIPE, Popen, run
 from threading import Event, Thread
 from time import monotonic, sleep
 import re
@@ -227,7 +227,7 @@ class TransferBehavior(ServerCase):
         item = saved["container"]["container_id"]
         self.assertEqual(t.http("GET", f"/containers/{item}/versions/1/payload", 200)[0], b"next")
 
-    def test_cross_disk_move_waits_for_an_accepted_upload(self):
+    def test_cross_disk_folder_move_rejects_a_late_append_to_the_retired_id(self):
         t = self.zxs
         t.cli(t.a, "login", t.endpoint)
         source, target = "/disk1/Uploads", "/disk2/Moved"
@@ -236,7 +236,7 @@ class TransferBehavior(ServerCase):
         auth = {"Authorization": f"Bearer {t.token}"}
         headers = upload_headers({"expected_version": 1, "expected_path": f"{source}/note.txt"})
         headers |= auth | {"Content-Length": "4"}
-        with context_connection(t.port) as upload, context_connection(t.port) as probe:
+        with context_connection(t.port) as upload:
             upload.putrequest("POST", payload)
             for name, value in headers.items():
                 upload.putheader(name, value)
@@ -248,39 +248,22 @@ class TransferBehavior(ServerCase):
                 sleep(.025)
 
             command = [CLIENT, "--workspace", t.a, "mv-folder", source, target]
-            with Popen(command, env=t.env, stdout=PIPE, stderr=PIPE) as mover:
-                try:
-                    deadline = monotonic() + 5
-                    while True:
-                        probe.request("POST", "/folders", json.dumps({"folder": source}),
-                                      auth | {"Content-Type": "application/json"})
-                        reply = probe.getresponse()
-                        data = reply.read()
-                        if reply.status == 423:
-                            break
-                        self.assertEqual(reply.status, 200, data)
-                        self.assertLess(monotonic(), deadline, "directory move was not accepted")
-                        sleep(.025)
-                    with self.assertRaises(TimeoutExpired):
-                        mover.wait(timeout=11)
-                    t.http("PATCH", f"/containers/{cid}", 423, {"tags": []})
-                    upload.send(b"xt")
-                    reply = upload.getresponse()
-                    self.assertEqual(reply.status, 201, reply.read())
-                    stdout, stderr = mover.communicate(timeout=5)
-                    self.assertEqual(mover.returncode, 0, stderr)
-                    self.assertEqual(json.loads(stdout), {"folder": target})
-                finally:
-                    if mover.poll() is None:
-                        mover.kill()
+            moved_result = run(command, env=t.env, capture_output=True, text=True, timeout=5)
+            self.assertEqual(moved_result.returncode, 0, moved_result.stderr)
+            self.assertEqual(json.loads(moved_result.stdout)["folder"], target)
+            upload.send(b"xt")
+            reply = upload.getresponse()
+            self.assertEqual(reply.status, 404, reply.read())
 
         t.http("GET", f"/containers/{cid}", 404)
         (moved,) = self.listing(folder=target)["containers"]
         self.assertNotEqual(moved["container_id"], cid)
-        self.assertEqual(t.http("GET", f"/containers/{moved['container_id']}/versions/2/payload", 200)[0],
-                         b"next")
+        self.assertEqual(t.http("GET", f"/containers/{moved['container_id']}/versions/1/payload", 200)[0],
+                         b"original")
+        self.assertEqual(moved["latest_version"], 1)
+        self.assertFalse(list(stage.iterdir()))
 
-    def test_prune_waits_for_an_accepted_same_container_upload_then_rejects_stale_cut(self):
+    def test_prune_rejects_an_inflight_upload_and_rechecks_the_cut_on_retry(self):
         t = self.zxs
         first = self.create("/disk1", "cut.txt", b"oldest")
         cid = first["container"]["container_id"]
@@ -293,10 +276,9 @@ class TransferBehavior(ServerCase):
         proposal = {"first_retained_version": 2, "expected_latest_version": confirmed,
                     "expected_first_retained_version": 1}
         stage = t.data / "disk1/.zxs/staging"
-        with ThreadPoolExecutor(max_workers=1) as workers, context_connection(t.port) as upload, \
-             context_connection(t.port) as prune:
+        def start_append(upload, latest):
             upload.putrequest("POST", base + "/versions")
-            headers = upload_headers({"expected_version": confirmed, "expected_path": "/disk1/cut.txt"})
+            headers = upload_headers({"expected_version": latest, "expected_path": "/disk1/cut.txt"})
             headers |= auth | {"Content-Length": "4"}
             for name, value in headers.items():
                 upload.putheader(name, value)
@@ -306,23 +288,33 @@ class TransferBehavior(ServerCase):
                 self.assertLess(monotonic(), deadline, "upload did not reach staging")
                 sleep(.025)
 
-            prune.request("POST", base + "/prune", json.dumps(proposal),
-                          auth | {"Content-Type": "application/json"})
-            reply = workers.submit(prune.getresponse)
-            with self.assertRaises(TimeoutError):
-                reply.result(timeout=.25)
+        with context_connection(t.port) as upload:
+            start_append(upload, confirmed)
+            rejected, _ = t.http("POST", base + "/prune", 409, proposal)
+            self.assertEqual(rejected["code"], "conflict")
+            self.assertNotIn("reason", rejected)
             self.assertEqual(t.http("GET", base + "/versions/1/payload", 200)[0], b"oldest")
             self.assertEqual(self.append(other, 1, b"independent update")["version"]["version"], 2)
             upload.send(b"xt")
             accepted = upload.getresponse()
             self.assertEqual(accepted.status, 201)
             third = json.loads(accepted.read())["version"]
-            refused = reply.result(timeout=5)
-            self.assertEqual(refused.status, 409)
-            self.assertEqual(json.loads(refused.read())["code"], "conflict")
 
         self.assertEqual(self.detail(cid)["versions"], [first["version"], second, third])
         self.assertEqual(t.http("GET", base + "/versions/3/payload", 200)[0], b"next")
+        stale, _ = t.http("POST", base + "/prune", 409, proposal)
+        self.assertEqual(stale["reason"], "version_changed")
+        current = proposal | {"expected_latest_version": 3}
+        with context_connection(t.port) as cancelled:
+            start_append(cancelled, 3)
+            rejected, _ = t.http("POST", base + "/prune", 409, current)
+            self.assertEqual(rejected["code"], "conflict")
+        deadline = monotonic() + 5
+        while any(stage.iterdir()):
+            self.assertLess(monotonic(), deadline, "cancelled upload did not release staging")
+            sleep(.025)
+        t.http("POST", base + "/prune", 204, current)
+        self.assertEqual(self.detail(cid)["versions"], [second, third])
 
     def test_desktop_disconnect_releases_the_workspace_during_a_move(self):
         self.check_desktop_disconnect_during_move()
@@ -333,52 +325,39 @@ class TransferBehavior(ServerCase):
 
     def check_desktop_disconnect_during_move(self, changed_endpoint=None):
         t = self.zxs
-        t.cli(t.a, "login", t.endpoint)
         source = "/disk1/Uploads"
-        cid = self.create(source, "note.txt", b"original")["container"]["container_id"]
-        t.cli(t.a, "checkout", cid)
-        auth = {"Authorization": f"Bearer {t.token}"}
-        headers = upload_headers({"expected_version": 1, "expected_path": f"{source}/note.txt"})
-        headers |= auth | {"Content-Length": "4"}
-        stage = t.data / "disk1/.zxs/staging"
+        first = self.create(source, "a.txt", b"first")["container"]["container_id"]
+        second = self.create(source, "b.txt", b"second")["container"]["container_id"]
+        accepted, release = Event(), Event()
 
-        with ui(t.a, t.config) as action, ThreadPoolExecutor() as tasks, context_connection(t.port) as upload:
-            upload.putrequest("POST", f"/containers/{cid}/versions")
-            for name, value in headers.items():
-                upload.putheader(name, value)
-            upload.endheaders(b"ne")
-            deadline = monotonic() + 5
-            while not any(stage.glob("*/v000002/note.txt")):
-                self.assertLess(monotonic(), deadline, "upload did not reach staging")
-                sleep(.025)
+        def hold_receipt(request, response, _):
+            if (request.command, request.path, response.status) == ("PATCH", f"/containers/{first}", 200):
+                accepted.set()
+                release.wait(8)
+                return False
+            return True
 
+        endpoint = self.enterContext(proxy_requests(t.port, hold_receipt))
+        t.cli(t.a, "login", endpoint)
+        local = t.a / t.cli(t.a, "checkout", second)["local"]
+        with ui(t.a, t.config) as action, ThreadPoolExecutor() as tasks:
             move = tasks.submit(action, "move_folder", **{"from": source, "folder": "/disk2", "name": "Moved"})
-            deadline = monotonic() + 5
-            while True:
-                with context_connection(t.port) as probe:
-                    probe.request("POST", "/folders", json.dumps({"folder": source}),
-                                  auth | {"Content-Type": "application/json"})
-                    reply = probe.getresponse()
-                    data = reply.read()
-                    if reply.status == 423:
-                        break
-                    self.assertEqual(reply.status, 200, data)
-                self.assertLess(monotonic(), deadline, "directory move was not accepted")
-                sleep(.025)
+            try:
+                self.assertTrue(accepted.wait(5), "the first move receipt did not reach the relay")
+                if changed_endpoint is not None:
+                    t.cli(t.a, "login", changed_endpoint)
+                    self.assertEqual(action("session")["server"], changed_endpoint)
+                self.assertIsNone(action("logout")["server"])
+                t.cli(t.a, "status")
+                report = move.result(timeout=5)["tree"]
+            finally:
+                release.set()
+            self.assertEqual((report["files"], report["remaining_files"]), ([], 2), report)
+            self.assertEqual(report["failure"]["path"], source + "/a.txt", report)
 
-            if changed_endpoint is not None:
-                t.cli(t.a, "login", changed_endpoint)
-                self.assertEqual(action("session")["server"], changed_endpoint)
-            self.assertIsNone(action("logout")["server"])
-            deadline = monotonic() + 3
-            while not move.done() and monotonic() < deadline:
-                sleep(.025)
-            self.assertTrue(move.done(), "disconnect left the old move waiting for a response")
-            self.assertIsInstance(move.exception(), AssertionError)
-            t.cli(t.a, "status")
-            self.assertEqual((t.a / f"{source[1:]}/note.txt").read_bytes(), b"original")
-            upload.send(b"xt")
-            self.assertEqual(upload.getresponse().status, 201)
+        self.assertEqual(local.read_bytes(), b"second")
+        self.assertEqual(self.detail(second)["container"]["folder"], source)
+        self.assertEqual([c["name"] for c in self.listing(folder="/disk2/Moved")["containers"]], ["a.txt"])
 
     def test_inflight_sync_preserves_progress_after_another_tab_detects_a_password_change(self):
         t = self.zxs

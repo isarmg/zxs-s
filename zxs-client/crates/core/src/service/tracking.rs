@@ -50,7 +50,7 @@ impl Workspace {
             self.tracked_container(remote, &mut track)?;
         }
         let version = expected_version.unwrap_or(track.version);
-        match remote.recycle_file(&track.container_id, Some(version)) {
+        match remote.recycle_file(&track.container_id, Some(version), None) {
             Ok(entry) => self
                 .db
                 .forget(&path, Some(&track.container_id))

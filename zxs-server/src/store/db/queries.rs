@@ -2,7 +2,7 @@ use rusqlite::params;
 
 use super::{
     Db, FIND_PAYLOAD, FIND_RECYCLED, LIST_DESCENDANTS, LIST_FOLDERS, LIST_RECYCLED,
-    LOOKUP_CONTAINERS, SUBTREE_CONTAINERS, container_listing, paths, rows,
+    LOOKUP_CONTAINERS, container_listing, paths, rows,
 };
 use crate::domain::{
     Container, ContainerCursor, ContainerId, ContainerPage, Detail, Error, FileName, Filter,
@@ -27,20 +27,11 @@ impl Db {
     }
 
     pub fn detail(&self, id: &ContainerId) -> Result<Option<Detail>> {
-        self.detail_checked(id, |_| Ok(()))
-    }
-
-    pub fn detail_checked(
-        &self,
-        id: &ContainerId,
-        check: impl FnOnce(&Container) -> Result<()>,
-    ) -> Result<Option<Detail>> {
         let read = self.read()?;
         let tx = read.unchecked_transaction()?;
         let Some(container) = rows::container(&tx, id)? else {
             return Ok(None);
         };
-        check(&container)?;
         rows::history(&tx, container).map(Some)
     }
 
@@ -181,20 +172,8 @@ impl Db {
         paths::folder_exists(&*self.read()?, folder)
     }
 
-    pub fn subtree_containers(&self, folder: &FolderPath) -> Result<Vec<Container>> {
-        let key = folder.as_str();
-        let (first, last) = paths::descendants(key);
-        let read = self.read()?;
-        rows::all(
-            &read,
-            SUBTREE_CONTAINERS,
-            params![key, first, last],
-            rows::container_row,
-        )
-    }
-
-    // The caller holds the container lock or a subtree freeze while reusing this snapshot.
-    pub fn frozen_history(&self, container: Container) -> Result<Detail> {
+    // The caller holds the container lock while reading its versions.
+    pub fn history(&self, container: Container) -> Result<Detail> {
         rows::history(&*self.read()?, container)
     }
 }

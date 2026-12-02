@@ -430,7 +430,7 @@ fn recovery_keeps_indexed_history_on_each_unmarked_online_disk() -> Result<()> {
     fixture(&store, &other, 2)?;
     fixture(&store, &archived, 1)?;
     let state = boot(&store, true)?;
-    let entry = state.recycle(&archived.id, None)?;
+    let entry = state.recycle(&archived.id, None, None)?;
     drop(state);
 
     let marker = dirty(&store)?;
@@ -749,7 +749,7 @@ fn path_only_tags_only_and_compare_and_prune_are_distinct_changes() -> Result<()
     ));
     state.prune(&c.id, p(4, 3, 4)?)?;
     assert_eq!(state.detail(&c.id)?.versions.len(), 1);
-    let archived = state.recycle(&c.id, None)?;
+    let archived = state.recycle(&c.id, None, None)?;
     let restored = state.restore(
         &archived.recycle.recycle_id,
         Restore {
@@ -773,7 +773,7 @@ fn recycle_and_restore_preserve_visible_copies_after_a_target_only_publication()
     let c = c(4, "/disk1/source", "archive.doc")?;
     fixture(&store, &c, 2)?;
     let state = boot(&store, false)?;
-    let archived = state.recycle(&c.id, None)?;
+    let archived = state.recycle(&c.id, None, None)?;
     drop(state);
     // Actual immutable archive produced by DELETE; recreate the formal source as it was at the publish boundary.
     let batch = store.paths.recycled_entry(&archived);
@@ -784,7 +784,7 @@ fn recycle_and_restore_preserve_visible_copies_after_a_target_only_publication()
         &tx(10)?,
         &Change::Recycle {
             source: c.folder.child(&c.name)?,
-            entries: vec![archived.clone()],
+            entry: archived.clone(),
         },
     )?;
     let state = boot(&store, false)?;
@@ -828,8 +828,8 @@ fn only_explicitly_detached_recycle_items_disappear_after_interrupted_purge() ->
     fixture(&store, &a, 1)?;
     fixture(&store, &b, 1)?;
     let state = boot(&store, false)?;
-    let first = state.recycle(&a.id, None)?;
-    let second = state.recycle(&b.id, None)?;
+    let first = state.recycle(&a.id, None, None)?;
+    let second = state.recycle(&b.id, None, None)?;
     drop(state);
     let op = tx(20)?;
     let change = Change::Purge(first.clone());
@@ -887,12 +887,14 @@ fn recycle_publication_preserves_an_existing_empty_batch_and_the_source() -> Res
     let op = tx(12)?;
     let _stage = store.stage(DiskKind::Recycle, &entry.recycle_disk, &op)?;
     store.prepare_archive(&op, &entry, &expected)?;
-    let incoming = store.paths.incoming_entry(&op, &entry);
+    let incoming = store
+        .paths
+        .stage(DiskKind::Recycle, &entry.recycle_disk, &op);
     let batch = store.paths.recycled_entry(&entry);
     mkdir(&batch)?;
     let change = Change::Recycle {
         source: c.folder.child(&c.name)?,
-        entries: vec![entry],
+        entry,
     };
     start(&store, &op, &change)?;
     assert!(matches!(store.apply(&op, &change), Err(Error::Conflict(_))));

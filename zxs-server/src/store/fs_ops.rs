@@ -125,9 +125,7 @@ impl Store {
 }
 
 pub(super) fn container_meta(path: &Path) -> Result<ContainerMeta> {
-    let metadata = Layout::metadata(path);
-    let meta: ContainerMeta = read_json(&metadata)
-        .map_err(|error| invalid(format!("{}: {error}", metadata.display())))?;
+    let meta: ContainerMeta = read_json(&Layout::metadata(path))?;
     if meta.first_retained_version > meta.latest_version {
         return Err(Error::IncompleteHistory(path.into()));
     }

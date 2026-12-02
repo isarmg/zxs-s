@@ -68,7 +68,7 @@ async function update(app, action, args, shouldRefresh = () => true, refreshMiss
     if (origin === target) throw error;
   });
   const acknowledged = result && origin === target &&
-    (["recycle", "restore", "move_folder"].includes(action) || (action === "patch" && changesFilePath(args.patch)));
+    (["recycle", "restore", "move_folder", "delete_folder"].includes(action) || (action === "patch" && changesFilePath(args.patch)));
   if (origin === target && !result?.password_rejected &&
       (action !== "checkout" || app.state.view === "workspace") && shouldRefresh(result)) {
     const keepCurrentRead = action === "checkout" || action === "commit_directory" ||
@@ -156,23 +156,24 @@ export function moveFolder(app, from) {
   const slash = from.lastIndexOf("/");
   const name = from.slice(slash + 1);
   const folder = from.slice(0, slash) || "/";
-  dialog("移动或重命名文件夹", pathFields(name, folder), {
+  const fields = pathFields(name, folder);
+  fields.push(create("p", "跨盘时逐项移动文件并分配新 ID。中途停止时，已移动的文件保留在目标盘。", "meta"));
+  dialog("移动或重命名文件夹", fields, {
     label: "保存", submit: async (form, isOpen) => {
       const args = { from, name: form.get("name"), folder: form.get("folder") };
       if (args.name === name && args.folder === folder) return;
-      return showPathUpdate(await update(app, "move_folder", args, () => app.state.view !== "recycle"), isOpen);
+      return showPathUpdate(await update(app, "move_folder", args, () => app.state.view !== "recycle"), isOpen, "移动");
     },
   });
 }
 
 export function deleteFolder(app, folder) {
   dialog("删除文件夹", [create("p", folder),
-    field("recursive", "将子目录中的全部文件移入回收站", { type: "checkbox" }),
+    field("recursive", "逐项回收目录内的文件并删除空目录。中途停止时，已回收的文件保留在回收站。", { type: "checkbox" }),
   ], {
     label: "删除", danger: true,
-    submit: async form => {
-      if (await update(app, "delete_folder", { folder, recursive: form.has("recursive") })) show("已删除文件夹。");
-    },
+    submit: async (form, isOpen) => showPathUpdate(
+      await update(app, "delete_folder", { folder, recursive: form.has("recursive") }), isOpen, "回收"),
   });
 }
 
@@ -275,14 +276,23 @@ function pathFields(name, folder, directoryLabel = "目录路径") {
   ];
 }
 
-function showPathUpdate(result, isOpen) {
+function showPathUpdate(result, isOpen, verb) {
   if (!result) return;
-  if (!result.issues.length) show("已保存。");
-  else if (isOpen()) {
-    const messages = result.issues.map(issue => create("p", issue.path + " — " + issue.reason));
-    dialog("服务器已保存，本地镜像有待处理项", messages, { dismiss: "关闭" });
-  } else {
-    show("服务器已保存，本地镜像有待处理项。");
+  const { tree, issues = [] } = result;
+  const failure = tree?.failure;
+  let message = verb === "回收" ? "已删除文件夹。" : "已保存。";
+  if (tree) {
+    message = `已${verb} ${tree.files.length} 个文件，已删除 ${tree.removed_folders.length} 个源目录。`;
+    if (tree.created_folders.length) message += `已创建 ${tree.created_folders.length} 个目标目录。`;
+    if (failure) message += `还有 ${tree.remaining_files} 个文件和 ${tree.remaining_folders} 个源目录未确认完成。`;
+  }
+  if (!failure && !issues.length) show(message);
+  else {
+    const title = failure ? "目录操作未完成" : "服务器已保存，本地镜像有待处理项";
+    const details = [...(failure ? [failure] : []), ...issues].map(issue => issue.path + " — " + issue.reason);
+    if (tree) details.unshift(message);
+    if (isOpen()) dialog(title, details.map(text => create("p", text)), { dismiss: "关闭" });
+    else show(tree ? details.join(" ") : title + "。", Boolean(failure));
   }
   return recoverAfterReport(result);
 }
@@ -334,12 +344,13 @@ export function editTags(app, container) {
   } });
 }
 
-export function recycleFile(app, container) {
-  dialog("移入回收站", [create("p", `「${container.folder}/${container.name}」将移入回收站，可从回收站还原。`)], {
+export function recycleFile(app, { container_id: id, folder, name, latest_version }) {
+  const expected_path = `${folder}/${name}`;
+  dialog("移入回收站", [create("p", `「${expected_path}」（v${latest_version}）将移入回收站，可从回收站还原。`)], {
     label: "移入回收站", danger: true, submit: async () => {
-      const affectsView = () => app.state.view !== "files" || showsFileFolders(app, container.folder);
-      if (!await update(app, "recycle", { id: container.container_id }, affectsView, affectsView)) return;
-      if (app.state.selectedFile?.container_id === container.container_id) app.closeDetail();
+      const affectsView = () => app.state.view !== "files" || showsFileFolders(app, folder);
+      if (!await update(app, "recycle", { id, expected_path, expected_version: latest_version }, affectsView, affectsView)) return;
+      if (app.state.selectedFile?.container_id === id) app.closeDetail();
       show("已移入回收站。");
     },
   });

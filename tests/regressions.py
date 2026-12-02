@@ -1,11 +1,9 @@
 """Regressions for workspace data integrity, disk registration and HTTP origins."""
 
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 from tempfile import TemporaryDirectory
@@ -448,19 +446,11 @@ def storage_integrity(t):
 
     rewrite(payload, b"damaged!")
     t.http("PATCH", f"/containers/{cid}", 500, {"expected_path": f"{folder}/{name}", "folder": "/disk2"})
-    t.http("PATCH", "/folders", 500, {"from": folder, "to": "/disk2/integrity"})
     assert payload.is_file()
     assert not (t.data / "disk2" / name).exists()
-    assert not (t.data / "disk2/integrity").exists()
     t.http("DELETE", f"/containers/{cid}", 500)
     assert payload.is_file()
     rewrite(payload, content)
-    extra = payload.parents[2] / "outside-index.txt"
-    shutil.copytree(t.path(entry), extra)
-    t.http("PATCH", "/folders", 409, {"from": folder, "to": "/disk2/integrity"})
-    assert (extra / "v000001" / name).read_bytes() == content
-    assert not (t.data / "disk2/integrity").exists()
-    shutil.rmtree(extra)
     recycled = t.http("DELETE", f"/containers/{cid}", 200)[0]
     archived = t.archived(recycled) / name / "v000001" / name
     rid = recycled["recycle"]["recycle_id"]
@@ -493,7 +483,6 @@ def missing_history(t):
     hidden = t.root / "v1"
     original.rename(hidden)
     t.http("PATCH", f"/containers/{cid}", 500, {"expected_path": f"{folder}/{name}", "folder": "/disk2"})
-    t.http("PATCH", "/folders", 500, {"from": folder, "to": "/disk2/history"})
     t.http("DELETE", f"/containers/{cid}", 500)
     t.stop()
     for command in ("verify", "rebuild-index"):
@@ -510,8 +499,8 @@ def missing_history(t):
     assert t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0] == b"first"
     live = t.path(entry)
     live.rename(hidden)
-    t.http("PATCH", "/folders", 500, {"from": folder, "to": "/disk2/history"})
-    assert not (t.data / "disk2/history").exists()
+    t.http("PATCH", f"/containers/{cid}", 409, {"expected_path": f"{folder}/{name}", "folder": "/disk2"})
+    assert not (t.data / "disk2" / name).exists()
     hidden.rename(live)
     entry = t.http("DELETE", f"/containers/{cid}", 200)[0]
     archive = t.archived(entry)
@@ -547,132 +536,46 @@ def missing_history(t):
     assert t.http("GET", f"/containers/{new_id}/versions/2/payload", 200)[0] == b"second"
 
 
-def frozen_folder_move(t):
-    parent = "/disk1/migrate"
-    source = parent + "/photos"
-    sibling = parent + "/photos-old"
-    target = "/disk2/photos"
-
-    def create(folder, name):
-        t.make_folders(folder)
-        return t.http("POST", "/containers", 201, b"first",
-                      headers=upload_headers(dict(folder=folder, name=name, tags=[])))[0]["container"]
-
-    original = create(source, "original.txt")
-    unrelated = create(sibling, "unrelated.txt")
-    archived = create("/disk2", "archive.txt")
-    cid, other = (entry["container_id"] for entry in (original, unrelated))
-    rid = t.http("DELETE", f"/containers/{archived['container_id']}", 200)[0]["recycle"]["recycle_id"]
-    separate = parent + "/separate"
-    independent = create(separate, "separate.txt")
-
-    def start_append(connection, container):
-        connection.putrequest("POST", f"/containers/{container['container_id']}/versions")
-        params = {"expected_version": 1, "expected_path": f"{container['folder']}/{container['name']}"}
-        for name, value in upload_headers(params).items():
-            connection.putheader(name, value)
-        connection.putheader("Authorization", f"Bearer {t.token}")
-        connection.putheader("Content-Length", "4")
-        connection.endheaders(b"ne")
-        staging = t.data / "disk1/.zxs/staging"
+def append_during_recycle(t):
+    source = "/disk1/recycle-upload"
+    name = "transferring.txt"
+    t.make_folders(source)
+    original = t.http("POST", "/containers", 201, b"first",
+                      headers=upload_headers({"folder": source, "name": name}))[0]["container"]
+    cid = original["container_id"]
+    selected = f"{source}/{name}"
+    headers = upload_headers({"expected_version": 1, "expected_path": selected})
+    staging = t.data / "disk1/.zxs/staging"
+    with context_connection(t.port) as upload:
+        upload.putrequest("POST", f"/containers/{cid}/versions")
+        for key, value in headers.items():
+            upload.putheader(key, value)
+        upload.putheader("Authorization", f"Bearer {t.token}")
+        upload.putheader("Content-Length", "4")
+        upload.endheaders(b"ne")
         for _ in range(200):
-            if any(staging.glob(f"*/v000002/{container['name']}")):
-                return
+            if any(staging.glob(f"*/v000002/{name}")):
+                break
             time.sleep(.025)
-        raise AssertionError("append did not reach staging")
-
-    def finish_append(connection):
-        connection.send(b"xt")
-        response = connection.getresponse()
+        else:
+            raise AssertionError("append did not reach staging")
+        entry, _ = t.http("DELETE", f"/containers/{cid}?expected_path={selected}&expected_version=1", 200)
+        assert entry["container"]["container_id"] == cid
+        assert entry["container"]["latest_version"] == 1
+        upload.send(b"xt")
+        response = upload.getresponse()
         body = response.read()
-        assert response.status == 201, body
-
-    def wait_for_freeze(probe):
-        for _ in range(200):
-            probe.request("POST", "/folders", json.dumps({"folder": source}), {
-                "Content-Type": "application/json", "Authorization": f"Bearer {t.token}",
-            })
-            response = probe.getresponse()
-            body = response.read()
-            if response.status == 423:
-                assert json.loads(body)["code"] == "folder_moving", body
-                return
-            assert response.status == 200, body
-            time.sleep(.025)
-        raise AssertionError("source folder was not frozen")
-
-    with (
-        ThreadPoolExecutor(max_workers=1) as worker,
-        context_connection(t.port) as opened,
-        context_connection(t.port) as other_opened,
-        context_connection(t.port) as probe,
-    ):
-        start_append(opened, original)
-        start_append(other_opened, unrelated)
-        move = worker.submit(t.http, "PATCH", "/folders", 200, {"from": source, "to": target})
-        wait_for_freeze(probe)
-
-        assert not move.done()
-        blocked = t.partial(dict(folder=source, name="blocked.txt", tags=[]), 4)
-        try:
-            response = blocked.getresponse()
-            assert response.status == 423 and b"moving across disks" in response.read()
-        finally:
-            blocked.close()
-        t.http("POST", f"/containers/{cid}/versions", 423, b"late",
-               headers=upload_headers({"expected_version": 1, "expected_path": f"{source}/original.txt"}))
-        t.http("PATCH", f"/containers/{cid}", 423, {"tags": ["late"]})
-        t.http("PATCH", f"/containers/{other}", 423,
-               {"expected_path": f"{sibling}/unrelated.txt", "folder": source})
-        t.http("DELETE", f"/containers/{cid}", 423)
-        t.http("POST", f"/recycle/{rid}/restore", 423, {"folder": source})
-        t.http("PATCH", "/folders", 423, {"from": source, "to": source})
-        t.http("PATCH", "/folders", 423, {"from": parent, "to": "/disk1/renamed"})
-        t.http("DELETE", f"/folders?folder={parent}&recursive=true", 423)
-        second_target = "/disk2/second-move"
-        t.http("PATCH", "/folders", 200, {"from": separate, "to": second_target})
-        second, = t.http("GET", f"/containers?folder={second_target}", 200)[0]["containers"]
-        assert second["container_id"] != independent["container_id"] and not move.done()
-        t.http("GET", f"/containers/{independent['container_id']}", 404)
-        assert t.http("GET", f"/containers/{second['container_id']}/versions/1/payload", 200)[0] == b"first"
-        t.http("DELETE", f"/folders?folder={second_target}&recursive=true", 200)
-        t.http("POST", "/folders", 201, {"folder": sibling + "/new"})
-        t.http("POST", "/folders", 201, {"folder": "/disk2/other-work"})
-        assert t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0] == b"first"
-
-        finish_append(opened)
-        assert move.result(timeout=8)[0] == {"folder": target}
-        finish_append(other_opened)
+        assert response.status == 404 and json.loads(body)["code"] == "not_found", body
 
     t.http("GET", f"/containers/{cid}", 404)
-    moved, = t.http("GET", f"/containers?folder={target}", 200)[0]["containers"]
-    new_id = moved["container_id"]
-    assert new_id != cid and moved["folder"] == target
-    detail = t.http("GET", f"/containers/{new_id}", 200)[0]
-    assert [version["version"] for version in detail["versions"]] == [1, 2]
-    assert t.http("GET", f"/containers/{new_id}/versions/2/payload", 200)[0] == b"next"
-    recovered = create(source, "after-move.txt")
-    with (
-        ThreadPoolExecutor(max_workers=1) as worker,
-        context_connection(t.port) as opened,
-        context_connection(t.port) as probe,
-    ):
-        start_append(opened, recovered)
-        recycle = worker.submit(t.http, "DELETE", f"/folders?folder={source}&recursive=true", 200)
-        wait_for_freeze(probe)
-        assert not recycle.done()
-        t.http("PATCH", "/folders", 423, {"from": target, "to": source + "/incoming"})
-        t.http("GET", f"/containers/{recovered['container_id']}/versions/1/payload", 200)
-        finish_append(opened)
-        assert recycle.result(timeout=8)[0] == {"folder": source}
-    entry = next(entry for entry in t.http("GET", "/recycle", 200)[0]["entries"]
-                 if entry["container"]["container_id"] == recovered["container_id"])
-    assert entry["container"]["latest_version"] == 2
-    t.make_folders(source)
-    restored, _ = t.http("POST", f"/recycle/{entry['recycle']['recycle_id']}/restore", 200, {"folder": source})
-    assert restored["container_id"] != recovered["container_id"]
-    t.http("GET", f"/containers/{recovered['container_id']}", 404)
-    assert t.http("GET", f"/containers/{restored['container_id']}/versions/2/payload", 200)[0] == b"next"
+    rid = entry["recycle"]["recycle_id"]
+    restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk2"})
+    new_id = restored["container_id"]
+    assert new_id != cid
+    detail, _ = t.http("GET", f"/containers/{new_id}", 200)
+    assert [v["version"] for v in detail["versions"]] == [1]
+    assert t.http("GET", f"/containers/{new_id}/versions/1/payload", 200)[0] == b"first"
+    assert not t.path(original).exists() and not any(staging.iterdir())
 
 
 if __name__ == "__main__":
@@ -700,7 +603,7 @@ if __name__ == "__main__":
         try:
             storage_integrity(t)
             missing_history(t)
-            frozen_folder_move(t)
+            append_during_recycle(t)
             edit_during_upload(t)
             directory_and_sync(t)
             scoped_listing(t)

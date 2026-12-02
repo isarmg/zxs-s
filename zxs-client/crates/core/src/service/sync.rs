@@ -17,9 +17,13 @@ use crate::{
 };
 
 mod move_paths;
+mod tree;
+pub use tree::TreeReport;
 
 #[derive(Default, Serialize)]
 pub struct SyncReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tree: Option<TreeReport>,
     #[serde(flatten, serialize_with = "counts")]
     outcomes: BTreeMap<ContainerId, SyncResult>,
     inventory_incomplete: bool,

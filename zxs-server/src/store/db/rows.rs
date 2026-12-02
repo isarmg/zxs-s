@@ -58,10 +58,6 @@ pub(super) fn all<T>(
         .collect()
 }
 
-pub(super) fn from_json<T: DeserializeOwned>(row: &Row<'_>) -> Result<T> {
-    decode_json(row, 0)
-}
-
 pub(super) fn decode_json<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> Result<T> {
     // The owned accessor preserves rusqlite's detailed type and UTF-8 errors.
     match row.get_ref(index)?.as_str() {
@@ -99,7 +95,9 @@ pub(super) fn container(conn: &Connection, id: &ContainerId) -> Result<Option<Co
 }
 
 pub(super) fn history(conn: &Connection, container: Container) -> Result<Detail> {
-    let versions = all(conn, FIND_VERSIONS, [container.id.as_str()], from_json)?;
+    let versions = all(conn, FIND_VERSIONS, [container.id.as_str()], |row| {
+        version(row, 0)
+    })?;
     Ok(Detail {
         container,
         versions,
@@ -111,7 +109,18 @@ pub(super) fn payload(row: &Row<'_>) -> Result<(FolderPath, FileName, Version)> 
         return Err(Error::Missing("version not found"));
     }
     let (folder, name) = location(row)?;
-    Ok((folder, name, decode_json(row, 2)?))
+    Ok((folder, name, version(row, 2)?))
+}
+
+fn version(row: &Row<'_>, key_column: usize) -> Result<Version> {
+    let number: u32 = row.get(key_column)?;
+    let revision: Version = decode_json(row, key_column + 1)?;
+    if revision.number.get() != number {
+        return Err(Error::Internal(
+            "indexed version number does not match its metadata",
+        ));
+    }
+    Ok(revision)
 }
 
 fn location(row: &Row<'_>) -> Result<(FolderPath, FileName)> {

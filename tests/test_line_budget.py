@@ -14,8 +14,8 @@ class LineBudget(TestCase):
     def test_exact_production_limit_passes_and_one_additional_line_fails(self):
         with TemporaryDirectory() as directory, patch.object(budget, "ROOT", Path(directory)):
             cases = {
-                "zxs-server": (5_300, "src/main.rs"),
-                "zxs-client": (10_000, "apps/cli/main.js"),
+                "zxs-server": (5_000, "src/main.rs"),
+                "zxs-client": (10_300, "apps/cli/main.js"),
             }
             for project, (limit, relative) in cases.items():
                 source = budget.ROOT / project / relative

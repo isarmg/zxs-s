@@ -46,7 +46,6 @@ pub struct State {
     sessions: Mutex<HashSet<blake3::Hash>>,
     needs_recovery: AtomicBool,
     transfers: Arc<Semaphore>,
-    freeze_jobs: Arc<Semaphore>,
     short_reads: Arc<Semaphore>,
     _disk_lock: File,
 }
@@ -73,17 +72,9 @@ impl State {
             sessions: Mutex::default(),
             needs_recovery: AtomicBool::new(false),
             transfers: Arc::new(Semaphore::new(8)),
-            freeze_jobs: Arc::new(Semaphore::new(BLOCKING_THREADS / 2)),
             short_reads: Arc::new(Semaphore::new(4)),
             _disk_lock: lock,
         })
-    }
-
-    pub async fn freeze_slot(&self) -> Result<OwnedSemaphorePermit> {
-        Arc::clone(&self.freeze_jobs)
-            .acquire_owned()
-            .await
-            .map_err(|_| Error::Recovery)
     }
 
     pub fn transfer_slots(&self, download_size: Option<u64>) -> Arc<Semaphore> {

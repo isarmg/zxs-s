@@ -116,12 +116,14 @@ fn execute_remote(root: &Path, remote: &Remote, command: Command) -> Result<()> 
             emit(result)
         }
         Command::Mkdir { folder } => emit(remote.create_folder(&Folder { folder })?.0),
-        Command::MvFolder { from, to } => {
-            let (moved, report) = Workspace::move_folder(root, remote, &FolderMove { from, to })?;
-            warn_sync_issues(&report);
-            emit(moved)
+        Command::MvFolder { from, to } => emit_folder(Workspace::move_folder(
+            root,
+            remote,
+            &FolderMove { from, to },
+        )?),
+        Command::Rmdir { folder, recursive } => {
+            emit_folder(remote.delete_folder(&folder, recursive)?)
         }
-        Command::Rmdir { folder, recursive } => emit(remote.delete_folder(&folder, recursive)?),
         Command::Detail { id } => emit(Catalog::open(remote, root)?.detail(&id)?),
         Command::Patch {
             id,
@@ -153,7 +155,7 @@ fn execute_remote(root: &Path, remote: &Remote, command: Command) -> Result<()> 
             cursor: None,
             limit: None,
         }) {
-            RecycleCommand::Move { id } => emit(remote.recycle_file(&id, None)?),
+            RecycleCommand::Move { id } => emit(remote.recycle_file(&id, None, None)?),
             RecycleCommand::Purge { id: Some(id), .. } => emit(remote.purge(&id)?),
             RecycleCommand::Purge { id: None, .. } => emit(remote.purge_all()?),
             RecycleCommand::Ls { cursor, limit } => {
@@ -165,6 +167,31 @@ fn execute_remote(root: &Path, remote: &Remote, command: Command) -> Result<()> 
         }
         _ => Err(invalid("command does not use a remote server")),
     }
+}
+
+fn emit_folder((folder, report): (Folder, zxs_core::SyncReport)) -> Result<()> {
+    warn_sync_issues(&report);
+    let Some(tree) = &report.tree else {
+        return emit(folder);
+    };
+    emit(folder_receipt(&folder, &report))?;
+    if let Some(failure) = &tree.failure {
+        return Err(invalid(format!(
+            "{} — {}。未确认完成的文件 {} 个，源目录 {} 个。",
+            failure.path, failure.reason, tree.remaining_files, tree.remaining_folders
+        )));
+    }
+    Ok(())
+}
+
+fn folder_receipt(folder: &Folder, report: &zxs_core::SyncReport) -> serde_json::Value {
+    let mut reply = serde_json::json!({
+        "folder": folder.folder, "issues": report.issues, "password_rejected": report.password_rejected
+    });
+    if let Some(tree) = &report.tree {
+        reply["tree"] = serde_json::json!(tree);
+    }
+    reply
 }
 
 fn warn_sync_issues(report: &zxs_core::SyncReport) {

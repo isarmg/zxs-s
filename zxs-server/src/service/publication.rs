@@ -5,19 +5,19 @@ use crate::{
     store::{remove_file, remove_tree_if_present, sync},
 };
 
-use super::{Change, Db, Resource, Result, State, Store, TxId, db};
+use super::{Change, Db, Resource, Result, StageGuard, State, Store, TxId, db};
 
 // Field order releases writes before recursively removing partial copies.
-pub(super) struct Staged<P, S> {
+pub(super) struct Staged<P> {
     _permit: P,
-    pub(super) stages: S,
+    pub(super) stage: Option<StageGuard>,
 }
 
-impl<P, S> Staged<P, S> {
-    pub(super) fn new(permit: P, stages: S) -> Self {
+impl<P> Staged<P> {
+    pub(super) fn new(permit: P, stage: Option<StageGuard>) -> Self {
         Self {
             _permit: permit,
-            stages,
+            stage,
         }
     }
 }
@@ -104,42 +104,33 @@ mod tests {
     use super::{Resource, Result, Staged, State};
 
     #[test]
-    fn partial_preparation_releases_the_permit_before_its_stages() -> Result<()> {
-        struct CheckOnRelease<'a>(&'a [std::path::PathBuf]);
+    fn partial_preparation_releases_the_permit_before_its_stage() -> Result<()> {
+        struct CheckOnRelease<'a>(&'a Path);
         impl Drop for CheckOnRelease<'_> {
             fn drop(&mut self) {
-                assert!(self.0.iter().all(|path| path.is_dir()));
+                assert!(self.0.is_dir());
             }
         }
 
         let root = TestDir::create()?;
         let store = root.store()?;
         let data = &store.paths.data_disks[0].name;
-        let recycle = &store.paths.recycle_disks[0].name;
         let tx = super::super::new_tx_id()?;
-        let paths = [
-            store.paths.stage(DiskKind::Data, data, &tx),
-            store.paths.stage(DiskKind::Recycle, recycle, &tx),
-        ];
+        let path = store.paths.stage(DiskKind::Data, data, &tx);
         let writes = std::sync::Arc::new(super::super::writes::Writes::default());
-        let folder = FolderPath::parse("/disk1/working")?;
+        let id = crate::domain::ContainerId::parse("a".repeat(32))?;
         let prepare = || -> Result<()> {
-            let permit = writes.admit(&tx, &[&folder])?;
-            let mut staged = Staged::new((permit, CheckOnRelease(&paths)), Vec::new());
-            staged.stages.push(store.stage(DiskKind::Data, data, &tx)?);
-            staged
-                .stages
-                .push(store.stage(DiskKind::Recycle, recycle, &tx)?);
-            staged
-                .stages
-                .push(store.stage(DiskKind::Recycle, recycle, &tx)?);
+            let permit = writes.admit(&id)?;
+            let mut staged = Staged::new((permit, CheckOnRelease(&path)), None);
+            staged.stage = Some(store.stage(DiskKind::Data, data, &tx)?);
+            fs::create_dir(&path)?;
             Ok(())
         };
         assert!(
             matches!(prepare(), Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists)
         );
-        assert!(paths.iter().all(|path| !path.exists()));
-        Ok(())
+        assert!(!path.exists());
+        writes.require_idle(&id)
     }
 
     struct ReleaseCheck<'a> {

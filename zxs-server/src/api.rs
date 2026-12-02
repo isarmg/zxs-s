@@ -124,25 +124,6 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(job).await?
 }
 
-async fn blocking_change<T: Send + 'static>(
-    state: Shared,
-    may_wait_for_writes: bool,
-    job: impl FnOnce(&State) -> Result<T> + Send + 'static,
-) -> Result<T> {
-    // Leave blocking workers available for the writes these operations wait on.
-    let slot = if may_wait_for_writes {
-        Some(state.freeze_slot().await?)
-    } else {
-        None
-    };
-    blocking(move || {
-        // Keep the slot until the job exits, even if the HTTP request goes away.
-        let _slot = slot;
-        job(&state)
-    })
-    .await
-}
-
 async fn list(
     AxState(state): AxState<Shared>,
     filter: QueryInput<Filter>,
@@ -183,7 +164,6 @@ impl Error {
             Self::InvalidName(_) => (StatusCode::BAD_REQUEST, "invalid_name", None),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized", None),
             Self::Missing(_) => (StatusCode::NOT_FOUND, "not_found", None),
-            Self::FolderMoving(_) => (StatusCode::LOCKED, "folder_moving", None),
             Self::Recovery => (StatusCode::SERVICE_UNAVAILABLE, "recovery_required", None),
             Self::DiskUnavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "disk_unavailable", None),
             Self::RecycleFull => full("recycle_storage_full"),
@@ -240,67 +220,7 @@ pub async fn serve(
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::mpsc, time::Duration};
-
-    use tokio::sync::oneshot;
-
-    use crate::{service::BLOCKING_THREADS, test_support::TestDir};
-
-    use super::{Arc, Error, Result, State, blocking_change, invalid};
-
-    #[test]
-    fn a_disconnected_change_holds_its_slot_until_the_worker_finishes() -> Result<()> {
-        let root = TestDir::create()?;
-        let store = root.store()?;
-        let config = TestDir::config(&store);
-        let lock = store.lock()?;
-        let state = Arc::new(State::open(store, config, lock, true)?);
-        tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .max_blocking_threads(2)
-            .build()?
-            .block_on(async {
-                // Hold spare admission slots without scheduling any work.
-                let mut held = Vec::new();
-                for _ in 1..BLOCKING_THREADS / 2 {
-                    held.push(state.freeze_slot().await?);
-                }
-
-                let (entered, running) = oneshot::channel();
-                let (finish, wait) = mpsc::channel();
-                let change = tokio::spawn(blocking_change(Arc::clone(&state), true, move |_| {
-                    entered.send(()).map_err(|()| Error::Recovery)?;
-                    wait.recv().map_err(|_| Error::Recovery)
-                }));
-                running.await.map_err(|_| Error::Recovery)?;
-                change.abort();
-                assert!(matches!(change.await, Err(error) if error.is_cancelled()));
-                {
-                    let mut early_slot = std::pin::pin!(state.freeze_slot());
-                    tokio::select! {
-                        biased;
-                        _ = &mut early_slot => return Err(invalid("the detached change released its slot early")),
-                        () = std::future::ready(()) => {}
-                    }
-                }
-
-                let mut queued = std::pin::pin!(blocking_change(Arc::clone(&state), true, |_| {
-                    Ok(())
-                }));
-                tokio::select! {
-                    biased;
-                    _ = &mut queued => return Err(invalid("a queued change ran before its turn")),
-                    () = std::future::ready(()) => {}
-                }
-                let ordinary = blocking_change(state, false, |_| Ok(()));
-                let result = tokio::time::timeout(Duration::from_secs(3), ordinary).await;
-                finish.send(()).map_err(|_| Error::Recovery)?;
-                result.map_err(|_| invalid("a queued change blocked ordinary work"))??;
-                tokio::time::timeout(Duration::from_secs(3), queued)
-                    .await
-                    .map_err(|_| invalid("the completed change left its slot unavailable"))?
-            })
-    }
+    use super::Error;
 
     #[test]
     fn errors_map_to_stable_status_codes_and_reasons() {

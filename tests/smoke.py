@@ -518,9 +518,11 @@ def requested_page_sizes_and_tags(t):
     folder = "/disk1/page-size"
     t.make_folders(folder)
     tags = [f"tag-{index:03}" for index in range(130)] + ["长" * 130, "", "with spaces"]
+    selected = {}
     for index in range(205):
         params = {"folder": folder, "name": f"{index:03}.txt", "tags": tags if index == 0 else []}
         container = t.http("POST", "/containers", 201, b"", upload_headers(params))[0]["container"]
+        selected[f"{folder}/{container['name']}"] = container["container_id"]
         if index == 0:
             assert container["tags"] == sorted(set(tags))
             changed = t.http("PATCH", f"/containers/{container['container_id']}", 200, {"tags": tags})[0]
@@ -530,7 +532,11 @@ def requested_page_sizes_and_tags(t):
     tail = t.cli(t.a, "ls", folder, "--limit", 2**64 - 1, "--cursor", page["next_cursor"])
     assert len(tail["containers"]) == 3 and tail["next_cursor"] is None
     assert t.cli(t.a, "ls", folder, "--limit", 0, expected=1) is None
-    t.cli(t.a, "rmdir", folder, "--recursive")
+    report = t.cli(t.a, "rmdir", folder, "--recursive")["tree"]
+    assert report["failure"] is None and report["remaining_files"] == report["remaining_folders"] == 0
+    assert report["removed_folders"] == [folder]
+    assert {item["path"]: item["container_id"] for item in report["files"]} == selected
+    assert len({item["recycle_id"] for item in report["files"]}) == len(selected)
     recycle = t.cli(t.a, "recycle", "ls", "--limit", 202)
     assert len(recycle["entries"]) == 202 and recycle["next_cursor"]
 

@@ -6,10 +6,7 @@ use std::path::Path;
 
 use rayon::prelude::*;
 
-use super::{
-    Change, ContainerId, Error, Resource, Result, State, Store, invalid, new_tx_id,
-    writes::FolderOperation,
-};
+use super::{Change, ContainerId, Error, Resource, Result, State, Store, invalid, new_tx_id};
 
 impl State {
     pub fn prune(&self, id: &ContainerId, request: crate::domain::Prune) -> Result<()> {
@@ -17,13 +14,13 @@ impl State {
         if !(request.expected_first..=request.expected_latest).contains(&first) {
             return Err(invalid("invalid retained version boundary"));
         }
-        let tx = new_tx_id()?;
         self.healthy()?;
         let before = self.container(id)?;
+        // A writer may already hold the publication lock while syncing its data.
+        self.writes.require_idle(id)?;
         let path = before.folder.child(&before.name)?;
-        let lock = self.writes.freeze(&path, FolderOperation::Prune)?;
         self.publish(
-            lock,
+            (),
             &[Resource::Container(id), Resource::Path(&path)],
             || {
                 let c = self.container(id)?;
@@ -31,6 +28,7 @@ impl State {
                 if c.folder != before.folder || c.name != before.name {
                     return Err(Error::PathChanged(changed.into()));
                 }
+                self.writes.require_idle(id)?;
                 if c.latest_version != request.expected_latest {
                     return Err(Error::VersionChanged(changed.into()));
                 }
@@ -45,7 +43,7 @@ impl State {
                     container: c,
                     first_retained_version: first,
                 };
-                Ok(((), self.transact(&tx, &change)?))
+                Ok(((), self.transact(&new_tx_id()?, &change)?))
             },
         )
     }

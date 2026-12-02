@@ -18,8 +18,8 @@ use std::{
 use rusqlite::{Connection, Params, Transaction, params};
 
 use crate::domain::{
-    Change, Commit, Container, ContainerId, Detail, Error, Filter, FolderPath, Recycled, Result,
-    Version, VersionNum, invalid,
+    Change, Commit, Container, ContainerId, Detail, Error, Filter, Recycled, Result, Version,
+    VersionNum, invalid,
 };
 use rows::json;
 
@@ -47,9 +47,10 @@ CREATE TABLE recycle_bin(id TEXT PRIMARY KEY, recycled_at INTEGER NOT NULL, recy
 CREATE INDEX recycle_time ON recycle_bin(recycled_at DESC,id DESC);";
 
 const FIND_CONTAINER: &str = "SELECT folder,name,latest_blake3,data,id FROM containers WHERE id=?1";
-const FIND_PAYLOAD: &str = "SELECT c.folder,c.name,v.data FROM containers c LEFT JOIN versions v
+const FIND_PAYLOAD: &str =
+    "SELECT c.folder,c.name,v.version,v.data FROM containers c LEFT JOIN versions v
     ON v.id=c.id AND v.version=?2 WHERE c.id=?1";
-const FIND_VERSIONS: &str = "SELECT data FROM versions WHERE id=?1 ORDER BY version";
+const FIND_VERSIONS: &str = "SELECT version,data FROM versions WHERE id=?1 ORDER BY version";
 const FIND_RECYCLED: &str = "SELECT id,recycled_at,recycle_disk,data FROM recycle_bin WHERE id=?1";
 const LIST_RECYCLED: &str = "SELECT id,recycled_at,recycle_disk,data FROM recycle_bin
     WHERE (recycled_at,id)<(?1,?2) ORDER BY recycled_at DESC,id DESC LIMIT ?3";
@@ -80,9 +81,6 @@ const LIST_DESCENDANTS: &str =
 const LOOKUP_CONTAINERS: &str = "
     SELECT folder,name,latest_blake3,data,id FROM containers
     WHERE id IN (SELECT value FROM json_each(?1))";
-const SUBTREE_CONTAINERS: &str = "SELECT folder,name,latest_blake3,data,id FROM containers WHERE folder=?1
-    UNION ALL SELECT folder,name,latest_blake3,data,id FROM containers WHERE folder>=?2 AND folder<?3
-    ORDER BY folder,name,id";
 const FOLDER_OCCUPIED: &str = "SELECT EXISTS(SELECT 1 FROM containers WHERE folder=?1)
     OR EXISTS(SELECT 1 FROM folders WHERE parent_key=?1)";
 const LONGEST_PATH: &str = "SELECT max(n) FROM (
@@ -218,7 +216,7 @@ fn put_versions(tx: &Transaction<'_>, detail: &Detail) -> Result<()> {
 fn put_version(tx: &Transaction<'_>, id: &ContainerId, version: &Version) -> Result<()> {
     execute(
         tx,
-        "INSERT INTO versions VALUES(?1,?2,?3) ON CONFLICT(id,version) DO UPDATE SET data=excluded.data",
+        "INSERT INTO versions VALUES(?1,?2,?3)",
         params![id.as_str(), version.number.get(), json(version)?],
     )
 }
@@ -254,12 +252,7 @@ fn remove_recycle(tx: &Transaction<'_>, entry: &Recycled) -> Result<()> {
     execute(tx, sql, [entry.recycle.recycle_id.as_str()])
 }
 
-fn reidentify(tx: &Transaction<'_>, old: &ContainerId, new: &ContainerId) -> Result<()> {
-    let ids = [new.as_str(), old.as_str()];
-    update_container(tx, "UPDATE containers SET id=?1 WHERE id=?2", ids)
-}
-
-fn update_container(tx: &Transaction<'_>, sql: &str, parameters: impl Params) -> Result<()> {
+fn change_container_row(tx: &Transaction<'_>, sql: &str, parameters: impl Params) -> Result<()> {
     match tx.prepare_cached(sql)?.execute(parameters)? {
         1 => Ok(()),
         _ => Err(Error::Recovery),
@@ -273,7 +266,7 @@ fn patch_container(
 ) -> Result<()> {
     let id = previous.id.as_str();
     if previous.tags != container.tags {
-        update_container(
+        change_container_row(
             tx,
             "UPDATE containers SET data=?1 WHERE id=?2",
             params![rows::container_data(container)?, id],
@@ -285,7 +278,7 @@ fn patch_container(
         paths::require_folder(tx, &container.folder)?;
     }
     let sql = "UPDATE containers SET id=?1,folder=?2,name=?3 WHERE id=?4";
-    update_container(
+    change_container_row(
         tx,
         sql,
         [
@@ -305,9 +298,13 @@ pub fn apply_change(tx: &Transaction<'_>, change: &Change) -> Result<()> {
             container,
             ..
         } => patch_container(tx, previous, container),
-        Change::Recycle { source, entries } => {
-            remove_subtree(tx, source)?;
-            entries.iter().try_for_each(|entry| put_recycle(tx, entry))
+        Change::Recycle { source, entry } => {
+            change_container_row(
+                tx,
+                "DELETE FROM containers WHERE id=?1 AND path_key=?2",
+                [entry.container.id.as_str(), source.as_str()],
+            )?;
+            put_recycle(tx, entry)
         }
         Change::Restore { entry, detail } => {
             remove_recycle(tx, entry)?;
@@ -326,30 +323,10 @@ pub fn apply_change(tx: &Transaction<'_>, change: &Change) -> Result<()> {
             paths::require_folder(tx, &parent)?;
             put_folder(tx, folder)
         }
-        Change::MoveFolder {
-            from,
-            to,
-            replacements,
-        } => {
-            paths::move_folder(tx, from, to)?;
-            for (old, new) in replacements.iter().flatten() {
-                reidentify(tx, old, new)?;
-            }
-            Ok(())
-        }
+        Change::MoveFolder { from, to } => paths::move_folder(tx, from, to),
         Change::Purge(entry) => remove_recycle(tx, entry),
         Change::DeleteFolder { folder } => {
             execute(tx, "DELETE FROM folders WHERE path=?1", [folder.as_str()])
         }
     }
-}
-
-fn remove_subtree(tx: &Transaction<'_>, source: &FolderPath) -> Result<()> {
-    let key = source.as_str();
-    let (start, end) = paths::descendants(key);
-    let parameters = params![key, start, end];
-    let items = "DELETE FROM containers WHERE path_key=?1 OR (path_key>=?2 AND path_key<?3)";
-    let folders = "DELETE FROM folders WHERE path=?1 OR (path>=?2 AND path<?3)";
-    execute(tx, items, parameters)?;
-    execute(tx, folders, parameters)
 }

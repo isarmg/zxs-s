@@ -61,14 +61,12 @@ impl Workspace {
         change.from.require_child()?;
         change.to.require_child()?;
         let workspace = open_existing(root)?;
+        if change.from.disk()? != change.to.disk()? {
+            return remote.change_tree(&change.from, Some(&change.to), workspace.as_ref());
+        }
         let moved = remote.move_folder(change)?;
         let mut report = SyncReport::default();
         let followed = workspace.map_or(Ok(()), |workspace| {
-            if change.from.disk()? != change.to.disk()? {
-                return Err(Error::LocalConflict(
-                    "请同步目标文件夹；本地原件保留。".into(),
-                ));
-            }
             if !workspace.db.has_tracks()? {
                 return Ok(());
             }
@@ -136,7 +134,7 @@ impl Workspace {
         Ok((moved, report))
     }
 
-    fn follow_track(
+    pub(super) fn follow_track(
         &self,
         remote: &Remote,
         container: &Container,

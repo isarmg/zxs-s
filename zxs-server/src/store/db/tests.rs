@@ -11,8 +11,8 @@ use crate::{
 };
 
 use super::{
-    Db, LIST_CONTAINERS, LIST_TAGGED_CONTAINERS, REBUILD_SCHEMA, SUBTREE_CONTAINERS, add_container,
-    apply_change, container_listing,
+    Db, LIST_CONTAINERS, LIST_TAGGED_CONTAINERS, REBUILD_SCHEMA, add_container, apply_change,
+    container_listing,
 };
 
 fn listing_fixture() -> Result<Connection> {
@@ -134,40 +134,36 @@ fn tag_patch_only_updates_summary_and_tag_rows() -> Result<()> {
 }
 
 #[test]
-fn reidentification_moves_versions_and_tags_atomically() -> Result<()> {
-    let database = Connection::open_in_memory()?;
-    database.execute_batch("PRAGMA foreign_keys=ON")?;
-    database.execute_batch(REBUILD_SCHEMA)?;
-    let old = ContainerId::parse("a".repeat(32))?;
-    let new = ContainerId::parse("b".repeat(32))?;
-    let occupied = ContainerId::parse("c".repeat(32))?;
-    database.execute(
-        "INSERT INTO containers(id,folder,name,latest_blake3,data)
-         VALUES (?1,'/disk','source','','{}'), (?2,'/disk','neighbor','','{}')",
-        [old.as_str(), occupied.as_str()],
+fn reidentification_collision_preserves_the_original_container_and_history() -> Result<()> {
+    let (connection, previous) = patch_fixture()?;
+    let occupied = ContainerId::parse("b".repeat(32))?;
+    connection.execute(
+        "INSERT INTO containers(id,folder,name,latest_blake3,data) VALUES (?1,'/other','neighbor','','{}')",
+        [occupied.as_str()],
     )?;
-    database.execute("INSERT INTO versions VALUES (?1,1,'{}')", [old.as_str()])?;
-    database.execute("INSERT INTO tags VALUES (?1,'kept')", [old.as_str()])?;
-    let check_owners = |id: &ContainerId| -> Result<()> {
-        let owners: Vec<String> = super::rows::all(
-            &database,
-            "SELECT id FROM containers WHERE name='source' UNION ALL SELECT id FROM versions
-             UNION ALL SELECT id FROM tags",
-            [],
-            |row| Ok(row.get(0)?),
-        )?;
-        assert_eq!(owners, [id.as_str(); 3]);
-        Ok(())
+    let target = Container {
+        id: occupied,
+        folder: FolderPath::parse("/other")?,
+        ..previous.clone()
     };
-    let failed = super::write_index(&database, |tx| {
-        super::reidentify(tx, &old, &new)?;
-        super::reidentify(tx, &new, &occupied)
+    let failed = super::write_index(&connection, |tx| {
+        super::put_folder(tx, &target.folder)?;
+        super::patch_container(tx, &previous, &target)
     });
     assert!(matches!(failed, Err(Error::Index(error))
         if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation)));
-    check_owners(&old)?;
-    super::write_index(&database, |tx| super::reidentify(tx, &old, &new))?;
-    check_owners(&new)
+    let owners: Vec<String> = super::rows::all(
+        &connection,
+        "SELECT id FROM versions UNION ALL SELECT id FROM tags",
+        [],
+        |row| Ok(row.get(0)?),
+    )?;
+    assert_eq!(owners, [previous.id.as_str(); 3]);
+    assert_eq!(
+        super::rows::container(&connection, &previous.id)?,
+        Some(previous)
+    );
+    Ok(())
 }
 
 #[test]
@@ -264,51 +260,63 @@ fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<
 }
 
 #[test]
-fn recycle_removes_the_exact_source_and_descendants_but_preserves_neighbors() -> Result<()> {
-    let connection = Connection::open_in_memory()?;
-    connection.execute_batch(REBUILD_SCHEMA)?;
+fn recycling_requires_the_exact_source_and_preserves_neighboring_entries() -> Result<()> {
+    let (connection, container) = patch_fixture()?;
     let tx = connection.unchecked_transaction()?;
-    for folder in [
-        "/",
-        "/disk",
-        "/disk/Work",
-        "/disk/Work/Empty",
-        "/disk/Work-old",
-        "/disk/work",
-    ] {
-        super::put_folder(&tx, &FolderPath::parse(folder)?)?;
-    }
-    tx.execute_batch(
-        "WITH items(folder,name) AS (VALUES ('/disk/Work','file'),('/disk/Work','file-old'),
-             ('/disk/Work-old','file'),('/disk/work','file'))
-         INSERT INTO containers(id,folder,name,latest_blake3,data) SELECT folder||'/'||name,folder,name,'','{}' FROM items",
-    )?;
-    let paths = |sql| -> Result<Vec<String>> {
-        Ok(tx
-            .prepare(sql)?
-            .query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?)
+    let neighbor = Container {
+        id: ContainerId::parse("b".repeat(32))?,
+        name: FileName::parse("old.txt.bak")?,
+        ..container.clone()
     };
-    let files = "SELECT path_key FROM containers ORDER BY path_key";
-    super::remove_subtree(&tx, &FolderPath::parse("/disk/Work/file")?)?;
-    assert_eq!(
-        paths(files)?,
-        [
-            "/disk/Work-old/file",
-            "/disk/Work/file-old",
-            "/disk/work/file"
-        ]
-    );
-    assert!(super::paths::folder_exists(
+    add_container(&tx, &neighbor)?;
+    let entry = Recycled {
+        recycle: RecycleInfo {
+            recycle_id: RecycleId::parse("c".repeat(32))?,
+            recycled_at: 2,
+        },
+        container: (&container).into(),
+        recycle_disk: DiskName::parse("rec")?,
+    };
+    let wrong = Change::Recycle {
+        source: container.folder.child(&neighbor.name)?,
+        entry: entry.clone(),
+    };
+    assert!(matches!(apply_change(&tx, &wrong), Err(Error::Recovery)));
+    apply_change(
         &tx,
-        &FolderPath::parse("/disk/Work")?
-    )?);
-    super::remove_subtree(&tx, &FolderPath::parse("/disk/Work")?)?;
-    assert_eq!(paths(files)?, ["/disk/Work-old/file", "/disk/work/file"]);
-    assert_eq!(
-        paths("SELECT path FROM folders ORDER BY path")?,
-        ["/", "/disk", "/disk/Work-old", "/disk/work"]
-    );
+        &Change::Recycle {
+            source: container.folder.child(&container.name)?,
+            entry,
+        },
+    )?;
+    assert!(super::rows::container(&tx, &container.id)?.is_none());
+    assert_eq!(super::rows::container(&tx, &neighbor.id)?, Some(neighbor));
+    assert!(super::paths::folder_exists(&tx, &container.folder)?);
+    Ok(())
+}
+
+#[test]
+fn a_duplicate_version_preserves_the_indexed_metadata() -> Result<()> {
+    let (connection, container) = patch_fixture()?;
+    let tx = connection.unchecked_transaction()?;
+    let proposed = crate::domain::Version {
+        number: VersionNum::FIRST,
+        created_at: 1,
+        name_at_commit: container.name,
+        size: 7,
+        blake3: Blake3Hash::parse("b".repeat(64))?,
+    };
+    assert!(matches!(
+        super::put_version(&tx, &container.id, &proposed),
+        Err(Error::Index(rusqlite::Error::SqliteFailure(error, _)))
+            if error.code == rusqlite::ErrorCode::ConstraintViolation
+    ));
+    let original: String = tx.query_row(
+        "SELECT data FROM versions WHERE id=?1 AND version=1",
+        [container.id.as_str()],
+        |row| row.get(0),
+    )?;
+    assert_eq!(original, "{}");
     Ok(())
 }
 
@@ -316,11 +324,12 @@ fn recycle_removes_the_exact_source_and_descendants_but_preserves_neighbors() ->
 fn pagination_peeks_at_the_next_row_without_decoding_it() -> Result<()> {
     let connection = Connection::open_in_memory()?;
     let sql = "SELECT '1' AS data UNION ALL SELECT 'not JSON'";
-    let (page, more) = super::rows::many(&connection, sql, [], 1, super::rows::from_json::<u32>)?;
+    let decode = |row: &rusqlite::Row<'_>| super::rows::decode_json::<u32>(row, 0);
+    let (page, more) = super::rows::many(&connection, sql, [], 1, decode)?;
     assert_eq!(page, vec![1]);
     assert!(more);
     assert!(matches!(
-        super::rows::all(&connection, sql, [], super::rows::from_json::<u32>),
+        super::rows::all(&connection, sql, [], decode),
         Err(Error::Json(_))
     ));
     Ok(())
@@ -405,25 +414,6 @@ fn recursive_pages_seek_past_siblings_between_parent_and_children() -> Result<()
         assert_eq!(listing.reset_status(StatementStatus::Sort), 0);
         assert!(listing.reset_status(StatementStatus::VmStep) < 1_000);
     }
-    Ok(())
-}
-
-#[test]
-fn subtree_inventory_keeps_order_without_sorting_or_including_neighbors() -> Result<()> {
-    let connection = listing_fixture()?;
-    for sibling in ["/disk-old", "/disk0"] {
-        connection.execute(
-            "INSERT INTO containers(id,folder,name,latest_blake3,data) VALUES (?1,?1,'other','','{}')",
-            [sibling],
-        )?;
-    }
-    let mut listing = connection.prepare(SUBTREE_CONTAINERS)?;
-    let names = listing
-        .query_map(["/disk", "/disk/", "/disk0"], |row| row.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let expected: Vec<_> = (0..20_000).map(|n| format!("{n:06}")).collect();
-    assert_eq!(names, expected);
-    assert_eq!(listing.get_status(StatementStatus::Sort), 0);
     Ok(())
 }
 

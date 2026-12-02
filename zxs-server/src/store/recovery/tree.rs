@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -7,10 +6,7 @@ use std::{
 use rayon::prelude::*;
 
 use super::{Layout, RecycleManifest, Store, entry_exists, read_json};
-use crate::domain::{
-    ArchivedContainer, Container, ContainerMeta, DiskName, Error, Folder, FolderPath, RecycleId,
-    RecycleInfo, Recycled, Result, invalid,
-};
+use crate::domain::{ContainerMeta, DiskName, Error, FolderPath, RecycleId, Result, invalid};
 use crate::store::{DiskKind, fs_ops::container_meta};
 
 #[derive(Default)]
@@ -52,54 +48,6 @@ impl Store {
         }
     }
 
-    pub fn check_subtree(
-        &self,
-        root: &Path,
-        containers: &[Container],
-        folders: Option<Vec<Folder>>,
-    ) -> Result<()> {
-        let mut indexed: BTreeSet<_> = containers
-            .iter()
-            .map(|container| self.paths.container(container))
-            .collect();
-        let mut indexed_folders = folders.map(|folders| {
-            folders
-                .into_iter()
-                .map(|item| self.paths.folder(&item.folder))
-                .collect::<BTreeSet<_>>()
-        });
-        walk(root, false, |path, container| {
-            if container && !indexed.remove(&path) {
-                return Err(Error::Conflict(format!(
-                    "container missing from index: {}",
-                    path.display()
-                )));
-            }
-            if !container
-                && path != root
-                && indexed_folders
-                    .as_mut()
-                    .is_some_and(|folders| !folders.remove(&path))
-            {
-                return Err(Error::Conflict(format!(
-                    "folder missing from index: {}",
-                    path.display()
-                )));
-            }
-            Ok(())
-        })?;
-        if let Some(path) = indexed.into_iter().next() {
-            return Err(Error::IncompleteHistory(path));
-        }
-        if let Some(path) = indexed_folders.into_iter().flatten().next() {
-            return Err(Error::Conflict(format!(
-                "folder missing from disk: {}",
-                path.display()
-            )));
-        }
-        Ok(())
-    }
-
     pub fn live_tree(&self) -> Result<Tree> {
         let mut tree = self
             .paths
@@ -107,14 +55,7 @@ impl Store {
             .par_iter()
             .try_fold(Tree::default, |mut tree, disk| {
                 let root = self.paths.disk_root(DiskKind::Data, &disk.name);
-                walk(&root, true, |path, container| {
-                    if container {
-                        tree.containers.push(path);
-                    } else {
-                        tree.folders.push(self.paths.folder_at(&path)?);
-                    }
-                    Ok(())
-                })?;
+                self.scan_data_tree(&root, &mut tree)?;
                 Ok::<_, Error>(tree)
             })
             .try_reduce(Tree::default, |mut left, right| {
@@ -124,6 +65,32 @@ impl Store {
             })?;
         tree.folders.insert(0, FolderPath::root());
         Ok(tree)
+    }
+
+    fn scan_data_tree(&self, root: &Path, tree: &mut Tree) -> Result<()> {
+        let mut parents = vec![root.to_path_buf()];
+        while let Some(path) = parents.pop() {
+            if path != root && entry_exists(&Layout::metadata(&path))? {
+                tree.containers.push(path);
+                continue;
+            }
+            for child in fs::read_dir(&path)? {
+                let child = child?;
+                if child.file_name() == ".zxs" {
+                    continue;
+                }
+                let physical = child.path();
+                if !child.file_type()?.is_dir() {
+                    return Err(invalid(format!(
+                        "unexpected entry in storage {}",
+                        physical.display()
+                    )));
+                }
+                parents.push(physical);
+            }
+            tree.folders.push(self.paths.folder_at(&path)?);
+        }
+        Ok(())
     }
 
     pub fn recycle_paths(&self) -> Result<Vec<(DiskName, PathBuf)>> {
@@ -151,10 +118,7 @@ impl Store {
         Ok(items)
     }
 
-    pub(in crate::store) fn read_recycled(
-        disk: &DiskName,
-        path: &Path,
-    ) -> Result<(Recycled, ContainerMeta)> {
+    pub(super) fn read_recycled(path: &Path) -> Result<(RecycleManifest, ContainerMeta)> {
         let manifest: RecycleManifest = read_json(&Layout::metadata(path))?;
         let directory = path.join(manifest.original_name.as_str());
         for child in fs::read_dir(path)? {
@@ -164,15 +128,7 @@ impl Store {
             }
         }
         let meta = container_meta(&directory)?;
-        let entry = Recycled {
-            recycle: RecycleInfo {
-                recycle_id: manifest.recycle_id,
-                recycled_at: manifest.recycled_at,
-            },
-            recycle_disk: disk.clone(),
-            container: ArchivedContainer::at(manifest.original_name, meta.clone()),
-        };
-        Ok((entry, meta))
+        Ok((manifest, meta))
     }
 }
 
@@ -193,33 +149,4 @@ fn recycle_batch_name(path: &Path) -> bool {
             }
         })
         && RecycleId::parse(id).is_ok()
-}
-
-fn walk(
-    root: &Path,
-    disk_root: bool,
-    mut visit: impl FnMut(PathBuf, bool) -> Result<()>,
-) -> Result<()> {
-    let mut parents = vec![root.to_path_buf()];
-    while let Some(path) = parents.pop() {
-        let entry = (!disk_root || path != root) && entry_exists(&Layout::metadata(&path))?;
-        if !entry {
-            for child in fs::read_dir(&path)? {
-                let child = child?;
-                if child.file_name() == ".zxs" {
-                    continue;
-                }
-                let physical = child.path();
-                if !child.file_type()?.is_dir() {
-                    return Err(invalid(format!(
-                        "unexpected entry in storage {}",
-                        physical.display()
-                    )));
-                }
-                parents.push(physical);
-            }
-        }
-        visit(path, entry)?;
-    }
-    Ok(())
 }

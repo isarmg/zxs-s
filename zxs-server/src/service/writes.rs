@@ -3,22 +3,18 @@ use std::{
     sync::{Arc, Condvar, Mutex, MutexGuard},
 };
 
-use super::{ContainerId, Error, FolderPath, RecycleId, Result, TxId};
+use super::{ContainerId, Error, FolderPath, RecycleId, Result};
 
-/// One mutex guards three cooperating mechanisms, because a cross-disk move must
-/// register its destination write and freeze its source atomically:
-/// FIFO resource locks, admitted writes, and frozen folder trees.
+/// FIFO publication locks and in-flight writes to existing container histories.
 #[derive(Default)]
 pub(super) struct Writes {
     state: Mutex<Active>,
-    completed: Condvar,
     available: Condvar,
 }
 
 #[derive(Default)]
 struct Active {
-    writes: HashMap<TxId, Vec<String>>,
-    frozen: HashMap<String, FolderOperation>,
+    writers: HashMap<ContainerId, usize>,
     locks: Vec<Arc<[Key]>>,
 }
 
@@ -60,21 +56,9 @@ pub(super) struct ResourceGuard<'a> {
     keys: Arc<[Key]>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FolderOperation {
-    Move,
-    Recycle,
-    Prune,
-}
-
 pub(super) struct WritePermit {
     owner: Arc<Writes>,
-    id: TxId,
-}
-
-pub(super) struct FrozenFolder<'a> {
-    owner: &'a Writes,
-    path: String,
+    id: ContainerId,
 }
 
 impl Writes {
@@ -111,96 +95,20 @@ impl Writes {
             .is_ok_and(|state| state.locks.iter().any(|keys| keys.contains(&key)))
     }
 
-    pub(super) fn admit(self: &Arc<Self>, id: &TxId, paths: &[&FolderPath]) -> Result<WritePermit> {
-        self.register(&mut *self.active()?, id, paths)
-    }
-
-    fn register(
-        self: &Arc<Self>,
-        state: &mut Active,
-        id: &TxId,
-        paths: &[&FolderPath],
-    ) -> Result<WritePermit> {
-        let paths: Vec<_> = paths.iter().map(|path| path.as_str().to_owned()).collect();
-        if let Some((folder, operation)) = state
-            .frozen
-            .iter()
-            .find(|(folder, _)| paths.iter().any(|path| overlaps(folder, path)))
-        {
-            if *operation == FolderOperation::Prune {
-                return Err(Error::Conflict("container history is being pruned".into()));
-            }
-            return Err(Error::FolderMoving(format!(
-                "folder {folder} is moving across disks or being recycled. Retry after the operation completes"
-            )));
-        }
-        state.writes.insert(id.clone(), paths);
+    // Admission and the prune check both run while holding the container's publication lock.
+    pub(super) fn admit(self: &Arc<Self>, id: &ContainerId) -> Result<WritePermit> {
+        *self.active()?.writers.entry(id.clone()).or_default() += 1;
         Ok(WritePermit {
             owner: Arc::clone(self),
             id: id.clone(),
         })
     }
 
-    pub(super) fn freeze(
-        &self,
-        folder: &FolderPath,
-        operation: FolderOperation,
-    ) -> Result<FrozenFolder<'_>> {
-        self.freeze_locked(self.active()?, folder, operation)
-    }
-
-    pub(super) fn freeze_move(
-        self: &Arc<Self>,
-        tx: &TxId,
-        from: &FolderPath,
-        to: &FolderPath,
-    ) -> Result<(WritePermit, FrozenFolder<'_>)> {
-        if overlaps(from.as_str(), to.as_str()) {
-            return Err(Error::Conflict(
-                "cross-disk source and target overlap".into(),
-            ));
+    pub(super) fn require_idle(&self, id: &ContainerId) -> Result<()> {
+        if self.active()?.writers.contains_key(id) {
+            return Err(Error::Conflict("container has an in-flight write".into()));
         }
-        let mut state = self.active()?;
-        let destination = self.register(&mut state, tx, &[to])?;
-        // Register both ends before waiting, so a reverse move cannot wait on our destination.
-        let frozen = self.freeze_locked(state, from, FolderOperation::Move)?;
-        Ok((destination, frozen))
-    }
-
-    fn freeze_locked(
-        &self,
-        mut state: MutexGuard<'_, Active>,
-        folder: &FolderPath,
-        operation: FolderOperation,
-    ) -> Result<FrozenFolder<'_>> {
-        let key = folder.as_str().to_owned();
-        if let Some((path, &active)) = state.frozen.iter().find(|(path, _)| overlaps(path, &key)) {
-            if operation == FolderOperation::Prune && active == operation && path.len() == key.len()
-            {
-                return Err(Error::Conflict("container history is being pruned".into()));
-            }
-            return Err(Error::FolderMoving(
-                "another folder is being moved or recycled. Retry after the operation completes"
-                    .into(),
-            ));
-        }
-        state.frozen.insert(key.clone(), operation);
-        let frozen = FrozenFolder {
-            owner: self,
-            path: key,
-        };
-        // Existing writers can still publish while this waits.
-        let _ready = self
-            .completed
-            .wait_while(state, |active| {
-                active
-                    .writes
-                    .values()
-                    .flatten()
-                    .any(|path| overlaps(&frozen.path, path))
-            })
-            .map_err(|_| Error::Recovery)?;
-        Ok(frozen)
+        Ok(())
     }
 }
 
@@ -215,19 +123,13 @@ impl Drop for ResourceGuard<'_> {
 
 impl Drop for WritePermit {
     fn drop(&mut self) {
-        if let Ok(mut state) = self.owner.state.lock() {
-            state.writes.remove(&self.id);
-            if !state.frozen.is_empty() {
-                self.owner.completed.notify_all();
+        if let Ok(mut state) = self.owner.state.lock()
+            && let Some(count) = state.writers.get_mut(&self.id)
+        {
+            *count -= 1;
+            if *count == 0 {
+                state.writers.remove(&self.id);
             }
-        }
-    }
-}
-
-impl Drop for FrozenFolder<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut state) = self.owner.state.lock() {
-            state.frozen.remove(&self.path);
         }
     }
 }
@@ -250,7 +152,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use crate::{domain::FileName, service::new_tx_id};
+    use crate::domain::FileName;
 
     use super::*;
 
@@ -326,56 +228,16 @@ mod tests {
     }
 
     #[test]
-    fn freezing_a_tree_covers_case_aliases_and_leaves_prefix_neighbors_writable() -> Result<()> {
+    fn a_container_is_busy_until_its_last_writer_leaves() -> Result<()> {
         let writes = Arc::new(Writes::default());
-        let path = FolderPath::parse("/data/Foo")?;
-        let _held = writes.freeze(&path, FolderOperation::Recycle)?;
-        let alias = FolderPath::parse("/data/foo/file")?;
-        let neighbor = FolderPath::parse("/DATA/foobar/file")?;
-        assert!(matches!(
-            writes.admit(&new_tx_id()?, &[&alias]),
-            Err(Error::FolderMoving(_))
-        ));
-        let _admitted = writes.admit(&new_tx_id()?, &[&neighbor])?;
-        Ok(())
-    }
-
-    #[test]
-    fn pruning_only_rejects_aliased_paths_on_the_same_registered_disk() -> Result<()> {
-        let writes = Writes::default();
-        let first = FolderPath::parse("/disk/Foo")?;
-        let alias = FolderPath::parse("/disk/foo")?;
-        let second = FolderPath::parse("/DISK/foo")?;
-        let _first = writes.freeze(&first, FolderOperation::Prune)?;
-        assert!(matches!(
-            writes.freeze(&alias, FolderOperation::Prune),
-            Err(Error::Conflict(_))
-        ));
-        let _second = writes.freeze(&second, FolderOperation::Prune)?;
-        Ok(())
-    }
-
-    #[test]
-    fn independent_cross_disk_moves_can_freeze_and_reverse_moves_are_rejected() -> Result<()> {
-        let writes = Arc::new(Writes::default());
-        let from = FolderPath::parse("/a/source")?;
-        let to = FolderPath::parse("/b/destination")?;
-        let _first = writes.freeze_move(&new_tx_id()?, &from, &to)?;
-        let _disjoint = writes.freeze_move(
-            &new_tx_id()?,
-            &FolderPath::parse("/a/two")?,
-            &FolderPath::parse("/b/two")?,
-        )?;
-        assert!(matches!(
-            writes.freeze_move(&new_tx_id()?, &to, &from),
-            Err(Error::FolderMoving(_))
-        ));
-        let different = FolderPath::parse("/c/different")?;
-        assert!(matches!(
-            writes.freeze_move(&new_tx_id()?, &from, &different),
-            Err(Error::FolderMoving(_))
-        ));
-        assert_eq!(writes.active()?.writes.len(), 2);
-        Ok(())
+        let id = ContainerId::parse("a".repeat(32))?;
+        let unrelated = ContainerId::parse("b".repeat(32))?;
+        let first = writes.admit(&id)?;
+        let second = writes.admit(&id)?;
+        writes.require_idle(&unrelated)?;
+        drop(first);
+        assert!(matches!(writes.require_idle(&id), Err(Error::Conflict(_))));
+        drop(second);
+        writes.require_idle(&id)
     }
 }

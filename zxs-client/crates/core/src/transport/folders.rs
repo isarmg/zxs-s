@@ -62,7 +62,7 @@ impl Remote {
         self.create_one_folder(folder)
     }
 
-    fn create_one_folder(&self, folder: &Folder) -> Result<(Folder, bool)> {
+    pub(crate) fn create_one_folder(&self, folder: &Folder) -> Result<(Folder, bool)> {
         let response = self.send_change(Method::POST, "/folders", Some(folder))?;
         let created = response.status().as_u16() == 201;
         let received: Folder = decode(response)?;

@@ -25,8 +25,8 @@ pub struct Upload {
     headers: UploadHeaders,
     container: Container,
     next: VersionNum,
-    // Release the path before cleaning up an unpublished upload.
-    write: WritePermit,
+    // Release the append permit before cleaning up an unpublished upload.
+    write: Option<WritePermit>,
     staging: StageGuard,
 }
 
@@ -37,15 +37,24 @@ impl State {
         headers: UploadHeaders,
     ) -> Result<Box<Upload>> {
         let tx_id = new_tx_id()?;
-        let (container, path, next, guard) = match intent {
+        let (container, next, write) = match intent {
             UploadIntent::Create(params) => {
                 let path = params.folder.child(&params.name)?;
-                let guard = self.lock_resources(&[Resource::Path(&path)])?;
+                let _guard = self.lock_resources(&[Resource::Path(&path)])?;
                 let container = self.prepare_new(params.clone())?;
-                (container, path, VersionNum::FIRST, guard)
+                (container, VersionNum::FIRST, None)
             }
             UploadIntent::Append(id, params) => {
-                let (container, guard) = self.locked_container(id)?;
+                let _guard = if params.expected_path.require_child().is_ok() {
+                    self.lock_resources(&[
+                        Resource::Container(id),
+                        Resource::Path(&params.expected_path),
+                    ])?
+                } else {
+                    // A root can never identify a container. Preserve the normal lookup errors.
+                    self.lock_resources(&[Resource::Container(id)])?
+                };
+                let container = self.container(id)?;
                 let path = container.folder.child(&container.name)?;
                 if params.expected_path != path {
                     return Err(Error::PathChanged(format!(
@@ -55,22 +64,21 @@ impl State {
                 }
                 check_expected(container.latest_version, params.expected_version)?;
                 let next = container.latest_version.next()?;
-                (container, path, next, guard)
+                (container, next, Some(self.writes.admit(id)?))
             }
         };
-        let write = self.writes.admit(&tx_id, &[&path])?;
-        drop(guard);
         let disk = self.store.paths.data_disk(&container.folder)?;
         let staging = self.store.stage(DiskKind::Data, &disk, &tx_id)?;
-        staging.create_version_dir(next)?;
-        Ok(Box::new(Upload {
+        let upload = Box::new(Upload {
             tx_id,
             headers,
             container,
             next,
             write,
             staging,
-        }))
+        });
+        upload.staging.create_version_dir(next)?;
+        Ok(upload)
     }
 
     fn prepare_new(&self, params: NewContainer) -> Result<Container> {

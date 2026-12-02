@@ -116,15 +116,73 @@ test("retrying folder deletion shows its receipt when refreshing the list fails"
   const accepted = operation("delete_folder", 200);
   const listing = operation("list", 502);
   await confirm.click();
-  assert.equal((await accepted).request().postDataJSON().recursive, true);
+  const reply = await accepted;
+  assert.equal(reply.request().postDataJSON().recursive, true);
+  const { tree } = await reply.json();
+  assert.deepEqual(tree.files.map(entry => entry.container_id), [file.container_id]);
+  assert.deepEqual([tree.remaining_files, tree.remaining_folders], [0, 0]);
   await listing;
   await dialog.waitFor({ state: "hidden" });
   assert.ok(await button("资料").isVisible());
   assert.deepEqual(fixture.cli(mirror, "recycle", "ls").entries.map(({ container }) => container.container_id),
     [file.container_id]);
-  await page.locator("#notice").getByText("已删除文件夹。", { exact: true }).waitFor();
+  await page.locator("#notice").getByText("已回收 1 个文件，已删除 1 个源目录。", { exact: true }).waitFor();
   await button("刷新").click();
   await button("资料").waitFor({ state: "detached" });
+});
+
+for (const [moving, title] of [
+  [true, "a cross-disk directory move retains the first new ID and reports the file that could not move"],
+  [false, "recursive recycle retains the first archive ID and reports the file that could not be recycled"],
+]) test(title, { timeout: 45_000 }, async t => {
+  const mutations = [];
+  const fixture = await startFixture(t, { secondDisk: moving, observeServer(request, response) {
+    const match = /^\/containers\/([0-9a-f]+)$/.exec(new URL(request.url, "http://localhost").pathname);
+    if (!match || request.method !== (moving ? "PATCH" : "DELETE")) return;
+    mutations.push(match[1]);
+    if (mutations.length === 2) {
+      response.writeHead(503, { "content-type": "application/json" });
+      response.end(JSON.stringify({ message: "fixture file operation unavailable" }));
+    }
+  } });
+  const { browser, entrance, source, folder } = fixture;
+  const extra = folder + "/extra.txt";
+  await writeFile(join(source, extra), "another file");
+  await fixture.cliAsync(source, "commit", extra);
+  const original = (await fixture.cliAsync(source, "ls", "/" + folder)).containers;
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button(moving ? "移动或重命名文件夹" : "删除文件夹").click();
+  if (moving) {
+    await dialog.getByRole("textbox", { name: "目录路径", exact: true }).fill("/disk1");
+  } else {
+    await dialog.getByRole("checkbox").check();
+  }
+  const receipt = page.waitForResponse(response => response.url().endsWith("/api") &&
+    response.request().postDataJSON().action === (moving ? "move_folder" : "delete_folder"));
+  await dialog.getByRole("button", { name: moving ? "保存" : "删除", exact: true }).click();
+  const { tree } = await (await receipt).json();
+  assert.deepEqual(mutations.slice().sort(), original.map(file => file.container_id).sort());
+  const done = original.find(file => file.container_id === mutations[0]);
+  const pending = original.find(file => file.container_id === mutations[1]);
+  assert.deepEqual(tree.files.map(file => file.container_id), [done.container_id]);
+  assert.deepEqual([tree.remaining_files, tree.remaining_folders, tree.removed_folders], [1, 1, []]);
+  await dialog.getByRole("heading", { name: "目录操作未完成" }).waitFor();
+  await dialog.getByText(/还有 1 个文件和 1 个源目录未确认完成/).waitFor();
+  await dialog.getByText(/fixture file operation unavailable/).waitFor();
+  assert.deepEqual((await fixture.cliAsync(source, "ls", "/" + folder)).containers, [pending]);
+  if (moving) {
+    const [moved] = (await fixture.cliAsync(source, "ls", "/disk1/资料")).containers;
+    assert.deepEqual([moved.name, tree.files[0].new_container_id], [done.name, moved.container_id]);
+    assert.notEqual(moved.container_id, done.container_id);
+  } else {
+    const [entry] = (await fixture.cliAsync(source, "recycle", "ls")).entries;
+    assert.deepEqual([entry.container.container_id, tree.files[0].recycle_id], [done.container_id, entry.recycle.recycle_id]);
+  }
 });
 
 test("a stale workspace deletion asks again before recycling the newer version", { timeout: 30_000 }, async t => {
@@ -631,9 +689,9 @@ test("recycle confirmation distinguishes same-name files on different disks", { 
   const secondPath = `${secondFolder}/${first.name}`;
   await mkdir(join(source, secondFolder), { recursive: true });
   await writeFile(join(source, secondPath), "other disk data");
-  const { data: { container: second } } = fixture.cli(source, "commit", secondPath, "--tag", "备用");
+  fixture.cli(source, "commit", secondPath, "--tag", "备用");
   await writeFile(join(source, secondPath), "updated on the other disk");
-  fixture.cli(source, "commit", secondPath);
+  const { data: { container: second } } = fixture.cli(source, "commit", secondPath);
   const page = await browser.newPage();
   page.setDefaultTimeout(8_000);
   const button = name => page.getByRole("button", { name, exact: true });
@@ -646,7 +704,8 @@ test("recycle confirmation distinguishes same-name files on different disks", { 
   const folders = [`/${folder}`, `/${secondFolder}`];
   for (const [index, path] of folders.entries()) {
     await row(path).getByRole("button", { name: "移入回收站", exact: true }).click();
-    assert.equal(await dialog.locator("#dialog-body").textContent(), `「${path}/${first.name}」将移入回收站，可从回收站还原。`);
+    const version = [first, second][index].latest_version;
+    assert.equal(await dialog.locator("#dialog-body").textContent(), `「${path}/${first.name}」（v${version}）将移入回收站，可从回收站还原。`);
     if (index === 0) {
       await dialog.getByRole("button", { name: "取消", exact: true }).click();
       await dialog.waitFor({ state: "hidden" });
@@ -671,6 +730,50 @@ test("recycle confirmation distinguishes same-name files on different disks", { 
   await dialog.waitFor({ state: "hidden" });
   await backup.waitFor({ state: "hidden" });
   assert.deepEqual(fixture.cli(source, "recycle", "ls").entries.map(entry => entry.container.container_id), [first.container_id]);
+});
+
+for (const [reason, change, advice] of [
+  ["path_changed", "move", "刷新并确认新位置"],
+  ["version_changed", "append", "刷新版本信息后重新确认"],
+]) test(`recycle confirmation refuses a concurrent ${change} without archiving the file`, { timeout: 30_000 }, async t => {
+  let capture = false;
+  const requests = [];
+  const fixture = await startFixture(t, { observeServer(request) {
+    if (capture) {
+      const url = new URL(request.url, "http://localhost");
+      requests.push([request.method, url.pathname, Object.fromEntries(url.searchParams)]);
+    }
+  } });
+  const { browser, entrance, folder, source } = fixture;
+  const { containers: [file] } = await fixture.cliAsync(source, "ls", "/" + folder);
+  const path = `${folder}/${file.name}`;
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").click();
+  await button("资料").click();
+  await page.getByRole("row").filter({ has: button(file.name) }).getByRole("button", { name: "移入回收站" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText(`「/${path}」（v1）将移入回收站，可从回收站还原。`, { exact: true }).waitFor();
+  const destination = change === "move" ? "/disk0/新位置" : "/" + folder;
+  if (change === "move") {
+    await fixture.cliAsync(source, "patch", file.container_id, "--folder", destination);
+  } else {
+    await writeFile(join(source, path), "another revision");
+    await fixture.cliAsync(source, "commit", path);
+  }
+  capture = true;
+  const reply = page.waitForResponse(r => r.url().endsWith("/api") && r.request().postDataJSON().action === "recycle");
+  await dialog.getByRole("button", { name: "移入回收站" }).click();
+  const response = await reply;
+  assert.deepEqual([response.status(), (await response.json()).reason], [409, reason]);
+  await dialog.getByRole("alert").getByText(advice, { exact: false }).waitFor();
+  capture = false;
+  assert.deepEqual(requests, [["DELETE", "/containers/" + file.container_id, { expected_version: "1", expected_path: "/" + path }]]);
+  const { containers: [preserved] } = await fixture.cliAsync(source, "ls", destination);
+  assert.deepEqual([preserved.container_id, preserved.latest_version], [file.container_id, change === "move" ? 1 : 2]);
+  assert.deepEqual((await fixture.cliAsync(source, "recycle", "ls")).entries, []);
 });
 
 async function checkRestoreNoticeAfterSessionLoss(t, dismissed) {

@@ -34,7 +34,7 @@ pub use catalog::Catalog;
 pub use checkout::{CheckoutRequest, CheckoutResult};
 pub use commit::{CommitOutcome, CommitRequest, ConflictChoice};
 use inspect::local_state;
-pub use sync::SyncReport;
+pub use sync::{SyncReport, TreeReport};
 
 fn occupied_path(path: &Path) -> Error {
     Error::LocalConflict(format!("本地目标已被占用 {}", path.display()))

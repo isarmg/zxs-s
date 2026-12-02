@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from urllib.parse import parse_qs, urlsplit
 
 from behavior_support import ServerCase
 from smoke import CLIENT, open_database, proxy_requests
@@ -160,29 +161,158 @@ class CrossDiskClient(ServerCase):
         self.assertEqual(local.read_bytes(), b"contents")
         self.assertFalse((t.b / "disk2/report.txt").exists())
 
-    def test_cross_disk_folder_move_prompts_target_sync_and_does_not_remap(self):
+    def test_tree_move_uses_each_confirmed_identity_and_preserves_empty_folders(self):
         t = self.zxs
-        created = self.create("/disk1/Projects", "notes.txt", b"published")
-        old = created["container"]["container_id"]
-        local = t.b / t.cli(t.b, "checkout", old)["local"]
-        local.write_bytes(b"local notes")
+        source, target = "/disk1/Projects", "/disk2/Archive"
+        dirty = self.create(source, "notes.txt", b"published")["container"]["container_id"]
+        clean = self.create(source, "clean.txt", b"first")["container"]["container_id"]
+        latest = self.append(clean, 1, b"second")
+        t.make_folders(source + "/Empty/Nested")
+        original = t.b / t.cli(t.b, "checkout", dirty)["local"]
+        clean_original = t.b / t.cli(t.b, "checkout", clean)["local"]
+        original.write_bytes(b"local notes")
         with ui(t.b, t.config) as action:
-            moved = action("move_folder", **{"from": "/disk1/Projects"}, folder="/disk2", name="Archive")
-        self.assertEqual(moved["folder"], "/disk2/Archive")
+            moved = action("move_folder", **{"from": source}, folder="/disk2", name="Archive")
+        self.assertEqual(moved["folder"], target)
+        tree = moved["tree"]
+        self.assertIsNone(tree["failure"])
+        self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (0, 0))
+        self.assertEqual(tree["created_folders"], [target, target + "/Empty", target + "/Empty/Nested"])
+        self.assertEqual(tree["removed_folders"], [source + "/Empty/Nested", source + "/Empty", source])
+        replacements = {item["container_id"]: item["new_container_id"] for item in tree["files"]}
+        self.assertEqual(set(replacements), {clean, dirty})
+        self.assertTrue(set(replacements.values()).isdisjoint(replacements))
+        self.assertEqual({item["path"] for item in tree["files"]}, {source + "/clean.txt", source + "/notes.txt"})
+        self.assertEqual(self.detail(replacements[clean])["versions"][1], latest["version"])
+        for old in replacements:
+            t.http("GET", f"/containers/{old}", 404)
+        t.http("GET", "/folders?folder=/disk1/Projects", 404)
+        t.http("GET", "/folders?folder=/disk2/Archive/Empty/Nested", 200)
         issue, = moved["issues"]
-        self.assertIn("请同步目标文件夹", issue["reason"])
-        target = t.b / "disk2/Archive/notes.txt"
-        self.assertEqual(local.read_bytes(), b"local notes")
-        self.assertFalse(target.exists())
-        row, = t.cli(t.b, "status")["entries"]
-        self.assertEqual(row["container_id"], old)
+        self.assertIn("先提交或备份", issue["reason"])
+        self.assertEqual(original.read_bytes(), b"local notes")
+        self.assertFalse(clean_original.exists())
+        self.assertEqual((t.b / "disk2/Archive/clean.txt").read_bytes(), b"second")
+        self.assertFalse((t.b / "disk2/Archive/notes.txt").exists())
+        rows = {row["container_id"]: row["state"] for row in t.cli(t.b, "status")["entries"]}
+        self.assertEqual(rows, {replacements[clean]: "clean", replacements[dirty]: "modified"})
 
-        entry, = self.listing(folder="/disk2/Archive")["containers"]
-        self.assertNotEqual(entry["container_id"], old)
-        synced = t.cli(t.b, "sync", "--folder", "/disk2/Archive")
-        self.assertEqual((synced["updated"], synced["issues"]), (1, []))
-        self.assertEqual(target.read_bytes(), b"published")
-        self.assertEqual(local.read_bytes(), b"local notes")
+    def test_tree_move_stops_after_a_concurrent_rename(self):
+        t = self.zxs
+        source, target = "/disk1/Stage", "/disk2/Archive"
+        first = self.create(source, "a.txt", b"a")["container"]["container_id"]
+        second = self.create(source, "b.txt", b"b")["container"]["container_id"]
+        attempted = []
+
+        def rename_second(request, response, _):
+            if request.command == "PATCH":
+                attempted.append((request.path, response.status))
+                if request.path == f"/containers/{first}" and response.status == 200:
+                    t.http("PATCH", f"/containers/{second}", 200,
+                           {"name": "safe.txt", "expected_path": source + "/b.txt"})
+            return True
+
+        with proxy_requests(t.port, rename_second) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            tree = t.cli(t.b, "mv-folder", source, target, expected=1)["tree"]
+        self.assertEqual(attempted, [(f"/containers/{first}", 200), (f"/containers/{second}", 409)])
+        self.assertEqual(tree["failure"]["path"], source + "/b.txt")
+        self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (1, 1))
+        self.assertEqual(tree["created_folders"], [target])
+        self.assertEqual(tree["removed_folders"], [])
+        receipt, = tree["files"]
+        self.assertEqual((receipt["path"], receipt["container_id"]), (source + "/a.txt", first))
+        self.assertEqual(self.detail(receipt["new_container_id"])["container"]["folder"], target)
+        self.assertEqual(self.detail(second)["container"]["name"], "safe.txt")
+
+    def test_recursive_recycle_keeps_an_unlisted_file_and_reports_empty_cleanup_failure(self):
+        t = self.zxs
+        source = "/disk1/Stage"
+        old = self.create(source, "a.txt", b"a")["container"]["container_id"]
+        deletes = []
+
+        def add_file_during_recycle(request, response, _):
+            if request.command == "DELETE" and request.path != "/sessions/current":
+                parts = urlsplit(request.path)
+                deletes.append((parts.path, parse_qs(parts.query), response.status))
+                if parts.path == f"/containers/{old}" and response.status == 200:
+                    self.create(source, "new.txt", b"new")
+            return True
+
+        with proxy_requests(t.port, add_file_during_recycle) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            tree = t.cli(t.b, "rmdir", source, "--recursive", expected=1)["tree"]
+        self.assertEqual(deletes, [
+            (f"/containers/{old}", {"expected_path": [source + "/a.txt"], "expected_version": ["1"]}, 200),
+            ("/folders", {"folder": [source]}, 409),
+        ])
+        self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (0, 1))
+        self.assertEqual(tree["failure"]["path"], source)
+        self.assertEqual(tree["removed_folders"], [])
+        archived, = tree["files"]
+        self.assertEqual((archived["container_id"], archived["path"]), (old, source + "/a.txt"))
+        self.assertTrue(archived["recycle_id"])
+        survivor, = self.listing(folder=source)["containers"]
+        self.assertEqual(survivor["name"], "new.txt")
+
+    def test_tree_inventory_must_finish_before_any_move_or_recycle(self):
+        t = self.zxs
+        source, target = "/disk1/Stage", "/disk2/new/Archive"
+        ids = {self.create(source, name)["container"]["container_id"] for name in ("a.txt", "b.txt")}
+        changes, pages = [], []
+
+        def lose_second_page(request, response, _):
+            parts = urlsplit(request.path)
+            if parts.path.startswith(("/folders", "/containers")) and request.command != "GET":
+                changes.append((request.command, request.path))
+            if request.command != "GET" or parts.path != "/containers":
+                return True
+            query = parse_qs(parts.query)
+            pages.append(query.get("cursor"))
+            if "cursor" in query:
+                return False
+            page = t.http("GET", request.path + "&limit=1", 200)[0]
+            data = json.dumps(page).encode()
+            request.send_response(response.status)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(data)))
+            request.end_headers()
+            request.wfile.write(data)
+            return False
+
+        with proxy_requests(t.port, lose_second_page) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            for args in (("mv-folder", source, target), ("rmdir", source, "--recursive")):
+                pages.clear()
+                with self.subTest(command=args[0]):
+                    self.assertIsNone(t.cli(t.b, *args, expected=1))
+                    self.assertIsNone(pages[0])
+                    self.assertTrue(any(pages[1:]))
+        self.assertEqual(changes, [])
+        self.assertEqual({item["container_id"] for item in self.listing(folder=source)["containers"]}, ids)
+        t.http("GET", "/folders?folder=/disk2/new", 404)
+
+    def test_tree_move_cannot_merge_into_an_existing_folder_or_file(self):
+        t = self.zxs
+        source = "/disk1/Stage"
+        original = self.create(source, "original.txt")["container"]["container_id"]
+        t.make_folders("/disk2/Existing")
+        occupant = self.create("/disk2", "taken.txt")["container"]["container_id"]
+        changes = []
+
+        def record(request, _, _body):
+            if request.command != "GET" and request.path.startswith(("/containers", "/folders")):
+                changes.append((request.command, request.path))
+            return True
+
+        with proxy_requests(t.port, record) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            for target in ("/disk2/Existing", "/disk2/taken.txt", "/disk2/taken.txt/inner"):
+                with self.subTest(target=target):
+                    self.assertIsNone(t.cli(t.b, "mv-folder", source, target, expected=3))
+        self.assertEqual(changes, [])
+        self.assertEqual(self.detail(original)["container"]["folder"], source)
+        self.assertEqual(self.detail(occupant)["container"]["name"], "taken.txt")
 
     def test_restore_does_not_rebind_the_old_source_tracking(self):
         t = self.zxs

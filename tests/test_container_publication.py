@@ -92,15 +92,11 @@ class ContainerPublication(ServerCase):
     def payload(self, cid, version):
         return self.zxs.http("GET", f"/containers/{cid}/versions/{version}/payload", 200)[0]
 
-    def history_tree(self, folder):
-        self.zxs.make_folders(folder + "/empty/deeper")
-        files = {}
-        for parent, name in [("", "notes"), ("/nested", "photo")]:
-            first = self.create(folder + parent, name, name.encode(), tags=["preserved"])
-            cid = first["container"]["container_id"]
-            second = self.append(cid, 1, (name + " v2").encode())
-            files[(parent, name)] = cid, [first["version"], second["version"]]
-        return files
+    def history_file(self, folder, name):
+        first = self.create(folder, name, name.encode(), tags=["preserved"])
+        cid = first["container"]["container_id"]
+        second = self.append(cid, 1, (name + " v2").encode())
+        return cid, [first["version"], second["version"]]
 
     def assert_history(self, cid, name, versions):
         detail = self.detail(cid)
@@ -123,57 +119,44 @@ class ContainerPublication(ServerCase):
         t.start()
         t.login_session()
 
-    def test_interrupted_cross_disk_folder_move_recovers_both_complete_trees(self):
+    def test_interrupted_cross_disk_container_move_recovers_both_histories(self):
         t = self.zxs
-        source, target = "/disk1/original", "/disk2/destination/copied"
-        files = self.history_tree(source)
-        t.http("POST", "/folders", 201, {"folder": "/disk2/destination"})
-        copied = t.data / target.lstrip("/")
-        ids = {}
-        with self.crash_after_sync(copied.parent, "PATCH", "/folders", {"from": source, "to": target}):
-            for (parent, name), (original, _) in files.items():
-                relative = Path(parent.lstrip("/")) / name / ".zxs"
-                src_meta = t.data / source.lstrip("/") / relative
-                self.assertEqual(json.loads(src_meta.read_bytes())["container_id"], original)
-                ids[name] = json.loads((copied / relative).read_bytes())["container_id"]
-            self.assertEqual(len(set(ids.values()) | {cid for cid, _ in files.values()}), 4)
-        for (parent, name), (original, versions) in files.items():
-            for cid, base in [(original, source), (ids[name], target)]:
-                row, = self.listing(folder=base + parent)["containers"]
-                self.assertEqual(row["container_id"], cid)
-                self.assert_history(cid, name, versions)
-        for base in (source, target):
-            empty = base + "/empty/deeper"
-            self.assertEqual(t.http("GET", f"/folders?folder={base}/empty", 200)[0]["folders"],
-                             [{"folder": empty}])
-            self.assertEqual(t.http("GET", f"/folders?folder={empty}", 200)[0]["folders"], [])
+        source, target, name = "/disk1/original", "/disk2/destination", "notes"
+        cid, versions = self.history_file(source, name)
+        t.make_folders(target)
+        destination = t.data / target.lstrip("/")
+        live = t.data / source.lstrip("/") / name
+        move = {"expected_path": f"{source}/{name}", "folder": target}
+        with self.crash_after_sync(destination, "PATCH", f"/containers/{cid}", move):
+            self.assertEqual(json.loads((live / ".zxs").read_bytes())["container_id"], cid)
+            new_id = json.loads((destination / name / ".zxs").read_bytes())["container_id"]
+            self.assertNotEqual(new_id, cid)
+        for folder, expected in [(source, cid), (target, new_id)]:
+            row, = self.listing(folder=folder)["containers"]
+            self.assertEqual(row["container_id"], expected)
+            self.assert_history(expected, name, versions)
 
-    def test_interrupted_recursive_recycle_recovers_every_archive_and_live_original(self):
+    def test_interrupted_container_recycle_recovers_archive_and_live_original(self):
         t = self.zxs
-        source = "/disk1/original"
-        files = self.history_tree(source)
+        source, name = "/disk1/original", "notes"
+        cid, versions = self.history_file(source, name)
         t.stop()
         (t.recycle / "rec2").rename(t.root / "offline-recycle")
-        archive = t.recycle / "rec1"  # A single parent fsync makes the entire batch durable.
-        with self.crash_after_sync(archive, "DELETE", f"/folders?folder={source}&recursive=true"):
-            batches = list(archive.glob("????-??-??_*"))
-            self.assertEqual(len(batches), len(files))
-            for (parent, name), (cid, _) in files.items():
-                live = t.data / source.lstrip("/") / parent.lstrip("/") / name / ".zxs"
-                self.assertEqual(json.loads(live.read_bytes())["container_id"], cid)
-        entries = t.http("GET", "/recycle", 200)[0]["entries"]
-        self.assertEqual(len(entries), len(files))
-        archived = {entry["container"]["container_id"]: entry for entry in entries}
-        t.make_folders("/disk2/restored")
-        for (parent, name), (cid, versions) in files.items():
-            row, = self.listing(folder=source + parent)["containers"]
-            self.assertEqual(row["container_id"], cid)
-            self.assert_history(cid, name, versions)
-            rid = archived[cid]["recycle"]["recycle_id"]
-            saved, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk2/restored"})
-            self.assertNotEqual(saved["container_id"], cid)
-            self.assert_history(saved["container_id"], name, versions)
-            self.assertEqual(self.payload(cid, 2), (name + " v2").encode())
+        archive = t.recycle / "rec1"
+        live = t.data / source.lstrip("/") / name
+        with self.crash_after_sync(archive, "DELETE", f"/containers/{cid}?expected_version=2"):
+            batch, = archive.glob("????-??-??_*")
+            self.assertEqual(list((archive / ".zxs/incoming").iterdir()), [])
+            self.assertEqual(json.loads((live / ".zxs").read_bytes())["container_id"], cid)
+            self.assertEqual(json.loads((batch / name / ".zxs").read_bytes())["container_id"], cid)
+        entry, = t.http("GET", "/recycle", 200)[0]["entries"]
+        self.assertEqual(entry["container"]["container_id"], cid)
+        self.assert_history(cid, name, versions)
+        rid = entry["recycle"]["recycle_id"]
+        saved, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk2"})
+        self.assertNotEqual(saved["container_id"], cid)
+        self.assert_history(saved["container_id"], name, versions)
+        self.assert_history(cid, name, versions)
 
     def wait_for_stage(self, directory, pattern):
         deadline = monotonic() + 5
@@ -200,6 +183,18 @@ class ContainerPublication(ServerCase):
             writing = pool.submit(self.append, cid, 1, b"winner")
             with self.at_sync(listener):
                 self.assertTrue((t.path(first) / "v000002/first").is_file())
+                busy = t.prune(cid, 1, 1, 1, status=409)
+                self.assertEqual(busy["code"], "conflict")
+                self.assertNotIn("reason", busy)
+                # Neither root can be a container path or block a whole disk during preflight.
+                for container, claimed, status, code in [
+                    (others[0], "/disk1", 409, "path_changed"),
+                    ("0" * 32, "/", 404, "not_found"),
+                ]:
+                    params = {"expected_version": 9, "expected_path": claimed}
+                    error, _ = t.http("POST", f"/containers/{container}/versions", status, b"invalid",
+                                      upload_headers(params))
+                    self.assertEqual(error.get("reason", error["code"]), code)
                 competing = pool.submit(t.http, "POST", f"/containers/{cid}/versions", 409,
                                         b"stale", upload_headers({"expected_version": 1,
                                                                   "expected_path": "/disk1/team/first"}))
