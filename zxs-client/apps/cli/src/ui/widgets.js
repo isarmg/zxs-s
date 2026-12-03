@@ -1,8 +1,8 @@
 export const $ = id => document.getElementById(id);
+export const remotePath = (folder, name) => (folder === "/" ? "/" : folder + "/") + name;
 export const isZipName = name => /\.zip$/i.test(name);
 
 const paths = {
-  disk: "M3 3.25h10l1.5 6.25v3.25h-13V9.5zM1.5 9.5h13m-9.75 1.65h.01m2.25 0h.01",
   folder: "M1.75 4.5A1.25 1.25 0 0 1 3 3.25h3l1.5 1.5H13A1.25 1.25 0 0 1 14.25 6v5.75A1.25 1.25 0 0 1 13 13H3a1.25 1.25 0 0 1-1.25-1.25z",
   bundle: "M8 12.75H3A1.25 1.25 0 0 1 1.75 11.5v-7A1.25 1.25 0 0 1 3 3.25h3l1.5 1.5H13A1.25 1.25 0 0 1 14.25 6v1M9.5 8.75h5v5h-5zM11 11.25h2",
   tag: "M2.75 2.75h5.5l5.5 5.5-5.5 5.5-5.5-5.5zM5.5 5.5h.01",

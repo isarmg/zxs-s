@@ -334,7 +334,7 @@ class TransferBehavior(ServerCase):
         params = {"folder": source + "/notes", "name": "note.txt"}
         auth = {"Authorization": f"Bearer {t.token}"}
         headers = upload_headers(params) | auth | {"Content-Length": "4"}
-        stage = t.data / "disk1/.zxs/staging"
+        stage = t.data / ".zxs/staging"
         with context_connection(t.port) as upload:
             upload.putrequest("POST", "/containers")
             for name, value in headers.items():
@@ -357,7 +357,7 @@ class TransferBehavior(ServerCase):
         item = saved["container"]["container_id"]
         self.assertEqual(t.http("GET", f"/containers/{item}/versions/1/payload", 200)[0], b"next")
 
-    def test_cross_disk_folder_move_rejects_a_late_append_to_the_retired_id(self):
+    def test_folder_move_rejects_an_inflight_append_to_the_old_path(self):
         t = self.zxs
         t.cli(t.a, "login", t.endpoint)
         source, target = "/disk1/Uploads", "/disk2/Moved"
@@ -371,7 +371,7 @@ class TransferBehavior(ServerCase):
             for name, value in headers.items():
                 upload.putheader(name, value)
             upload.endheaders(b"ne")
-            stage = t.data / "disk1/.zxs/staging"
+            stage = t.data / ".zxs/staging"
             deadline = monotonic() + 5
             while not any(stage.glob("*/v000002/note.txt")):
                 self.assertLess(monotonic(), deadline, "upload did not reach staging")
@@ -383,49 +383,34 @@ class TransferBehavior(ServerCase):
             self.assertEqual(json.loads(moved_result.stdout)["folder"], target)
             upload.send(b"xt")
             reply = upload.getresponse()
-            self.assertEqual(reply.status, 404, reply.read())
+            self.assertEqual(reply.status, 409)
+            self.assertEqual(json.loads(reply.read())["reason"], "path_changed")
 
-        t.http("GET", f"/containers/{cid}", 404)
         (moved,) = self.listing(folder=target)["containers"]
-        self.assertNotEqual(moved["container_id"], cid)
+        self.assertEqual(moved["container_id"], cid)
         self.assertEqual(t.http("GET", f"/containers/{moved['container_id']}/versions/1/payload", 200)[0],
                          b"original")
         self.assertEqual(moved["latest_version"], 1)
         self.assertFalse(list(stage.iterdir()))
 
-    def test_tree_operation_stops_when_a_committed_receipt_is_lost(self):
+    def test_folder_move_with_a_lost_receipt_keeps_the_whole_tree_at_the_destination(self):
         t = self.zxs
-        for moving in (True, False):
-            with self.subTest(moving=moving):
-                source = "/disk1/Move" if moving else "/disk1/Recycle"
-                target = "/disk2/Moved"
-                a = self.create(source, "a.txt", b"a")["container"]["container_id"]
-                b = self.create(source, "b.txt", b"b")["container"]["container_id"]
-                method = "PATCH" if moving else "DELETE"
-                attempts = []
+        source, target = "/disk1/Move", "/disk2/Moved"
+        ids = {self.create(source, name, name.encode())["container"]["container_id"] for name in ("a", "b")}
+        writes = []
 
-                def lose_first_receipt(request, response, _):
-                    path = urlsplit(request.path).path
-                    if request.command == method and path.startswith("/containers/"):
-                        attempts.append((path, response.status))
-                        return path != f"/containers/{a}"
-                    return True
+        def drop_receipt(request, response, _):
+            if request.command == "PATCH":
+                writes.append((request.path, response.status))
+                return False
+            return True
 
-                operation = ("mv-folder", source, target) if moving else ("rmdir", source, "--recursive")
-                with proxy_requests(t.port, lose_first_receipt) as endpoint:
-                    t.cli(t.a, "login", endpoint)
-                    report = t.cli(t.a, *operation, expected=1)["tree"]
-
-                self.assertEqual(attempts, [(f"/containers/{a}", 200)])
-                self.assertEqual((report["files"], report["remaining_files"]), ([], 2))
-                self.assertEqual(report["failure"]["path"], source + "/a.txt")
-                self.assertEqual(self.detail(b)["container"]["folder"], source)
-                t.http("GET", f"/containers/{a}", 404)
-                if moving:
-                    self.assertEqual([c["name"] for c in self.listing(folder=target)["containers"]], ["a.txt"])
-                else:
-                    items = t.http("GET", "/recycle", 200)[0]["entries"]
-                    self.assertEqual([entry["container"]["container_id"] for entry in items], [a])
+        with proxy_requests(t.port, drop_receipt) as endpoint:
+            t.cli(t.a, "login", endpoint)
+            t.cli(t.a, "mv-folder", source, target, expected=1)
+        self.assertEqual(writes, [("/folders", 200)])
+        self.assertEqual({c["container_id"] for c in self.listing(folder=target)["containers"]}, ids)
+        self.assertFalse((t.data / source[1:]).exists())
 
     def test_folder_writes_reject_receipts_for_a_different_path(self):
         t = self.zxs
@@ -505,7 +490,7 @@ class TransferBehavior(ServerCase):
         self.assertEqual(confirmed, 2)
         proposal = {"first_retained_version": 2, "expected_latest_version": confirmed,
                     "expected_first_retained_version": 1}
-        stage = t.data / "disk1/.zxs/staging"
+        stage = t.data / ".zxs/staging"
         def start_append(upload, latest):
             upload.putrequest("POST", base + "/versions")
             headers = upload_headers({"expected_version": latest, "expected_path": "/disk1/cut.txt"})
@@ -546,14 +531,14 @@ class TransferBehavior(ServerCase):
         t.http("POST", base + "/prune", 204, current)
         self.assertEqual(self.detail(cid)["versions"], [second, third])
 
-    def test_desktop_disconnect_releases_the_workspace_during_a_move(self):
-        self.check_desktop_disconnect_during_move()
+    def test_desktop_disconnect_releases_the_workspace_during_recursive_recycle(self):
+        self.check_desktop_disconnect_during_recycle()
 
     def test_desktop_disconnect_after_cli_switch_releases_the_old_workspace(self):
         with proxy_requests(self.zxs.port, lambda *_: True) as endpoint:
-            self.check_desktop_disconnect_during_move(endpoint)
+            self.check_desktop_disconnect_during_recycle(endpoint)
 
-    def check_desktop_disconnect_during_move(self, changed_endpoint=None):
+    def check_desktop_disconnect_during_recycle(self, changed_endpoint=None):
         t = self.zxs
         source = "/disk1/Uploads"
         first = self.create(source, "a.txt", b"first")["container"]["container_id"]
@@ -561,7 +546,7 @@ class TransferBehavior(ServerCase):
         accepted, release = Event(), Event()
 
         def hold_receipt(request, response, _):
-            if (request.command, request.path, response.status) == ("PATCH", f"/containers/{first}", 200):
+            if (request.command, urlsplit(request.path).path, response.status) == ("DELETE", f"/containers/{first}", 200):
                 accepted.set()
                 release.wait(8)
                 return False
@@ -571,15 +556,15 @@ class TransferBehavior(ServerCase):
         t.cli(t.a, "login", endpoint)
         local = t.a / t.cli(t.a, "checkout", second)["local"]
         with ui(t.a, t.config) as action, ThreadPoolExecutor() as tasks:
-            move = tasks.submit(action, "move_folder", **{"from": source, "folder": "/disk2", "name": "Moved"})
+            operation = tasks.submit(action, "delete_folder", folder=source, recursive=True)
             try:
-                self.assertTrue(accepted.wait(5), "the first move receipt did not reach the relay")
+                self.assertTrue(accepted.wait(5), "the first recycle receipt did not reach the relay")
                 if changed_endpoint is not None:
                     t.cli(t.a, "login", changed_endpoint)
                     self.assertEqual(action("session")["server"], changed_endpoint)
                 self.assertIsNone(action("logout")["server"])
                 t.cli(t.a, "status")
-                report = move.result(timeout=5)["tree"]
+                report = operation.result(timeout=5)["tree"]
             finally:
                 release.set()
             self.assertEqual((report["files"], report["remaining_files"]), ([], 2), report)
@@ -587,7 +572,8 @@ class TransferBehavior(ServerCase):
 
         self.assertEqual(local.read_bytes(), b"second")
         self.assertEqual(self.detail(second)["container"]["folder"], source)
-        self.assertEqual([c["name"] for c in self.listing(folder="/disk2/Moved")["containers"]], ["a.txt"])
+        items = t.http("GET", "/recycle", 200)[0]["entries"]
+        self.assertEqual([item["container"]["container_id"] for item in items], [first])
 
     def test_inflight_sync_preserves_progress_after_another_tab_detects_a_password_change(self):
         t = self.zxs

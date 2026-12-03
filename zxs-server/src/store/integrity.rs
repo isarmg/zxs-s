@@ -6,7 +6,7 @@ use crate::domain::{
 
 use super::{
     Layout, Store,
-    fs_ops::{container_meta, read_version_files, write_staged_json},
+    fs_ops::{container_meta, read_version_files},
 };
 
 impl Store {
@@ -16,17 +16,14 @@ impl Store {
         Ok((meta.id, count))
     }
 
-    // Rewrite identity only on a verified staged copy; recycle keeps the original ID.
-    pub fn prepare_copy(path: &Path, expected: &Detail, target: &ContainerId) -> Result<()> {
-        let mut meta = container_meta(path)?;
+    pub fn verify_live(&self, expected: &Detail) -> Result<()> {
+        let path = self.paths.container(&expected.container);
+        self.require_directory(&path)?;
+        let meta = container_meta(&path)?;
         if meta != expected.container.metadata(meta.first_retained_version) {
-            return Err(Error::IncompleteHistory(path.into()));
+            return Err(Error::IncompleteHistory(path));
         }
-        verified_versions(path, &meta, Some(&expected.versions))?;
-        if &meta.id != target {
-            meta.id = target.clone();
-            write_staged_json(&Layout::metadata(path), &meta)?;
-        }
+        verified_versions(&path, &meta, Some(&expected.versions))?;
         Ok(())
     }
 }

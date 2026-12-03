@@ -297,7 +297,11 @@ impl Workspace {
         let tracked = self.db.track_for_container(id);
         let path = match &tracked {
             Ok(Some(track)) => track.path.as_str().into(),
-            _ => format!("{}/{}", entry.folder, entry.name),
+            _ => format!(
+                "{}/{}",
+                entry.folder.as_str().trim_end_matches('/'),
+                entry.name
+            ),
         };
         let result = tracked.and_then(|track| {
             // A blocked mirror folder still permits syncing to a custom destination.

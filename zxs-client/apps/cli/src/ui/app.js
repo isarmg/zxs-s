@@ -1,6 +1,6 @@
 import { api, connect, editTags, getTarget, initBundle, onSessionRejected, selectWorkspace, post, purge, recoverAfterReport, setTarget, submitCurrentDirectory, switchAccount } from "./api.js";
 import { empty, renderDetail, renderList, renderListFooter, renderView, rowLink, tagList } from "./view.js";
-import { $, action, busy, create, dismissDialog, getDialogVersion, icon, report, resetBusy, show } from "./widgets.js";
+import { $, action, busy, create, dismissDialog, getDialogVersion, icon, report, resetBusy, remotePath, show } from "./widgets.js";
 
 const state = {
   view: "files", folder: "/", cursor: null, selectedFile: null, server: null, workspace: "",
@@ -194,17 +194,17 @@ function resetPagination() {
 function renderFileActions() {
   const files = state.view === "files";
   const filtering = state.search || $("search").value || (files && $("filters").elements.tag.value);
-  const inDisk = files && state.folder !== "/" && !filtering;
+  const fileFolder = files && !filtering;
   const workspace = state.view === "workspace";
   const sync = $("sync");
-  sync.hidden = !state.server || !(workspace || inDisk);
+  sync.hidden = !state.server || !(workspace || fileFolder);
   sync.querySelector("span").textContent = workspace ? "同步已追踪" : "同步此目录";
   $("workspace-tools").hidden = !workspace;
   const folderReady = state.server && state.workspaceBundle !== undefined && !filtering;
   const submit = $("submit-local");
   submit.hidden = !folderReady || state.folder === ".";
   submit.querySelector("span").textContent = state.workspaceBundle ? "提交目录包" : "提交当前目录";
-  $("init-bundle").hidden = !folderReady || !state.folder.includes("/") || Boolean(state.workspaceBundle);
+  $("init-bundle").hidden = !folderReady || state.folder === "." || Boolean(state.workspaceBundle);
   const tags = $("edit-tags");
   tags.hidden = !state.server || !files;
   tags.disabled = !state.selectedFile;
@@ -256,7 +256,7 @@ async function detail(id, focus = false, fromList = false, version = getDialogVe
   });
   const title = currentLink()?.title;
   if (!title) return;
-  if (!data || (state.search ? title : `${state.folder}/${title}`) !== `${data.container.folder}/${data.container.name}`) {
+  if (!data || (state.search ? title : remotePath(state.folder, title)) !== remotePath(data.container.folder, data.container.name)) {
     closeDetail();
     return fromList ? undefined : load(false, version, { background });
   }

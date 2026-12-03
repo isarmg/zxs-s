@@ -9,7 +9,7 @@ from smoke import CLIENT, open_database, proxy_requests
 from workspace_selection import ui
 
 
-class CrossDiskClient(ServerCase):
+class ContainerMoves(ServerCase):
     def setUp(self):
         super().setUp()
         self.zxs.cli(self.zxs.b, "login", self.zxs.endpoint)
@@ -77,7 +77,7 @@ class CrossDiskClient(ServerCase):
                 else:
                     self.assertEqual(saved["tags"], ["other-1"])
 
-    def test_move_uses_new_id_only_in_the_issuing_workspace(self):
+    def test_moved_container_keeps_its_identity_in_both_workspaces(self):
         t = self.zxs
         original, old, local = self.check_out(t.b, "report.txt", b"first version")
         latest = self.append(old, 1, b"second version")
@@ -85,10 +85,9 @@ class CrossDiskClient(ServerCase):
 
         moved, warning = self.patch(old, "--folder", "/disk2/Work", "--name", "renamed.txt")
         new = moved["container_id"]
-        self.assertNotEqual(new, old)
+        self.assertEqual(new, old)
         self.assertNotIn("原追踪", warning)
         self.assertEqual(self.detail(new)["versions"], [original["version"], latest["version"]])
-        t.http("GET", f"/containers/{old}", 404)
         self.assertFalse(local.exists())
         moved_path = t.b / "disk2/Work/renamed.txt"
         self.assertEqual(moved_path.read_bytes(), b"first version")
@@ -98,11 +97,9 @@ class CrossDiskClient(ServerCase):
         row, = t.cli(t.b, "status")["entries"]
         self.assertEqual((row["container_id"], row["state"], row["remote_missing"]),
                          (new, "clean", False))
-        self.assertEqual(t.cli(t.a, "sync")["remote_missing"], ["disk1/report.txt"])
-        self.assertEqual(other.read_bytes(), b"second version")
-        self.assertFalse((t.a / "disk2/Work/renamed.txt").exists())
-        row, = t.cli(t.a, "status")["entries"]
-        self.assertEqual((row["container_id"], row["remote_missing"]), (old, True))
+        self.assertEqual(t.cli(t.a, "sync")["remote_missing"], [])
+        self.assertFalse(other.exists())
+        self.assertEqual((t.a / "disk2/Work/renamed.txt").read_bytes(), b"second version")
 
         renamed, _ = self.patch(new, "--name", "same-disk.txt")
         self.assertEqual(renamed["container_id"], new)
@@ -114,13 +111,13 @@ class CrossDiskClient(ServerCase):
         self.assertEqual((tagged["container_id"], tagged["name"], tagged["tags"]),
                          (new, "same-disk.txt", ["work"]))
 
-    def test_confirmed_move_keeps_dirty_bytes_and_can_append_to_new_id(self):
+    def test_confirmed_move_keeps_dirty_bytes_and_can_append(self):
         t = self.zxs
         _, old, local = self.check_out(t.b, "draft.txt", b"published")
         local.write_bytes(b"unsubmitted draft")
         moved, warning = self.patch(old, "--folder", "/disk2/Work")
         new = moved["container_id"]
-        self.assertNotEqual(new, old)
+        self.assertEqual(new, old)
         self.assertIn("先提交或备份", warning)
         self.assertEqual(local.read_bytes(), b"unsubmitted draft")
         self.assertFalse((t.b / "disk2/Work/draft.txt").exists())
@@ -155,23 +152,23 @@ class CrossDiskClient(ServerCase):
 
         (status, moved), = replies
         self.assertEqual(status, 200)
-        self.assertNotEqual(moved["container_id"], old)
+        self.assertEqual(moved["container_id"], old)
         self.assertEqual(local.read_bytes(), b"contents")
         self.assertFalse((t.b / "disk2/report.txt").exists())
         self.assertEqual(self.detail(moved["container_id"])["container"]["folder"], "/disk2")
 
-    def test_receipt_does_not_rebind_a_track_from_another_endpoint(self):
+    def test_matching_identity_and_history_follow_a_move_through_a_second_address(self):
         t = self.zxs
         _, old, local = self.check_out(t.b, "report.txt", b"contents")
         with proxy_requests(t.port, lambda *_: True) as endpoint:
             t.cli(t.b, "login", endpoint)
             moved, warning = self.patch(old, "--folder", "/disk2")
-        self.assertNotEqual(moved["container_id"], old)
-        self.assertIn("另一服务器", warning)
+        self.assertEqual(moved["container_id"], old)
+        self.assertEqual(warning, "")
         row, = t.cli(t.b, "status")["entries"]
-        self.assertEqual((row["container_id"], row["path"]), (old, "disk1/report.txt"))
-        self.assertEqual(local.read_bytes(), b"contents")
-        self.assertFalse((t.b / "disk2/report.txt").exists())
+        self.assertEqual((row["container_id"], row["path"]), (old, "disk2/report.txt"))
+        self.assertFalse(local.exists())
+        self.assertEqual((t.b / "disk2/report.txt").read_bytes(), b"contents")
 
     def test_inconsistent_container_receipts_keep_local_tracking(self):
         t = self.zxs
@@ -188,7 +185,7 @@ class CrossDiskClient(ServerCase):
             writes.append((request.command, path))
             result = json.loads(body)
             if request.command == "PATCH":
-                result["container_id"] = move_id
+                result["container_id"] = recycle_id
             else:
                 result["container"]["container_id"] = move_id
             content = json.dumps(result).encode()
@@ -221,8 +218,8 @@ class CrossDiskClient(ServerCase):
             db.execute("INSERT INTO interrupted_checkout VALUES (?, ?, ?)",
                        (old, pending["path"], record))
         moved, warning = self.patch(old, "--folder", "/disk2")
-        self.assertNotEqual(moved["container_id"], old)
-        self.assertIn("原检出未迁移", warning)
+        self.assertEqual(moved["container_id"], old)
+        self.assertIn("上次检出中断", warning)
         with open_database(t.b / ".zxs/workspace.sqlite") as db:
             self.assertEqual(db.execute("SELECT id,data FROM interrupted_checkout").fetchall(),
                              [(old, record)])
@@ -244,18 +241,8 @@ class CrossDiskClient(ServerCase):
         with ui(t.b, t.config) as action:
             moved = action("move_folder", **{"from": source}, folder="/disk2", name="Archive")
         self.assertEqual(moved["folder"], target)
-        tree = moved["tree"]
-        self.assertIsNone(tree["failure"])
-        self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (0, 0))
-        self.assertEqual(tree["created_folders"], [target, target + "/Empty", target + "/Empty/Nested"])
-        self.assertEqual(tree["removed_folders"], [source + "/Empty/Nested", source + "/Empty", source])
-        replacements = {item["container_id"]: item["new_container_id"] for item in tree["files"]}
-        self.assertEqual(set(replacements), {clean, dirty})
-        self.assertTrue(set(replacements.values()).isdisjoint(replacements))
-        self.assertEqual({item["path"] for item in tree["files"]}, {source + "/clean.txt", source + "/notes.txt"})
-        self.assertEqual(self.detail(replacements[clean])["versions"][1], latest["version"])
-        for old in replacements:
-            t.http("GET", f"/containers/{old}", 404)
+        self.assertNotIn("tree", moved)
+        self.assertEqual(self.detail(clean)["versions"][1], latest["version"])
         t.http("GET", "/folders?folder=/disk1/Projects", 404)
         t.http("GET", "/folders?folder=/disk2/Archive/Empty/Nested", 200)
         issue, = moved["issues"]
@@ -265,54 +252,48 @@ class CrossDiskClient(ServerCase):
         self.assertEqual((t.b / "disk2/Archive/clean.txt").read_bytes(), b"second")
         self.assertFalse((t.b / "disk2/Archive/notes.txt").exists())
         rows = {row["container_id"]: row["state"] for row in t.cli(t.b, "status")["entries"]}
-        self.assertEqual(rows, {replacements[clean]: "clean", replacements[dirty]: "modified"})
+        self.assertEqual(rows, {clean: "clean", dirty: "modified"})
 
     def test_tree_operations_skip_a_renamed_file_and_finish_independent_siblings(self):
         t = self.zxs
-        for moving in (True, False):
-            source = "/disk1/Move" if moving else "/disk1/Recycle"
-            target = "/disk2/Archive"
-            with self.subTest(source=source):
-                first = self.create(source, "a.txt", b"a")["container"]["container_id"]
-                second = self.create(source + "/blocked", "b.txt", b"b")["container"]["container_id"]
-                third = self.create(source + "/clean", "c.txt", b"c")["container"]["container_id"]
-                attempted, removed = [], []
+        source = "/disk1/Recycle"
+        first = self.create(source, "a.txt", b"a")["container"]["container_id"]
+        second = self.create(source + "/blocked", "b.txt", b"b")["container"]["container_id"]
+        third = self.create(source + "/clean", "c.txt", b"c")["container"]["container_id"]
+        attempted, removed = [], []
 
-                def rename_second(request, response, _):
-                    parts = urlsplit(request.path)
-                    if parts.path.startswith("/containers/") and request.command == ("PATCH" if moving else "DELETE"):
-                        attempted.append((parts.path, response.status))
-                        if parts.path == f"/containers/{first}" and response.status == 200:
-                            t.http("PATCH", f"/containers/{second}", 200,
-                                   {"name": "safe.txt", "expected_path": source + "/blocked/b.txt"})
-                    if request.command == "DELETE" and parts.path == "/folders":
-                        removed.append(parse_qs(parts.query)["folder"][0])
-                    return True
+        def rename_second(request, response, _):
+            parts = urlsplit(request.path)
+            if parts.path.startswith("/containers/") and request.command == "DELETE":
+                attempted.append((parts.path, response.status))
+                if parts.path == f"/containers/{first}" and response.status == 200:
+                    t.http("PATCH", f"/containers/{second}", 200,
+                           {"name": "safe.txt", "expected_path": source + "/blocked/b.txt"})
+            if request.command == "DELETE" and parts.path == "/folders":
+                removed.append(parse_qs(parts.query)["folder"][0])
+            return True
 
-                with proxy_requests(t.port, rename_second) as endpoint:
-                    t.cli(t.b, "login", endpoint)
-                    cmd = ("mv-folder", source, target) if moving else ("rmdir", source, "--recursive")
-                    report = t.cli(t.b, *cmd, expected=1)
-                tree = report["tree"]
-                self.assertEqual(attempted, [(f"/containers/{first}", 200), (f"/containers/{second}", 409),
-                                             (f"/containers/{third}", 200)])
-                self.assertEqual(tree["failure"]["path"], source + "/blocked/b.txt")
-                self.assertEqual(report["issues"], [])
-                self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (1, 2))
-                self.assertEqual(tree["removed_folders"], [source + "/clean"])
-                self.assertEqual(removed, tree["removed_folders"])
-                self.assertEqual(self.detail(second)["container"]["name"], "safe.txt")
-                self.assertEqual(t.http("GET", f"/containers/{second}/versions/1/payload", 200)[0], b"b")
-                self.assertEqual([item["container_id"] for item in tree["files"]], [first, third])
-                self.assertEqual([item["path"] for item in tree["files"]], [source + "/a.txt", source + "/clean/c.txt"])
-                if moving:
-                    for item, folder in zip(tree["files"], (target, target + "/clean")):
-                        self.assertEqual(self.detail(item["new_container_id"])["container"]["folder"], folder)
-                else:
-                    archived = {entry["recycle"]["recycle_id"]: entry["container"]["container_id"]
-                                for entry in t.http("GET", "/recycle", 200)[0]["entries"]}
-                    for item in tree["files"]:
-                        self.assertEqual(archived[item["recycle_id"]], item["container_id"])
+        with proxy_requests(t.port, rename_second) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            cmd = ("rmdir", source, "--recursive")
+            report = t.cli(t.b, *cmd, expected=1)
+        tree = report["tree"]
+        self.assertEqual(attempted, [(f"/containers/{first}", 200), (f"/containers/{second}", 409),
+                                     (f"/containers/{third}", 200)])
+        self.assertEqual(tree["failure"]["path"], source + "/blocked/b.txt")
+        self.assertEqual(report["issues"], [])
+        self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (1, 2))
+        self.assertEqual(tree["removed_folders"], [source + "/clean"])
+        self.assertEqual(removed, tree["removed_folders"])
+        self.assertEqual(self.detail(second)["container"]["name"], "safe.txt")
+        self.assertEqual(t.http("GET", f"/containers/{second}/versions/1/payload", 200)[0], b"b")
+        self.assertEqual([item["container_id"] for item in tree["files"]], [first, third])
+        self.assertEqual([item["path"] for item in tree["files"]], [source + "/a.txt", source + "/clean/c.txt"])
+        archived = {entry["recycle"]["recycle_id"]: entry["container"]["container_id"]
+                    for entry in t.http("GET", "/recycle", 200)[0]["entries"]}
+        for item in tree["files"]:
+            self.assertEqual(archived[item["recycle_id"]], item["container_id"])
+
 
     def test_recursive_recycle_keeps_an_unlisted_file_and_reports_empty_cleanup_failure(self):
         t = self.zxs
@@ -408,7 +389,7 @@ class CrossDiskClient(ServerCase):
 
         with proxy_requests(t.port, lose_second_page) as endpoint:
             t.cli(t.b, "login", endpoint)
-            for args in (("mv-folder", source, target), ("rmdir", source, "--recursive")):
+            for args in (("rmdir", source, "--recursive"),):
                 pages.clear()
                 with self.subTest(command=args[0]):
                     self.assertIsNone(t.cli(t.b, *args, expected=1))
@@ -436,7 +417,7 @@ class CrossDiskClient(ServerCase):
             for target in ("/disk2/Existing", "/disk2/taken.txt", "/disk2/taken.txt/inner"):
                 with self.subTest(target=target):
                     self.assertIsNone(t.cli(t.b, "mv-folder", source, target, expected=3))
-        self.assertEqual(changes, [])
+        self.assertIn(("PATCH", "/folders"), changes)
         self.assertEqual(self.detail(original)["container"]["folder"], source)
         self.assertEqual(self.detail(occupant)["container"]["name"], "taken.txt")
 
@@ -448,11 +429,10 @@ class CrossDiskClient(ServerCase):
         rid = item["recycle"]["recycle_id"]
         restored = t.cli(t.b, "restore", rid, "--folder", "/disk2/Recovered")
         new = restored["container_id"]
-        self.assertNotEqual(new, old)
+        self.assertEqual(new, old)
         self.assertEqual(local.read_bytes(), b"unsubmitted draft")
         row, = t.cli(t.b, "status")["entries"]
         self.assertEqual((row["container_id"], row["state"]), (old, "modified"))
         self.assertFalse((t.b / "disk2/Recovered/report.txt").exists())
-        target = t.b / t.cli(t.b, "checkout", new)["local"]
-        self.assertEqual(target.read_bytes(), b"published")
+        self.assertEqual(self.detail(new)["container"]["folder"], "/disk2/Recovered")
         self.assertEqual(local.read_bytes(), b"unsubmitted draft")

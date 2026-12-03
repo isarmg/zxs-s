@@ -4,8 +4,8 @@ use rusqlite::{Connection, StatementStatus, named_params};
 
 use crate::{
     domain::{
-        Blake3Hash, Change, Container, ContainerId, DiskName, Error, FileName, Filter, FolderPath,
-        RecycleId, RecycleInfo, Recycled, Result, TagName, VersionNum,
+        Blake3Hash, Change, Container, ContainerId, Error, FileName, Filter, FolderPath, RecycleId,
+        RecycleInfo, Recycled, Result, TagName, VersionNum,
     },
     test_support::TestDir,
 };
@@ -77,21 +77,14 @@ fn path_patch_writes_one_parent_row_and_preserves_its_summary() -> Result<()> {
     );
 
     let moved = Container {
-        id: ContainerId::parse("b".repeat(32))?,
         folder: FolderPath::parse("/other")?,
         ..renamed.clone()
     };
     super::put_folder(&tx, &moved.folder)?;
     let changes = tx.total_changes();
     super::patch_container(&tx, &renamed, &moved)?;
-    // One container, one version and two tags changed IDs.
-    assert_eq!(tx.total_changes() - changes, 4);
-    assert!(super::rows::container(&tx, &previous.id)?.is_none());
-    assert_eq!(super::rows::container(&tx, &moved.id)?, Some(moved));
-    assert!(matches!(
-        super::patch_container(&tx, &previous, &renamed),
-        Err(Error::Recovery)
-    ));
+    assert_eq!(tx.total_changes() - changes, 1);
+    assert_eq!(super::rows::container(&tx, &previous.id)?, Some(moved));
     Ok(())
 }
 
@@ -134,7 +127,7 @@ fn tag_patch_only_updates_summary_and_tag_rows() -> Result<()> {
 }
 
 #[test]
-fn reidentification_collision_preserves_the_original_container_and_history() -> Result<()> {
+fn destination_collision_preserves_the_original_container_and_history() -> Result<()> {
     let (connection, previous) = patch_fixture()?;
     let occupied = ContainerId::parse("b".repeat(32))?;
     connection.execute(
@@ -142,7 +135,7 @@ fn reidentification_collision_preserves_the_original_container_and_history() -> 
         [occupied.as_str()],
     )?;
     let target = Container {
-        id: occupied,
+        name: FileName::parse("neighbor")?,
         folder: FolderPath::parse("/other")?,
         ..previous.clone()
     };
@@ -275,7 +268,6 @@ fn recycling_requires_the_exact_source_and_preserves_neighboring_entries() -> Re
             recycled_at: 2,
         },
         container: (&container).into(),
-        recycle_disk: DiskName::parse("rec")?,
     };
     let wrong = Change::Recycle {
         source: container.folder.child(&neighbor.name)?,
@@ -516,13 +508,12 @@ fn oversized_catalog_pages_return_a_cursor_for_the_remaining_items() -> Result<(
     let root = TestDir::create()?;
     let (db, _) = Db::open(&root.0.join("index.sqlite"))?;
     let folder = FolderPath::parse("/disk")?;
-    let disk = DiskName::parse("recycle")?;
     let hash = Blake3Hash::parse("a".repeat(64))?;
     db.rebuild(None, |tx| {
         super::put_folder(tx, &folder)?;
         for index in 0..257 {
             let id = format!("{index:032x}");
-            let container = Container {
+            let mut container = Container {
                 id: ContainerId::parse(&id)?,
                 folder: folder.clone(),
                 name: FileName::parse(format!("{index:03}"))?,
@@ -533,13 +524,13 @@ fn oversized_catalog_pages_return_a_cursor_for_the_remaining_items() -> Result<(
                 updated_at: 1,
             };
             add_container(tx, &container)?;
+            container.id = ContainerId::parse(format!("{:032x}", index + 257))?;
             let archived = Recycled {
                 recycle: RecycleInfo {
                     recycle_id: RecycleId::parse(id)?,
                     recycled_at: 1,
                 },
                 container: (&container).into(),
-                recycle_disk: disk.clone(),
             };
             super::put_recycle(tx, &archived)?;
         }

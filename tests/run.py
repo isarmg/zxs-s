@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from tempfile import gettempdir
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -39,15 +38,10 @@ def rust(_options, _env):
         command(["cargo", "build", "--offline", "--locked", "--workspace"], cwd=cwd)
 
 
-def integration(options, env):
+def integration(_options, env):
     command([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"], env=env)
     command([sys.executable, "tests/smoke.py"], env=env)
-    if options.recycle_parent is not None:
-        cross = env | {"ZXS_SMOKE_RECYCLE_PARENT": str(options.recycle_parent.resolve())}
-        command([sys.executable, "tests/regressions.py"], env=cross)
-        command([sys.executable, "tests/smoke.py"], env=cross)
-    else:
-        command([sys.executable, "tests/regressions.py"], env=env)
+    command([sys.executable, "tests/regressions.py"], env=env)
 
 
 def desktop(_options, env):
@@ -71,22 +65,16 @@ def test_environment():
     ]:
         target = Path(env.get("CARGO_TARGET_DIR", "target"))
         env.setdefault(variable, str(ROOT / project / target / "debug" / artifact))
-    env.pop("ZXS_SMOKE_RECYCLE_PARENT", None)
     return env
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=SUITES, action="append", help="choose layers, repeat for more than one")
-    parser.add_argument("--recycle-parent", type=Path, help="temporary recycle parent on a second filesystem")
     options = parser.parse_args()
     suites = options.suite or (["rust", "integration", "desktop", "browser"] if LINUX else ["rust", "desktop"])
     if not LINUX and "integration" in suites:
         parser.error("integration tests use the real Linux server")
-    if options.recycle_parent is not None and (
-        not options.recycle_parent.is_dir() or options.recycle_parent.stat().st_dev == Path(gettempdir()).stat().st_dev
-    ):
-        parser.error("--recycle-parent must be on a different filesystem from the temporary workspace")
     env = test_environment()
     actions = dict(rust=rust, integration=integration, desktop=desktop, browser=browser)
     for suite in dict.fromkeys(suites):

@@ -1,0 +1,40 @@
+digraph single_disk {
+    graph [rankdir=TB, bgcolor="white", pad=.32, nodesep=.34, ranksep=.92,
+           labelloc=t, label="单盘 zxs-server · 请求与发布", fontname="Noto Sans CJK SC", fontsize=22];
+    node [shape=box, style="rounded,filled", color="#6d8192", fillcolor="#f4f7fa",
+          fontname="Noto Sans CJK SC", fontsize=12, margin=".18,.11"];
+    edge [color="#536777", arrowsize=.7, fontname="Noto Sans CJK SC", fontsize=10];
+    start [shape=oval, label="收到 HTTP 请求"];
+    session [shape=diamond, label="登录请求？"];
+    login [label="POST /sessions\n验证口令并签发会话"];
+    auth [shape=diamond, label="会话有效？"];
+    reject [shape=oval, label="401"];
+    route [shape=diamond, label="路由"];
+    reads [fillcolor="#e8f3ed", label="GET /folders · 目录清单\nGET /containers · 容器查询\nGET /containers/{id} · 版本历史\nGET /recycle · 回收清单"];
+    payload [fillcolor="#e8f3ed", label="GET / HEAD …/versions/{v}/payload\n按 ID 和实际路径加锁，打开指定版本\n核对类型与长度，放锁后返回响应"];
+    logout [label="DELETE /sessions/current\n撤销当前会话"];
+    query [shape=parallelogram, label="已提交的 SQLite 快照或文件响应"];
+    writes [shape=diamond, label="写请求"];
+    upload [fillcolor="#e9f2ff", label="POST /containers · 创建首版\nPOST /containers/{id}/versions · 追加\n流式写暂存并校验大小、BLAKE3"];
+    metadata [fillcolor="#e9f2ff", label="PATCH /containers/{id} · 改名、移动或修改标签\nPOST /containers/{id}/prune · 裁剪旧版本\nPOST / PATCH / DELETE /folders · 创建、移动、删除空目录"];
+    recycle [fillcolor="#e9f2ff", label="DELETE /containers/{id} · 回收\nPOST /recycle/{id}/restore · 还原\nDELETE /recycle/{id} · 彻底清除"];
+    locks [label="取得操作涉及的容器、路径或回收项锁"];
+    check [shape=diamond, label="前置条件满足？\n路径、版本、标签、目标空位\n回收及还原还核对所有保留版本的 BLAKE3"];
+    refused [shape=oval, label="返回错误并释放资源"];
+    marker [label="持久化本事务的 .dirty 标记"];
+    disk [label="更新正式文件并刷盘\n上传或移动用 rename；回收与还原整体改名\n标签与裁剪替换容器指针"];
+    index [label="提交 SQLite 事务，移除 .dirty\n释放资源锁，清理已退役的文件"];
+    ok [shape=oval, label="返回操作回执"];
+    recovery [fillcolor="#fff1df", label="标记已发布时发生故障\n重启后同步文件系统，从正式目录重建索引\n校验未涉及的历史，清理暂存和已确认的空归档目录"];
+    start -> session;
+    session -> login [label="是"]; session -> auth [label="否"];
+    login -> ok [style=dashed, constraint=false];
+    auth -> reject [label="否"]; auth -> route [label="是"];
+    route -> reads; route -> payload; route -> logout; route -> writes;
+    reads -> query; payload -> query; logout -> ok [style=dashed, constraint=false];
+    writes -> upload; writes -> metadata; writes -> recycle;
+    upload -> locks; metadata -> locks; recycle -> locks;
+    locks -> check; check -> refused [label="否"]; check -> marker [label="是"];
+    marker -> disk -> index -> ok;
+    disk -> recovery [style=dashed, label="中断"]; index -> recovery [style=dashed];
+}

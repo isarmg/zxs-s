@@ -21,7 +21,7 @@ impl Workspace {
                 return Ok(matches!(track.snapshot, Snapshot::Bundle(_))
                     .then_some((track.path, Some(track.container_id))));
             }
-            if candidate.depth() >= 2
+            if !candidate.is_root()
                 && has_manifest(&self.layout.path(&candidate)?)?
                 && self.db.overlapping_path(&candidate, None)?.is_none()
             {

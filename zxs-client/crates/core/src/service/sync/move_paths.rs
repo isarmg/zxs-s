@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::{
-    domain::{ContainerId, Error, Folder, FolderMove, LocalPath, Patch, Snapshot},
+    domain::{ContainerId, Folder, FolderMove, LocalPath, Patch, Snapshot},
     store::{db::Db, layout::Layout},
     zip_bundle::{remove_empty, require_bundle_suffix, zip_stem},
 };
@@ -42,7 +42,7 @@ impl Workspace {
                 Ok(())
             })
         {
-            let destination = format!("{}/{}", container.folder, container.name);
+            let destination = container.folder.child(&container.name)?.to_string();
             report.issue(destination, &error);
         }
         Ok((container, report))
@@ -61,9 +61,6 @@ impl Workspace {
         change.from.require_child()?;
         change.to.require_child()?;
         let workspace = open_existing(root)?;
-        if change.from.disk()? != change.to.disk()? {
-            return remote.change_tree(&change.from, Some(&change.to), workspace.as_ref());
-        }
         let moved = remote.move_folder(change)?;
         let mut report = SyncReport::default();
         let followed = workspace.map_or(Ok(()), |workspace| {
@@ -127,25 +124,6 @@ impl Workspace {
         report: &mut SyncReport,
     ) -> bool {
         let result = (|| {
-            // A new ID is trusted only from the completed single-file PATCH.
-            if track.container_id != container.container_id {
-                if track.endpoint != remote.endpoint() {
-                    return Err(Error::LocalConflict(
-                        "原追踪属于另一服务器；请手动检出新文件。".into(),
-                    ));
-                }
-                for id in [&track.container_id, &container.container_id] {
-                    if self.db.interrupted_checkout(id)?.is_some() {
-                        return Err(Error::LocalConflict(
-                            "原检出未迁移；请手动检出新文件。".into(),
-                        ));
-                    }
-                }
-                track.check_revision(container)?;
-                track.container_id.clone_from(&container.container_id);
-                track.remote_missing = false;
-                self.db.relocate(&track.path, &track)?;
-            }
             self.check_sync(remote, container, Some(&mut track))?;
             let Some(target) = self.moved_mirror(&track, container)? else {
                 return Ok(SyncResult::Current);

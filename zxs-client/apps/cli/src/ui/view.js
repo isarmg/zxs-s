@@ -1,5 +1,5 @@
 import { api, checkout, deleteFolder, edit, getTarget, moveFolder, pruneHistory, purge, recycleFile, restoreEntry, submitDirectory, submitLocal, syncDelete, untrack } from "./api.js";
-import { $, action, bytes, create, icon, isZipName, show, time } from "./widgets.js";
+import { $, action, bytes, create, icon, isZipName, remotePath, show, time } from "./widgets.js";
 
 const views = {
   files: { empty: ["此处没有文件。", "folder"], columns: [["名称", "name"], ["标签", "tags"], ["版本", "version"], ["更新时间", "time"], ["操作", "action"]] },
@@ -82,7 +82,7 @@ function row(view, { key, name, kind, subtitle, busyKey }, cells, open) {
   title.append(create("span", name, "ellipsis"));
   if (subtitle) title.append(create("span", subtitle, "meta ellipsis"));
   label.replaceChildren(fileIcon(kind), title);
-  label.title = subtitle ? `${subtitle}/${name}` : name;
+  label.title = subtitle ? remotePath(subtitle, name) : name;
   label.setAttribute("aria-label", name);
   tr.addEventListener("click", event => {
     if (!event.target.closest("button")) label.click();
@@ -100,13 +100,12 @@ function row(view, { key, name, kind, subtitle, busyKey }, cells, open) {
 
 function fileRows(app, page) {
   const rows = [];
-  const disk = app.state.folder === "/";
   for (const { folder } of page.folders) {
-    const entry = { key: folder, name: folder.split("/").at(-1), kind: disk ? "disk" : "folder" };
+    const entry = { key: folder, name: folder.split("/").at(-1), kind: "folder" };
     const actions = create("div", null, "row-actions");
     const busyKey = operationKey("folder", folder);
-    if (!disk) actions.append(
-      action("移动或重命名文件夹", button => moveFolder(app, folder, button), { glyph: "edit", iconOnly: true, busyKey }),
+    actions.append(
+      action("移动或重命名文件夹", () => moveFolder(app, folder), { glyph: "edit", iconOnly: true, busyKey }),
       action("删除文件夹", button => deleteFolder(app, folder, button), { variant: "ghost danger", glyph: "trash", iconOnly: true, busyKey }),
     );
     rows.push(row("files", entry, ["", "", "", actions], () => app.select("files", folder)));
@@ -220,7 +219,7 @@ export function renderList(app, page, append) {
       const paths = new Set([...page.bundle_warnings, ...app.state.bundleWarnings]);
       for (const path of paths) {
         const name = path === "." ? "工作区根目录" : path;
-        const reason = path.includes("/") ? "目录下已有文件容器。" : "目录包须在数据盘的子目录内创建。";
+        const reason = path === "." ? "工作区根目录不能作为目录包。" : "目录下已有文件容器。";
         messages.push("已忽略 " + name + " 中的 .zxsignore。" + reason);
       }
       if (app.state.server && page.entries.some(entry => entry.state === "missing" && !entry.bundle && !entry.remote_missing)) {

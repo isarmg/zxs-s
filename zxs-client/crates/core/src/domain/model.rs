@@ -1,9 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-use super::{
-    Blake3Hash, ContainerId, DiskName, FileName, FolderPath, RecycleId, SessionToken, VersionNum,
-};
+use super::{Blake3Hash, ContainerId, FileName, FolderPath, RecycleId, SessionToken, VersionNum};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -118,7 +116,6 @@ pub struct RecycleInfo {
 #[serde(deny_unknown_fields)]
 pub struct Recycled {
     pub recycle: RecycleInfo,
-    pub recycle_disk: DiskName,
     pub container: ArchivedContainer,
 }
 

@@ -236,14 +236,13 @@ class ScopedSync(ServerCase):
             rid = recycled["recycle"]["recycle_id"]
             restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": after})
             new_id = restored["container_id"]
-            self.assertNotEqual(new_id, ids["m-recycled"])
+            self.assertEqual(new_id, ids["m-recycled"])
             propagated = t.cli(t.b, "sync", "--folder", after)
-            self.assertEqual((propagated["updated"], propagated["issues"]), (1, []))
-            self.assertTrue(unavailable())
+            self.assertEqual((propagated["updated"], propagated["issues"]), (0, []))
+            self.assertFalse(unavailable())
             self.assertEqual(moved.read_bytes(), draft)
-            self.assertFalse((t.b / old_path).exists())
-            self.assertEqual((t.b / after[1:] / "m-recycled.txt").read_bytes(), b"m-recycled")
-            t.http("GET", f"/containers/{ids['m-recycled']}", 404)
+            self.assertFalse((t.b / after[1:] / "m-recycled.txt").exists())
+            self.assertEqual(t.http("GET", f"/containers/{new_id}/versions/1/payload", 200)[0], b"m-recycled")
 
     def test_unavailable_id_lookup_preserves_last_known_state_and_reports_partial_sync(self):
         t = self.zxs
@@ -302,7 +301,7 @@ class ScopedSync(ServerCase):
             t.make_folders(destination)
             restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": destination})
             new_id = restored["container_id"]
-            self.assertNotEqual(new_id, cid)
+            self.assertEqual(new_id, cid)
             blocker = t.b / destination[1:]
             blocker.parent.mkdir()
             blocker.write_bytes(b"unrelated local file")
@@ -320,7 +319,7 @@ class ScopedSync(ServerCase):
             self.assertEqual((t.b / "disk2/ready/working.txt").read_bytes(), b"independent update")
 
             fail_later_page = False
-            # A fresh restore at another endpoint does not rebind the blocked old checkout.
+            # Switching endpoints preserves the existing workspace tracking.
             t.cli(t.b, "login", t.endpoint)
             t.cli(t.b, "sync", "--folder", scope, expected=1)
             self.assertEqual(tracked(), (old_path, True))
@@ -330,7 +329,7 @@ class ScopedSync(ServerCase):
             self.assertEqual((report["updated"], report["current"], report["inventory_incomplete"]),
                              (0, 1, False))
             self.assertEqual([issue["path"] for issue in report["issues"]], [destination[1:]])
-            self.assertEqual(tracked(), (old_path, True))
+            self.assertEqual(tracked(), (old_path, False))
             self.assertEqual((original.read_bytes(), blocker.read_bytes()),
                              (b"original bytes", b"unrelated local file"))
 
@@ -338,8 +337,8 @@ class ScopedSync(ServerCase):
             report = t.cli(t.b, "sync", "--folder", scope)
             self.assertEqual((report["updated"], report["current"], report["issues"]), (1, 1, []))
             new_path = f"{destination[1:]}/report.txt"
-            self.assertEqual(tracked(), (old_path, True))
-            self.assertEqual(original.read_bytes(), b"original bytes")
+            self.assertEqual(tracked(), (new_path, False))
+            self.assertFalse(original.exists())
             row, = (entry for entry in t.cli(t.b, "status")["entries"] if entry["container_id"] == new_id)
             self.assertEqual((row["path"], row["remote_missing"]), (new_path, False))
             self.assertEqual((t.b / new_path).read_bytes(), b"original bytes")
@@ -801,7 +800,7 @@ class ScopedSync(ServerCase):
         self.assertEqual(((t.b / recorded).read_bytes(), separate.read_bytes()),
                          (b"tracked", b"separate local file"))
 
-    def test_fresh_restore_does_not_rebind_an_interrupted_checkout(self):
+    def test_restore_preserves_an_interrupted_checkout(self):
         t = self.zxs
         old_folder, new_folder = "/disk1/docs", "/disk1/restore"
         name = "report.txt"
@@ -853,14 +852,15 @@ class ScopedSync(ServerCase):
                 rid = recycled["recycle"]["recycle_id"]
                 restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": new_folder})
                 new_id = restored["container_id"]
-                self.assertNotEqual(new_id, cid)
+                self.assertEqual(new_id, cid)
                 row = status(action("browse_workspace", directory=new_folder[1:])["entries"])
                 self.assertEqual((row["state"], row["remote_missing"], Path(row["backup"])),
                                  ("interrupted", True, backup))
 
-            t.http("GET", f"/containers/{cid}", 404)
-            fresh = t.cli(t.b, "checkout", new_id, "--to", "separate-restored.txt")
-            self.assertEqual((t.b / fresh["local"]).read_bytes(), b"current")
+            self.assertEqual(self.detail(cid)["container"]["folder"], new_folder)
+            t.cli(t.a, "login", t.endpoint)
+            fresh = t.cli(t.a, "checkout", new_id)
+            self.assertEqual((t.a / fresh["local"]).read_bytes(), b"current")
             self.assertEqual(t.http("GET", f"/containers/{new_id}/versions/1/payload", 200)[0], b"historical")
             self.assertEqual(backup.read_bytes(), b"current")
             self.assertFalse(destination.exists())

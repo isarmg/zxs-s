@@ -28,34 +28,9 @@ cargo build --offline --locked --release
 
 Windows 可双击 `target\release\zxs-prepare.exe`。浏览器打开后输入所选磁盘的挂载目录，例如 `/mnt/disk1`、`/Volumes/disk1` 或 `D:\zxs-s`。挂载目录的完整路径（含父目录）须使用 UTF-8。
 
-## 准备空盘
+## 空库初始化
 
-选择位于已准备磁盘之外的空目录作为新盘根。网页可以选择数据盘或回收盘用途。CLI 使用 `init`。
-
-```sh
-zxs-prepare init /mnt/disk1 --kind data
-zxs-prepare init /mnt/rec1 --kind recycle
-```
-
-工具在所选目录的 `.zxs/disk.toml` 写入盘用途和盘身份。
-
-### Linux 专用子目录
-
-ext4 磁盘的挂载根有 `lost+found` 时，可在盘内为 zxs-s 创建专用子目录。先确认物理数据盘和回收盘已分别挂载到 `/mnt/disk1` 和 `/mnt/rec1`。在服务停止时，选定一个固定的工作目录，从该目录执行本节命令。示例由当前用户运行准备工具和服务端。
-
-```sh
-sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/disk1/zxs /mnt/rec1/zxs
-mkdir -p ./zxs-data/disk1 ./zxs-recycle/rec1
-```
-
-创建绑定目标后，确认 `./zxs-data/disk1` 和 `./zxs-recycle/rec1` 均为空目录，再执行 `mount --bind`。
-
-```sh
-sudo mount --bind /mnt/disk1/zxs ./zxs-data/disk1
-sudo mount --bind /mnt/rec1/zxs ./zxs-recycle/rec1
-```
-
-空盘绑定完成后，把快速开始中的数据根、回收根分别换成 `./zxs-data` 和 `./zxs-recycle`，从同一工作目录执行其中的初始化和启动命令。重启后先恢复物理盘和对应的绑定挂载，再启动服务。若先准备已有数据的子目录再绑定，使用 `zxs-prepare prepare /mnt/disk1/zxs --mount-name disk1` 按最终目录名校验路径长度。 [快速开始](https://github.com/isarmg/zxs-s#快速开始)
+单盘服务直接用 `zxs --data-dir /mnt/disk1/library init` 创建空库。先挂载文件系统，再为文件库指定专用目录，例如 ext4 上的 `/mnt/disk1/library`。库根和原件、暂存、回收目录共用该文件系统。下文的转换工具用于把普通文件接入新库。
 
 ## 准备已有数据的盘
 
@@ -79,15 +54,15 @@ zxs-prepare prepare /mnt/disk1 --bundle '照片/旅行' --bundle '文档/手册.
 
 ## 接入服务端
 
-把准备好的目录作为数据根或回收根的一级挂载目录。首次配置服务端运行 `zxs init --data-dir <数据根> --recycle-dir <回收根>`。向现有服务新增磁盘时，在服务停止期间运行 `zxs --data-dir <数据根> sync-disks`。两种方式均沿用工具写入的盘身份。恢复准备时，工具先核对盘根、原件备份及暂存内容。出现清单之外的项目、缺少预期结果或文件被占用时，工具保留现场，并报告冲突。全部结果就位、暂存清空后才写入 `.zxs/disk.toml`，此时服务端可以登记此盘。Linux 和 macOS 会同时同步文件与目录项。Windows 同步文件，断电后目录项的持久性取决于目标卷。
+转换完成后，以所选目录为库根运行 `zxs --data-dir /mnt/disk1/library init`，然后启动 `zxs --data-dir /mnt/disk1/library serve`。客户端的 `/` 对应该目录本身。服务端在初始化时检查准备任务是否仍在进行，以及正式文件树的结构。转换器生成的原件备份仍在 `.zxs/originals` 下。
 
-Linux 服务端使用支持 POSIX 权限的文件系统。Linux 和 macOS 上工具将原件设为 `0444`，Windows 上则设置只读属性。若迁入 Linux 文件系统时未保留 `0444`，在登记前对该准备目录补齐原件模式。以下命令以 `/mnt/disk1` 为准备目录。采用本页的绑定示例时，用 `./zxs-data/disk1`。命令跳过盘根的系统目录和全部 `.zxs` 元数据文件。
+Linux 服务端使用支持 POSIX 权限的文件系统。Linux 和 macOS 上工具将原件设为 `0444`，Windows 上则设置只读属性。若迁入 Linux 文件系统时未保留 `0444`，在初始化库前对该准备目录补齐原件模式。以下命令以 `/mnt/disk1` 为准备目录。采用本页的绑定示例时，用 `./zxs-data/disk1`。命令跳过盘根的系统目录和全部 `.zxs` 元数据文件。
 
 ```sh
 find /mnt/disk1 -type d -name .zxs -prune -o -type f ! -name .zxs -exec chmod 0444 -- {} +
 ```
 
-登记后可用 `zxs --data-dir <数据根> verify` 核对原件长度与 BLAKE3。
+初始化后可用 `zxs --data-dir <数据根> verify` 核对原件长度与 BLAKE3。
 
 ## 验证
 

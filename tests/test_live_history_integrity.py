@@ -9,7 +9,7 @@ from smoke import SERVER, open_database
 
 
 class LiveHistoryIntegrity(ServerCase):
-    def test_verify_checks_live_and_archive_identities_in_separate_namespaces(self):
+    def test_verify_and_rebuild_reject_duplicate_storage_identities(self):
         t = self.zxs
         container = self.create("/disk1", "note.txt", b"original")["container"]
         original = t.path(container)
@@ -22,6 +22,7 @@ class LiveHistoryIntegrity(ServerCase):
                                     capture_output=True, text=True, timeout=15)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("duplicate storage ID", result.stderr)
+            t.local(SERVER, ["--data-dir", t.data, "rebuild-index"], expected=1)
             for path in (first, second):
                 self.assertIn(str(path), result.stderr)
                 self.assertEqual(next(path.rglob("v000001/note.txt")).read_bytes(), b"original")
@@ -34,14 +35,16 @@ class LiveHistoryIntegrity(ServerCase):
         t.login_session()
         entry, _ = t.http("DELETE", "/containers/" + container["container_id"], 200)
         t.stop()
-        # Both formal copies can survive a crash between publishing the archive and retiring its source.
-        shutil.copytree(saved, original)
-        self.assertIn("Verified 2 versions", t.offline("verify"))
         batch = t.archived(entry)
-        other_disk = "rec2" if entry["recycle_disk"] == "rec1" else "rec1"
-        duplicate = t.recycle / other_disk / batch.name
-        shutil.copytree(batch, duplicate)
-        reject_duplicates(batch, duplicate)
+        shutil.copytree(saved, original)
+        reject_duplicates(original, batch)
+        shutil.rmtree(original)
+        for archive_id in (entry["recycle"]["recycle_id"], "0" * 32):
+            duplicate = batch.with_name(f"{entry['recycle']['recycled_at'] + 1}_{archive_id}")
+            shutil.copytree(batch, duplicate)
+            reject_duplicates(batch, duplicate)
+            shutil.rmtree(duplicate)
+        self.assertIn("Verified 1 versions", t.offline("verify"))
 
     def test_unrelated_dirty_disk_cannot_hide_a_replaced_middle_version(self):
         t = self.zxs
@@ -82,12 +85,12 @@ class LiveHistoryIntegrity(ServerCase):
         for command in ("verify", "rebuild-index"):
             with self.subTest(command=command):
                 must_preserve_history(command)
-        unrelated = t.mark_dirty(t.data / "disk2")
+        unrelated = t.mark_dirty("/disk2/backup")
         marker = unrelated.read_bytes()
         must_preserve_history("rebuild-index")
         self.assertEqual(unrelated.read_bytes(), marker)
 
-        affected = t.mark_dirty(t.data / "disk1")
+        affected = t.mark_dirty("/disk1/work/Notes.txt")
         t.offline("rebuild-index")
         self.assertFalse(affected.exists() or unrelated.exists())
         self.assertEqual((root / ".zxs").read_bytes(), pointer)

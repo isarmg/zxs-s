@@ -132,8 +132,7 @@ impl Workspace {
             None
         };
         let prior = tracked.as_ref().map(|(track, _)| track);
-        let mut contents =
-            self.prepare(&path, &local, scanned.is_none().then_some(remote), prior)?;
+        let mut contents = self.prepare(&path, &local, prior)?;
         if let (Snapshot::File(stamp), Some((seen, hash))) = (
             &contents.snapshot,
             scanned.and_then(|entry| entry.file_digest.as_ref()),
@@ -241,13 +240,7 @@ impl Workspace {
         }
     }
 
-    fn prepare(
-        &self,
-        path: &Path,
-        local: &LocalPath,
-        disk_check: Option<&Remote>,
-        track: Option<&Track>,
-    ) -> Result<Contents> {
+    fn prepare(&self, path: &Path, local: &LocalPath, track: Option<&Track>) -> Result<Contents> {
         match kind(path)? {
             Some(EntryKind::File) => {
                 self.check_local_target(local, track.map(|track| &track.container_id))?;
@@ -266,7 +259,7 @@ impl Workspace {
             Some(EntryKind::Directory) => {
                 zip_bundle::require_bundle_suffix(local.name())?;
                 if track.is_none() {
-                    super::bundle_workspace::bundle_parent(local, disk_check)?;
+                    super::bundle_workspace::bundle_parent(local)?;
                 }
                 self.check_bundle_directory(local, track)?;
                 let manifest = zip_bundle::manifest_path(path)?

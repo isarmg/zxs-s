@@ -23,7 +23,6 @@ impl KnownFolders {
 
     /// Returns whether the requested leaf itself was created.
     pub(crate) fn ensure(&mut self, remote: &Remote, folder: &FolderPath) -> Result<bool> {
-        folder.disk()?;
         let mut missing = Vec::new();
         for path in std::iter::successors(Some(folder.clone()), FolderPath::parent) {
             if self.existing.contains(&path) || !path.is_subfolder() {
@@ -59,7 +58,7 @@ fn folder_receipt(folder: Folder, expected: &FolderPath) -> Result<Folder> {
 }
 
 impl Remote {
-    /// Creates the requested directory and any missing parents within its data disk.
+    /// Creates the requested directory and any missing parents in the file library.
     /// # Errors
     /// Returns an error if a directory cannot be verified or created.
     pub fn create_folder(&self, folder: &Folder) -> Result<(Folder, bool)> {

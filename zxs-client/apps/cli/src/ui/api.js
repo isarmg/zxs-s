@@ -1,4 +1,4 @@
-import { $, action, busy, canReportDialog, canReportOwnDialog, closeDialog, create, dialog, field, getDialogVersion, isZipName, show, time } from "./widgets.js";
+import { $, action, busy, canReportDialog, canReportOwnDialog, closeDialog, create, dialog, field, getDialogVersion, isZipName, remotePath, show, time } from "./widgets.js";
 import { withTransfer } from "./progress.js";
 
 let target;
@@ -170,31 +170,28 @@ function confirmedInBackground(app, button, label, path, run) {
 
 async function updateFolder(app, args, here) {
   const source = args.from ?? args.folder;
-  const destination = args.from && `${args.folder}/${args.name}`;
+  const destination = args.from && remotePath(args.folder, args.name);
   const affects = () => {
     const { view, folder } = app.state;
     if (view !== "files") return view === "workspace" || !destination;
-    if (showsFileFolders(app, source.slice(0, source.lastIndexOf("/")), source, destination)) return true;
+    if (showsFileFolders(app, source.slice(0, source.lastIndexOf("/")) || "/", source, destination)) return true;
     if (folder.startsWith(source + "/")) return true;
-    return destination && (folder.startsWith(destination + "/") || destination.startsWith(folder + "/"));
+    return destination && (folder.startsWith(destination + "/") || destination.startsWith(remotePath(folder, "")));
   };
   const result = await update(app, destination ? "move_folder" : "delete_folder", args, affects, affects);
   return showPathUpdate(result, here, destination ? "移动" : "回收");
 }
 
-export function moveFolder(app, from, button) {
+export function moveFolder(app, from) {
   const slash = from.lastIndexOf("/");
   const name = from.slice(slash + 1);
   const folder = from.slice(0, slash) || "/";
   const fields = pathFields(name, folder);
-  fields.push(create("p", "跨盘时逐项移动文件并分配新 ID。中途停止时，已移动的文件保留在目标盘。", "meta"));
   dialog("移动或重命名文件夹", fields, {
     label: "保存", submit: async (form, isOpen) => {
       const args = { from, name: form.get("name"), folder: form.get("folder") };
       if (args.name === name && args.folder === folder) return;
-      const move = here => updateFolder(app, args, here);
-      return from.split("/")[1] === args.folder.split("/")[1] ? move(isOpen)
-        : confirmedInBackground(app, button, "移动目录", from, move);
+      return updateFolder(app, args, isOpen);
     },
   });
 }
@@ -286,7 +283,7 @@ export function switchAccount(app) {
 
 export function edit(app, container, bundle) {
   const title = bundle ? "移动或重命名目录包" : "移动或重命名文件";
-  const expectedPath = container.folder + "/" + container.name;
+  const expectedPath = remotePath(container.folder, container.name);
   dialog(title, pathFields(container.name, container.folder), { label: "保存", submit: async (form, isOpen) => {
     const patch = { name: form.get("name"), folder: form.get("folder") };
     for (const [field, value] of Object.entries(patch)) if (value === container[field]) delete patch[field];
@@ -299,7 +296,7 @@ export function edit(app, container, bundle) {
       if (view !== "files") return false;
       const destination = saved.container.folder;
       return showsFileFolders(app, container.folder, destination) ||
-        (patch.folder && destination.startsWith(folder + "/"));
+        (patch.folder && destination.startsWith(remotePath(folder, "")));
     });
     return showPathUpdate(result, isOpen);
   } });
@@ -308,7 +305,7 @@ export function edit(app, container, bundle) {
 function pathFields(name, folder, directoryLabel = "目录路径") {
   return [
     field("name", "名称", { value: name, required: true }),
-    field("folder", directoryLabel, { value: folder, placeholder: "/数据盘/目录", required: true }),
+    field("folder", directoryLabel, { value: folder, placeholder: "/工作/资料", required: true }),
   ];
 }
 
@@ -319,7 +316,6 @@ function showPathUpdate(result, isOpen, verb) {
   let message = verb === "回收" ? "已删除文件夹。" : "已保存。";
   if (tree) {
     message = `已${verb} ${tree.files.length} 个文件，已删除 ${tree.removed_folders.length} 个源目录。`;
-    if (tree.created_folders.length) message += `已创建 ${tree.created_folders.length} 个目标目录。`;
     if (failure) message += `还有 ${tree.remaining_files} 个文件和 ${tree.remaining_folders} 个源目录未确认完成。`;
   }
   if (!failure && !issues.length) show(message);
@@ -346,7 +342,7 @@ async function pruneWhenAvailable(id, prune, origin) {
 export function pruneHistory(app, id, versions, button) {
   const file = app.state.selectedFile;
   if (file?.container_id !== id) return;
-  const path = file.folder + "/" + file.name;
+  const path = remotePath(file.folder, file.name);
   const first = versions[0].version, latest = versions.at(-1).version;
   const choice = field("boundary", "版本号或保留版数", { type: "number", required: true, min: 1, value: latest });
   const count = field("count", "按保留版数计算", { type: "checkbox" });
@@ -373,7 +369,7 @@ export function pruneHistory(app, id, versions, button) {
 export function editTags(app, container) {
   const expected = [...container.tags];
   dialog("编辑标签", [
-    create("p", container.folder + "/" + container.name, "meta"),
+    create("p", remotePath(container.folder, container.name), "meta"),
     field("tags", "标签，用逗号分隔", { value: expected.filter(Boolean).join(",") }),
     ...(expected.includes("") ? [field("keep_empty", "空标签", { type: "checkbox", checked: true })] : []),
   ], { label: "保存", submit: async form => {
@@ -394,7 +390,7 @@ export function editTags(app, container) {
 }
 
 export function recycleFile(app, { container_id: id, folder, name, latest_version }, button) {
-  const expected_path = `${folder}/${name}`;
+  const expected_path = remotePath(folder, name);
   dialog("移入回收站", [create("p", `「${expected_path}」（v${latest_version}）将移入回收站，可从回收站还原。`)], {
     label: "移入回收站", danger: true, submit: () => confirmedInBackground(app, button, "移入回收站", expected_path, async () => {
       const affectsView = () => app.state.view !== "files" || showsFileFolders(app, folder);
@@ -470,14 +466,14 @@ async function commit(app, request, isOpen) {
       if (view === "workspace") return true;
       if (view !== "files" || receipt?.outcome !== "committed") return false;
       const destination = receipt.data.container.folder;
-      return showsFileFolders(app, destination) || destination.startsWith(folder + "/");
+      return showsFileFolders(app, destination) || destination.startsWith(remotePath(folder, ""));
     });
     if (!result) return;
     if (result.outcome === "pulled") {
       show("已检出远端最新版到 " + result.data.local + (result.data.backup ? "，本地备份位于 " + result.data.backup : ""));
     } else {
       const target = result.data.container;
-      const path = request.choice === "stop" ? "" : " 到 " + target.folder + "/" + target.name;
+      const path = request.choice === "stop" ? "" : " 到 " + remotePath(target.folder, target.name);
       const links = result.data.symlink_warnings;
       const warnings = links?.length ? "已跳过符号链接 " + links.join("、") + "。" : "";
       show("已提交 v" + result.data.version.version + path + "。" + warnings);

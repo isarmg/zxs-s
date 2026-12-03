@@ -138,10 +138,10 @@ fn overlaps(a: &str, b: &str) -> bool {
     if a == "/" || b == "/" {
         return true;
     }
-    let mut left = a[1..].split('/');
-    let mut right = b[1..].split('/');
-    // Disk names identify distinct registrations. Within a disk, ASCII aliases may coincide.
-    left.next() == right.next() && left.zip(right).all(|(x, y)| x.eq_ignore_ascii_case(y))
+    a[1..]
+        .split('/')
+        .zip(b[1..].split('/'))
+        .all(|(x, y)| x.eq_ignore_ascii_case(y))
 }
 
 #[cfg(test)]
@@ -174,7 +174,7 @@ mod tests {
         for (a, b, conflict) in [
             (Path(&parent), Path(&child), true),
             (Path(&mixed), Path(&alias), true),
-            (Path(&mixed), Path(&other_disk), false),
+            (Path(&mixed), Path(&other_disk), true),
             (Path(&mixed), Path(&distinct), false),
             (Path(&parent), Path(&neighbor), false),
             (Path(&child), Path(&sibling), false),

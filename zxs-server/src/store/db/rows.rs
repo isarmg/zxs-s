@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::FIND_VERSIONS;
 use crate::domain::{
-    Blake3Hash, Container, ContainerId, Detail, DiskName, Error, FileName, FolderPath, RecycleId,
+    Blake3Hash, Container, ContainerId, Detail, Error, FileName, FolderPath, RecycleId,
     RecycleInfo, Recycled, Result, TagName, Version, VersionNum,
 };
 
@@ -72,8 +72,7 @@ pub(super) fn recycled(row: &Row<'_>) -> Result<Recycled> {
             recycle_id: RecycleId::parse(row.get::<_, String>(0)?)?,
             recycled_at: row.get(1)?,
         },
-        recycle_disk: DiskName::parse(row.get::<_, String>(2)?)?,
-        container: decode_json(row, 3)?,
+        container: decode_json(row, 2)?,
     })
 }
 

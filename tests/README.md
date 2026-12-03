@@ -8,8 +8,7 @@
 | --- | --- |
 | Vendor 清单、格式、严格 Clippy、Rust 单元测试、调试构建（含最小版磁盘准备工具） | `python3 tests/run.py --suite rust` |
 | Linux 服务端、CLI 和数据完整性 | `python3 tests/run.py --suite integration` |
-| Linux 跨文件系统回收和还原 | `python3 tests/run.py --suite integration --recycle-parent /dev/shm` |
-| 原生桌面历史恢复、跨盘路径、目录包和磁盘准备 | `python3 tests/run.py --suite desktop` |
+| 原生桌面历史恢复、移动后的路径、目录包和磁盘准备 | `python3 tests/run.py --suite desktop` |
 | Chromium 中实际点击和文件保存 | `python3 tests/run.py --suite browser` |
 
 可重复传入 `--suite`。Python 需要 3.11 或更新版本。集成与浏览器测试使用 `rust` 生成的调试二进制。外部构建可通过 `ZXS_SERVER_BIN`、`ZXS_CLIENT_BIN` 和 `ZXS_PREPARE_BIN` 指定绝对路径。跨文件系统用例检查回收根与临时工作区分属不同文件系统。
@@ -42,11 +41,11 @@ GitHub Actions 在 Linux x86_64 和原生 ARM64 上运行 Rust 与跨文件系�
 | 行为 | 覆盖内容 | 用例 |
 | --- | --- | --- |
 | 磁盘登记和离线运维 | 初始化、非空目录拒绝、补登记和换盘只扫描一次、盘标记、在线独占锁、导入、巡检、清理保留版本、重建路径生成列和级联外键、拒绝并保留旧事务标记 | `smoke.py`、`regressions.py`、`test_disk_preparation.py`、`test_server_behavior.py` |
-| 磁盘准备交接 | 准备中断后跳过未发布的盘，继续准备并登记原 ID，读取首版与 ZIP，共用的 UTF-8 路径边界 | `test_disk_preparation.py` |
+| 磁盘准备交接 | 拒绝初始化准备中的文件库，完成准备后接入，读取首版与 ZIP，共用的 UTF-8 路径边界 | `test_disk_preparation.py` |
 | HTTP 与会话 | 登录、单会话撤销、服务重启、口令变更、未授权的原件及写入、HEAD、完整正文、强 ETag、零字节和忽略区间请求头 | `smoke.py`、`regressions.py`、`test_server_behavior.py` |
-| 目录、检索与元数据 | 原始 UTF-8 拼写、字符白名单及目标卷名称冲突、空目录、路径层级、重命名、标签筛选、跨盘查询、字面子串搜索、回收游标所在记录后继续分页、批量 ID | `smoke.py`、`regressions.py`、`test_server_behavior.py`、`browser.mjs` |
-| 追加及数据完整性 | 必填原路径、同基线的并发追加、上传中改名、完整下载时跨盘移动并追加、上传校验、中断清理、重试认领、损坏与缺版，核对 HTTP 正文及实际磁盘文件 | `smoke.py`、`regressions.py`、`test_server_behavior.py`、Rust 单元测试 |
-| 移动、删除和回收 | 同盘目录移动、空目录删除、客户端逐项跨盘移动和递归回收、并发路径变更、部分失败回执、撞名后另存还原、客户端分页清空、跨文件系统复制、断电恢复 | `smoke.py`、`regressions.py`、`test_server_behavior.py`、`test_cross_disk_client.py`、`test_recycle_client.py`、`browser_recycle.mjs`、Rust 恢复用例 |
+| 目录、检索与元数据 | 原始 UTF-8 拼写、字符白名单及目标卷名称冲突、空目录、路径层级、重命名、标签筛选、跨目录查询、字面子串搜索、回收游标所在记录后继续分页、批量 ID | `smoke.py`、`regressions.py`、`test_server_behavior.py`、`browser.mjs` |
+| 追加及数据完整性 | 必填原路径、同基线的并发追加、上传中改名、完整下载时移动文件并追加、上传校验、中断清理、重试认领、损坏与缺版，核对 HTTP 正文及实际磁盘文件 | `smoke.py`、`regressions.py`、`test_server_behavior.py`、Rust 单元测试 |
+| 移动、删除和回收 | 整树原子移动、空目录删除、客户端逐项递归回收、并发路径变更、部分失败回执、撞名后另存还原、客户端分页清空、容器身份保留、进程中断恢复 | `smoke.py`、`regressions.py`、`test_server_behavior.py`、`test_container_moves.py`、`test_recycle_client.py`、`browser_recycle.mjs`、Rust 恢复用例 |
 | 桌面工作区 | 本地新增、空目录、目录提交部分成功后重试、切换工作区、历史恢复与已清理版本、备份冲突、子树路径占用、远端版本倒退或同号异哈希、下载失败后重试 | `test_workspace_behavior.py`、`platform_history.py`、`workspace_selection.py`、`browser.mjs` |
 | 文件传输 | 限速上传和下载的进度与速率、终端 stdout JSON、下载字节和零字节文件 | `test_transfer_behavior.py`、`smoke.py`、`browser.mjs` |
 | ZIP 工作区 | 明文标记、确定性打包、忽略项、本地解包及历史版本类型切换 | `smoke.py`、`regressions.py`、`browser.mjs`、Rust 单元测试 |
@@ -61,4 +60,4 @@ PYTHONPATH=tests python3 -m unittest test_workspace_behavior.WorkspaceBehavior.t
 node --test --test-name-pattern='recycle view' tests/browser_recycle.mjs
 ```
 
-涉及故障的用例同时检查操作结果、可见版本和保存字节。例如并发追加验证赢家的正文和连续版本号，断线上传检查暂存清理后可直接重试，跨盘恢复核对原改动的备份、目标文件及远端版本。性能用例以受控限速获得中间样本，速率不依赖运行机器的网卡额定带宽。
+涉及故障的用例同时检查操作结果、可见版本和保存字节。例如并发追加验证赢家的正文和连续版本号，断线上传检查暂存清理后可直接重试，还原到其他目录时核对原改动的备份、目标文件及远端版本。性能用例以受控限速获得中间样本，速率不依赖运行机器的网卡额定带宽。

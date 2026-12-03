@@ -1,6 +1,6 @@
-use crate::domain::{DiskName, Error, Folder, FolderMove, FolderPage};
+use crate::domain::{Error, Folder, FolderMove, FolderPage};
 
-use super::{Change, FolderPath, Resource, Result, State, invalid, new_tx_id};
+use super::{Change, FolderPath, Resource, Result, State, new_tx_id};
 
 impl State {
     pub fn folders(&self, folder: &FolderPath, recursive: bool) -> Result<FolderPage> {
@@ -9,7 +9,7 @@ impl State {
     }
 
     pub fn create_folder(&self, folder: FolderPath) -> Result<(Folder, bool)> {
-        self.folder_disk(&folder)?;
+        folder.require_child()?;
         let tx_id = new_tx_id()?;
         let created = self.publish((), &[Resource::Path(&folder)], || {
             self.require_parent(&folder.parent().ok_or(Error::Recovery)?)?;
@@ -30,9 +30,8 @@ impl State {
 
     pub fn move_folder(&self, movement: FolderMove) -> Result<Folder> {
         let FolderMove { from, to } = &movement;
-        if self.folder_disk(from)? != self.folder_disk(to)? {
-            return Err(invalid("a folder move must stay on the same data disk"));
-        }
+        from.require_child()?;
+        to.require_child()?;
         let tx_id = new_tx_id()?;
         self.publish((), &[Resource::Path(from), Resource::Path(to)], || {
             if from == to {
@@ -56,15 +55,11 @@ impl State {
         })
     }
 
-    fn folder_disk(&self, folder: &FolderPath) -> Result<DiskName> {
-        folder.require_child()?;
-        self.store.paths.data_disk(folder)
-    }
-
     pub fn remove_folder(&self, folder: FolderPath) -> Result<Folder> {
-        self.folder_disk(&folder)?;
+        folder.require_child()?;
         let tx_id = new_tx_id()?;
         self.publish((), &[Resource::Path(&folder)], || {
+            self.require_parent(&folder.parent().ok_or(Error::Recovery)?)?;
             self.db.check_delete_folder(&folder)?;
             self.store.check_empty_folder(&folder)?;
             let change = Change::DeleteFolder {

@@ -64,8 +64,6 @@ fn folder(value: &str) -> Result<()> {
 text_type!(ContainerId, |v| hex(v, 32), "invalid container ID");
 text_type!(TxId, |v| hex(v, 32), "invalid temporary transaction ID");
 text_type!(RecycleId, |v| hex(v, 32), "invalid recycle ID");
-text_type!(DiskId, |v| hex(v, 32), "invalid disk ID");
-text_type!(DiskName, validate_component);
 text_type!(Blake3Hash, |v| hex(v, 64), "invalid BLAKE3 hash");
 text_type!(SessionToken, |v| hex(v, 64), "invalid session token");
 text_type!(FolderPath, folder);
@@ -73,6 +71,7 @@ text_type!(FileName, validate_component);
 text_type!(TagName, validate_tag);
 
 impl FolderPath {
+    #[cfg(test)]
     pub fn root() -> Self {
         Self("/".into())
     }
@@ -90,21 +89,10 @@ impl FolderPath {
         (!name.is_empty()).then(|| Self(if parent.is_empty() { "/" } else { parent }.into()))
     }
 
-    pub fn disk(&self) -> Result<DiskName> {
-        let name = self
-            .0
-            .split('/')
-            .nth(1)
-            .filter(|name| !name.is_empty())
-            .ok_or_else(|| invalid("select a registered data disk"))?;
-        DiskName::parse(name)
-    }
-
     pub fn require_child(&self) -> Result<()> {
-        self.0[1..]
-            .contains('/')
+        (self.as_str() != "/")
             .then_some(())
-            .ok_or_else(|| invalid("disk roots are managed by init and sync-disks"))
+            .ok_or_else(|| invalid("cannot change the storage root"))
     }
 }
 
@@ -157,7 +145,7 @@ pub fn sort_tags(mut tags: Vec<TagName>) -> Vec<TagName> {
 mod tests {
     use crate::domain::Result;
 
-    use super::{DiskName, FileName, FolderPath, TagName, VersionNum};
+    use super::{FileName, FolderPath, TagName, VersionNum};
 
     #[test]
     fn names_preserve_allowed_utf8_bytes() -> Result<()> {
@@ -167,7 +155,6 @@ mod tests {
             FolderPath::parse(format!("/disk/{name}"))?.as_str(),
             format!("/disk/{name}")
         );
-        assert_eq!(DiskName::parse(name)?.as_str(), name);
         assert_eq!(
             TagName::parse(format!(" {name} "))?.as_str(),
             format!(" {name} ")
@@ -185,7 +172,6 @@ mod tests {
             "封面/图",
         ] {
             assert!(FileName::parse(value).is_err(), "{value}");
-            assert!(DiskName::parse(value).is_err(), "{value}");
             assert!(TagName::parse(value).is_err(), "{value}");
         }
         for value in [

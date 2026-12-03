@@ -213,10 +213,10 @@ fn emit_status(workspace: &Workspace) -> Result<()> {
     let statuses = workspace.status()?;
     for path in &statuses.bundle_warnings {
         let path = path.as_str();
-        let reason = if path.contains('/') {
-            "目录与已有文件容器重叠"
+        let reason = if path == "." {
+            "工作区根目录不能作为目录包"
         } else {
-            "目录包须在数据盘的子目录内创建"
+            "目录与已有文件容器重叠"
         };
         eprintln!("zxs-cli: 已忽略 {path}/.zxsignore，{reason}");
     }

@@ -4,19 +4,6 @@ use crate::domain::{Container, FileName, Filter, FolderPath, Result, invalid};
 use crate::transport::Remote;
 
 impl Remote {
-    pub(crate) fn check_disk(&self, folder: &FolderPath) -> Result<()> {
-        let disk = folder.disk()?;
-        let expected = format!("/{disk}");
-        if self
-            .folders(&FolderPath::root(), false)?
-            .iter()
-            .any(|folder| folder.folder.as_str() == expected)
-        {
-            return Ok(());
-        }
-        Err(invalid(format!("服务器没有登记数据盘 {disk}")))
-    }
-
     fn container_pages(&self, filter: Filter) -> impl Iterator<Item = Result<Vec<Container>>> {
         let mut next = Some(filter);
         let mut cursors = BTreeSet::new();

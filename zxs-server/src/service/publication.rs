@@ -1,44 +1,20 @@
 use std::{fs::File, io, path::PathBuf, sync::atomic::Ordering};
 
 use crate::{
-    domain::{Error, invalid},
+    domain::Error,
     store::{discard_temp, remove_file, remove_tree_if_present, rename, sync, write_json_file},
 };
 
-use super::{Change, Db, Resource, Result, StageGuard, State, Store, TxId, db};
-
-// Field order releases writes before recursively removing partial copies.
-pub(super) struct Staged<P> {
-    _permit: P,
-    pub(super) stage: Option<StageGuard>,
-}
-
-impl<P> Staged<P> {
-    pub(super) fn new(permit: P, stage: Option<StageGuard>) -> Self {
-        Self {
-            _permit: permit,
-            stage,
-        }
-    }
-}
+use super::{Change, Db, Resource, Result, State, Store, TxId, db};
 
 pub(super) fn recover(store: &Store, db: &Db, rebuild: bool, indexed: bool) -> Result<()> {
-    let dirty = store.dirty_disks()?;
+    let dirty = store.pending()?;
     if !dirty.is_empty() {
         sync(&store.paths.inflight())?;
-        for id in &dirty {
-            let (kind, disk) = store
-                .paths
-                .disks()
-                .find(|(_, disk)| &disk.disk_id == id)
-                .ok_or_else(|| invalid(format!("reconnect disk {id} before recovery")))?;
-            let root = store.paths.disk_root(kind, &disk.name);
-            rustix::fs::syncfs(File::open(root)?).map_err(io::Error::from)?;
-        }
+        rustix::fs::syncfs(File::open(&store.paths.data)?).map_err(io::Error::from)?;
     }
-    let online = serde_json::to_string(&(&store.paths.data_disks, &store.paths.recycle_disks))?;
-    if rebuild || !dirty.is_empty() || !db.online_matches(&online)? {
-        super::maintenance::rebuild(store, db, indexed, &dirty, &online)?;
+    if rebuild || !dirty.is_empty() {
+        super::maintenance::rebuild(store, db, indexed, &dirty)?;
     }
     store.clean_stages()
 }
@@ -58,7 +34,6 @@ impl State {
     }
 
     pub(super) fn transact(&self, tx_id: &TxId, change: &Change) -> Result<Option<PathBuf>> {
-        let disks = self.store.publication_disks(change)?;
         let dirty = self.store.dirty_path(tx_id);
         let temp = dirty.with_extension("tmp");
         let enter_recovery = |stage: &str, error: &Error| {
@@ -66,7 +41,7 @@ impl State {
                 tracing::error!(%tx_id, stage, %error, "entering recovery mode");
             }
         };
-        write_json_file(&temp, &disks).inspect_err(|error| {
+        write_json_file(&temp, &change.pending()?).inspect_err(|error| {
             // No published marker or data change exists yet. A full disk can be retried.
             if !matches!(error, Error::Io(e) if e.kind() == io::ErrorKind::StorageFull) {
                 enter_recovery("stage_marker", error);
@@ -110,41 +85,10 @@ mod tests {
 
     use crate::{
         domain::{Error, FolderPath},
-        store::DiskKind,
         test_support::TestDir,
     };
 
-    use super::{Resource, Result, Staged, State};
-
-    #[test]
-    fn partial_preparation_releases_the_permit_before_its_stage() -> Result<()> {
-        struct CheckOnRelease<'a>(&'a Path);
-        impl Drop for CheckOnRelease<'_> {
-            fn drop(&mut self) {
-                assert!(self.0.is_dir());
-            }
-        }
-
-        let root = TestDir::create()?;
-        let store = root.store()?;
-        let data = &store.paths.data_disks[0].name;
-        let tx = super::super::new_tx_id()?;
-        let path = store.paths.stage(DiskKind::Data, data, &tx);
-        let writes = std::sync::Arc::new(super::super::writes::Writes::default());
-        let id = crate::domain::ContainerId::parse("a".repeat(32))?;
-        let prepare = || -> Result<()> {
-            let permit = writes.admit(&id)?;
-            let mut staged = Staged::new((permit, CheckOnRelease(&path)), None);
-            staged.stage = Some(store.stage(DiskKind::Data, data, &tx)?);
-            fs::create_dir(&path)?;
-            Ok(())
-        };
-        assert!(
-            matches!(prepare(), Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists)
-        );
-        assert!(!path.exists());
-        writes.require_idle(&id)
-    }
+    use super::{Resource, Result, State};
 
     struct ReleaseCheck<'a> {
         state: &'a State,
@@ -165,7 +109,7 @@ mod tests {
     fn publication_releases_guards_before_removing_staging() -> Result<()> {
         let root = TestDir::create()?;
         let store = root.store()?;
-        let config = TestDir::config(&store);
+        let config = TestDir::config();
         let lock = store.lock()?;
         let state = State::open(store, config, lock, true)?;
         let folder = FolderPath::parse("/disk1/working")?;

@@ -33,8 +33,6 @@ use store::{Config, Layout, Store};
 struct Args {
     #[arg(long, global = true, env = "ZXS_DATA_DIR", default_value = "zxs-data")]
     data_dir: PathBuf,
-    #[arg(long, global = true, env = "ZXS_RECYCLE_DIR")]
-    recycle_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -43,18 +41,10 @@ struct Args {
 enum Command {
     Init,
     ResetPassword,
-    #[command(flatten)]
-    Online(OnlineCommand),
-}
-
-/// Commands that need the recycle root and every online disk bound.
-#[derive(Subcommand)]
-enum OnlineCommand {
     Serve {
         #[arg(long)]
         listen: Option<SocketAddr>,
     },
-    SyncDisks,
     Verify,
     RebuildIndex,
 }
@@ -74,51 +64,37 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<()> {
-    let command = match &args.command {
-        Command::Init => return init(&args.data_dir, args.recycle_dir.as_deref()),
-        Command::ResetPassword => None,
-        Command::Online(command) => Some(command),
-    };
-    // The recycle root is only known from the configuration, so it is bound below.
-    let mut store = Store {
-        paths: Layout::new(args.data_dir.canonicalize()?, PathBuf::new()),
+    if matches!(args.command, Command::Init) {
+        return init(&args.data_dir);
+    }
+    let store = Store {
+        paths: Layout {
+            data: args.data_dir.canonicalize()?,
+        },
     };
     let lock = store.lock()?;
     let mut config = store.config()?;
-    let Some(command) = command else {
-        let _lock = lock;
+    if matches!(args.command, Command::ResetPassword) {
         config.password_hash = service::password_hash(&password()?)?;
         store.save_config(&config)?;
         println!("Password reset");
         return Ok(());
-    };
-    bind_recycle(&mut store, &config, args.recycle_dir.as_deref())?;
+    }
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build_global()
         .map_err(|error| Error::Config(error.to_string()))?;
-    match command {
-        OnlineCommand::Serve { listen } => {
-            store.bind_online(&config)?;
+    match &args.command {
+        Command::Serve { listen } => {
             return run_online(State::open(store, config, lock, false)?, *listen, threads);
         }
-        OnlineCommand::SyncDisks => {
-            if service::sync_disks(store, config, lock)? {
-                println!("Disk registrations updated");
-            } else {
-                println!("No new disks to register");
-            }
-        }
-        OnlineCommand::Verify => {
-            store.bind_online(&config)?;
-            println!("Verified {} versions", service::verify(&store)?);
-        }
-        OnlineCommand::RebuildIndex => {
-            store.bind_online(&config)?;
+        Command::Verify => println!("Verified {} versions", service::verify(&store)?),
+        Command::RebuildIndex => {
             service::open_index(&store, true)?;
             println!("Index rebuilt");
         }
+        Command::Init | Command::ResetPassword => unreachable!(),
     }
     Ok(())
 }
@@ -137,61 +113,58 @@ fn run_online(state: State, listen: Option<SocketAddr>, threads: usize) -> Resul
     result
 }
 
-fn init(data: &Path, recycle: Option<&Path>) -> Result<()> {
-    let listen = SocketAddr::from(([0, 0, 0, 0], 7738));
-    let recycle = recycle.ok_or_else(|| invalid("init requires --recycle-dir"))?;
-    let password_hash = service::password_hash(&password()?)?;
+fn init(data: &Path) -> Result<()> {
     fs::create_dir_all(data)?;
-    fs::create_dir_all(recycle)?;
-    let paths = Layout::new(data.canonicalize()?, recycle.canonicalize()?);
-    disjoint(&paths)?;
-    let store = Store { paths };
-    fs::create_dir_all(store.paths.system())?;
-    let lock = store.lock()?;
+    let store = Store {
+        paths: Layout {
+            data: data.canonicalize()?,
+        },
+    };
+    store.initialize_system()?;
+    let _lock = store.lock()?;
     if store.paths.config().try_exists()? {
         return Err(Error::Conflict(
             "storage has already been initialized".into(),
         ));
     }
-    let config = Config {
-        listen,
-        recycle_dir: store.paths.recycle.clone(),
-        password_hash,
-        data_disks: Vec::new(),
-        recycle_disks: Vec::new(),
-    };
-    service::sync_disks(store, config, lock)?;
-    println!("Storage initialized");
-    Ok(())
-}
-
-fn bind_recycle(store: &mut Store, config: &Config, recycle: Option<&Path>) -> Result<()> {
-    let root = mount_root(&config.recycle_dir)?;
-    if let Some(path) = recycle
-        && mount_root(path)? != root
-    {
+    let system = store.paths.system();
+    if system.join("prepare/pending.json").try_exists()? {
         return Err(invalid(
-            "recycle directory differs from the initialized binding",
+            "finish offline preparation before initializing this library",
         ));
     }
-    store.paths.recycle = root;
-    disjoint(&store.paths)
-}
-
-fn mount_root(path: &Path) -> std::io::Result<PathBuf> {
-    path.canonicalize().or_else(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            std::path::absolute(path)
-        } else {
-            Err(error)
+    for entry in fs::read_dir(&system)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == "config.tmp" && entry.file_type()?.is_file() {
+            continue;
         }
-    })
-}
-
-fn disjoint(paths: &Layout) -> Result<()> {
-    if paths.data.starts_with(&paths.recycle) || paths.recycle.starts_with(&paths.data) {
-        return Err(invalid("data and recycle directories must be disjoint"));
+        if name == "recycle" {
+            store.require_directory(&entry.path())?;
+            if fs::read_dir(entry.path())?.next().is_none() {
+                continue;
+            }
+        }
+        if !matches!(
+            name.to_str(),
+            Some(".lock" | "disk.toml" | "prepare" | "originals")
+        ) {
+            return Err(invalid(
+                "unrecognized storage in .zxs; choose a fresh library directory",
+            ));
+        }
     }
+    let config = Config {
+        listen: SocketAddr::from(([0, 0, 0, 0], 7738)),
+        password_hash: service::password_hash(&password()?)?,
+    };
+    store.live_tree()?;
+    if !store.paths.recycle().try_exists()? {
+        fs::create_dir(store.paths.recycle())?;
+    }
+    store.save_config(&config)?;
+    service::open_index(&store, true)?;
+    println!("Storage initialized");
     Ok(())
 }
 

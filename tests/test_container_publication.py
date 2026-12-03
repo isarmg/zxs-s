@@ -136,7 +136,7 @@ class ContainerPublication(ServerCase):
         t.start()
         t.login_session()
 
-    def test_interrupted_cross_disk_container_move_recovers_both_histories(self):
+    def test_interrupted_move_recovers_only_the_renamed_history(self):
         t = self.zxs
         source, target, name = "/disk1/original", "/disk2/destination", "notes"
         cid, versions = self.history_file(source, name)
@@ -145,34 +145,26 @@ class ContainerPublication(ServerCase):
         live = t.data / source.lstrip("/") / name
         move = {"expected_path": f"{source}/{name}", "folder": target}
         with self.crash_after_sync(destination, "PATCH", f"/containers/{cid}", move):
-            self.assertEqual(json.loads((live / ".zxs").read_bytes())["container_id"], cid)
-            new_id = json.loads((destination / name / ".zxs").read_bytes())["container_id"]
-            self.assertNotEqual(new_id, cid)
-        for folder, expected in [(source, cid), (target, new_id)]:
-            row, = self.listing(folder=folder)["containers"]
-            self.assertEqual(row["container_id"], expected)
-            self.assert_history(expected, name, versions)
+            self.assertFalse(live.exists())
+            self.assertEqual(json.loads((destination / name / ".zxs").read_bytes())["container_id"], cid)
+        self.assertEqual(self.listing(folder=source)["containers"], [])
+        row, = self.listing(folder=target)["containers"]
+        self.assertEqual(row["container_id"], cid)
+        self.assert_history(cid, name, versions)
 
-    def test_interrupted_container_recycle_recovers_archive_and_live_original(self):
+    def test_interrupted_recycle_recovers_archived_history(self):
         t = self.zxs
         source, name = "/disk1/original", "notes"
         cid, versions = self.history_file(source, name)
-        t.stop()
-        (t.recycle / "rec2").rename(t.root / "offline-recycle")
-        archive = t.recycle / "rec1"
         live = t.data / source.lstrip("/") / name
-        with self.crash_after_sync(archive, "DELETE", f"/containers/{cid}?expected_version=2"):
-            batch, = archive.glob("????-??-??_*")
-            self.assertEqual(list((archive / ".zxs/incoming").iterdir()), [])
-            self.assertEqual(json.loads((live / ".zxs").read_bytes())["container_id"], cid)
+        with self.crash_after_sync(live.parent, "DELETE", f"/containers/{cid}?expected_version=2"):
+            batch, = t.recycle.iterdir()
+            self.assertFalse(live.exists())
             self.assertEqual(json.loads((batch / name / ".zxs").read_bytes())["container_id"], cid)
         entry, = t.http("GET", "/recycle", 200)[0]["entries"]
-        self.assertEqual(entry["container"]["container_id"], cid)
-        self.assert_history(cid, name, versions)
-        rid = entry["recycle"]["recycle_id"]
-        saved, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk2"})
-        self.assertNotEqual(saved["container_id"], cid)
-        self.assert_history(saved["container_id"], name, versions)
+        t.http("GET", f"/containers/{cid}", 404)
+        saved, _ = t.http("POST", f"/recycle/{entry['recycle']['recycle_id']}/restore", 200, {"folder": "/disk2"})
+        self.assertEqual(saved["container_id"], cid)
         self.assert_history(cid, name, versions)
 
     def wait_for_stage(self, directory, pattern):
@@ -324,7 +316,7 @@ class ContainerPublication(ServerCase):
                     self.assertIn("No space left on device", log)
                 else:
                     self.assertEqual(list(inflight.iterdir()), [])
-                    self.assertEqual(list((t.data / "disk1/.zxs/staging").iterdir()), [])
+                    self.assertEqual(list((t.data / ".zxs/staging").iterdir()), [])
                     t.http("POST", "/folders", 201, {"folder": "/disk2/independent"})
                     self.assertNotIn("entering recovery mode", (t.root / "server.log").read_text())
         t.stop()

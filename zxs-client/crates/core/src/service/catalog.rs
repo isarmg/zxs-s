@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::{
     domain::{
         Blake3Hash, Container, ContainerId, ContainerPage, Detail, FileName, Filter, Folder,
-        FolderPath, RecycleFilter, RecyclePage, Result, VersionNum,
+        RecycleFilter, RecyclePage, Result, VersionNum,
     },
     store::{db::Db, layout::Layout},
     transport::Remote,
@@ -45,16 +45,7 @@ impl<'a> Catalog<'a> {
             (Some(parent), None) => self.remote.folders(parent, false)?,
             _ => Vec::new(),
         };
-        let page = if !filter.recursive
-            && filter.folder.as_ref().map(FolderPath::as_str) == Some("/")
-            && filter.cursor.is_none()
-            && filter.tag.is_none()
-            && filter.limit != Some(0)
-        {
-            ContainerPage::default()
-        } else {
-            self.remote.list(filter)?
-        };
+        let page = self.remote.list(filter)?;
         let bundles = self.classify(page.containers.iter().map(bundle_fields))?;
         Ok(BrowsePage {
             listing: Classified { page, bundles },

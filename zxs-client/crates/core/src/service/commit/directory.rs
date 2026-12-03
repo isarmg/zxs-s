@@ -80,10 +80,9 @@ impl Workspace {
     ) -> Result<DirectoryCommitReport> {
         let directory = self.layout.local(directory)?;
         if directory.is_root() {
-            return Err(invalid("请进入数据盘或子目录再提交"));
+            return Err(invalid("请选择工作区内的目录提交"));
         }
         let folder = directory.remote_folder()?;
-        remote.check_disk(&folder)?;
         let physical = self.layout.path(&directory)?;
         match kind(&physical)? {
             None => return Ok(DirectoryCommitReport::default()),

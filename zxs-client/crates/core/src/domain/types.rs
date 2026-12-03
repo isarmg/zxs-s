@@ -103,7 +103,6 @@ text_type!(Blake3Hash, |v| hex(v, 64), "invalid BLAKE3 hash");
 text_type!(SessionToken, |v| hex(v, 64), "invalid session token");
 text_type!(FolderPath, folder);
 text_type!(FileName, component);
-text_type!(DiskName, component);
 
 impl FolderPath {
     /// Joins this folder with a validated child name.
@@ -148,22 +147,13 @@ impl FolderPath {
         Self("/".into())
     }
 
-    pub(crate) fn disk(&self) -> Result<DiskName> {
-        if self.0 == "/" {
-            return Err(invalid(
-                "请将文件放入工作区内的数据盘目录，或通过 --folder /<数据盘> 指定提交位置",
-            ));
-        }
-        DiskName::parse(self.0[1..].split('/').next().unwrap_or_default())
-    }
-
     pub(crate) fn is_subfolder(&self) -> bool {
-        self.0[1..].contains('/')
+        self.0 != "/"
     }
 
     pub(crate) fn require_child(&self) -> Result<()> {
         if !self.is_subfolder() {
-            return Err(invalid("此操作只可在数据盘内的子目录执行"));
+            return Err(invalid("此操作不能更改文件库根目录"));
         }
         Ok(())
     }
@@ -207,13 +197,12 @@ impl std::str::FromStr for VersionNum {
 
 #[cfg(test)]
 mod tests {
-    use super::{DiskName, FileName, FolderPath, Result, validate_tags};
+    use super::{FileName, FolderPath, Result, validate_tags};
 
     #[test]
     fn names_preserve_allowed_cjk_and_ascii_bytes() -> Result<()> {
         let name = "資料(一)-かな・カレーVersion.txt";
         assert_eq!(FileName::parse(name)?.as_str(), name);
-        assert_eq!(DiskName::parse(name)?.as_str(), name);
         assert_eq!(
             FolderPath::parse(format!("/disk/{name}"))?.as_str(),
             format!("/disk/{name}")
@@ -228,7 +217,6 @@ mod tests {
             "ＡＢＣ",
         ] {
             assert!(FileName::parse(invalid).is_err(), "{invalid}");
-            assert!(DiskName::parse(invalid).is_err(), "{invalid}");
             assert!(
                 FolderPath::parse(format!("/disk/{invalid}")).is_err(),
                 "{invalid}"

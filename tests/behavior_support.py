@@ -35,7 +35,7 @@ class ServerCase(TestCase):
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory(prefix="zxs-behavior-"))
         root = Path(directory)
-        self.zxs = Test(root, root / "recycle")
+        self.zxs = Test(root)
         self.addCleanup(self.zxs.stop)
         self.zxs.offline("init")
         self.zxs.start()

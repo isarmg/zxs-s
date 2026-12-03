@@ -7,20 +7,17 @@ use std::path::{Path, PathBuf};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::{DiskKind, Layout, RegisteredDisk};
+use super::Layout;
 use crate::domain::{
-    Container, ContainerMeta, Detail, DiskName, Error, METADATA_LIMIT, Result, TxId, Version,
-    VersionNum, invalid, sort_tags,
+    Container, ContainerMeta, Detail, Error, METADATA_LIMIT, Result, TxId, Version, VersionNum,
+    invalid, sort_tags,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub listen: SocketAddr,
-    pub recycle_dir: PathBuf,
     pub password_hash: String,
-    pub data_disks: Vec<RegisteredDisk>,
-    pub recycle_disks: Vec<RegisteredDisk>,
 }
 
 #[derive(Clone)]
@@ -30,6 +27,7 @@ pub struct Store {
 
 impl Store {
     pub fn lock(&self) -> Result<File> {
+        self.require_directory(&self.paths.system())?;
         let file = private_output()
             .read(true)
             .create(true)
@@ -44,11 +42,47 @@ impl Store {
         }
     }
 
+    pub fn initialize_system(&self) -> Result<()> {
+        let system = self.paths.system();
+        match fs::create_dir(&system) {
+            Ok(()) => sync_parent(&system)?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        self.require_directory(&system)
+    }
+
+    pub fn require_directory(&self, path: &Path) -> Result<()> {
+        use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+        let relative = path
+            .strip_prefix(&self.paths.data)
+            .map_err(|_| invalid("path outside storage"))?;
+        let relative = if relative.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            relative
+        };
+        openat2(
+            File::open(&self.paths.data)?,
+            relative,
+            OFlags::PATH | OFlags::DIRECTORY,
+            Mode::empty(),
+            ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS,
+        )
+        .map_err(io::Error::from)?;
+        Ok(())
+    }
+
     pub fn prepare(&self) -> Result<()> {
-        mkdir(&self.paths.system())?;
-        mkdir(&self.paths.inflight())?;
-        for path in self.paths.spools() {
+        self.require_directory(&self.paths.recycle())?;
+        self.require_directory(&self.paths.system())?;
+        for path in [
+            self.paths.inflight(),
+            self.paths.staging_root(),
+            self.paths.purging(),
+        ] {
             mkdir(&path)?;
+            self.require_directory(&path)?;
         }
         Ok(())
     }
@@ -62,9 +96,9 @@ impl Store {
         atomic_bytes_limited(&self.paths.config(), text.as_bytes(), METADATA_LIMIT)
     }
 
-    pub fn stage(&self, kind: DiskKind, disk: &DiskName, tx: &TxId) -> Result<StageGuard> {
-        self.require_disk(kind, disk)?;
-        StageGuard::create(self.paths.stage(kind, disk, tx))
+    pub fn stage(&self, tx: &TxId) -> Result<StageGuard> {
+        self.require_directory(&self.paths.staging_root())?;
+        StageGuard::create(self.paths.stage(tx))
     }
 
     pub fn discard_index(&self) -> Result<()> {
@@ -75,23 +109,17 @@ impl Store {
         remove_file(&index)
     }
 
-    pub(super) fn pointer_temp(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
-        self.paths
-            .staging_root(DiskKind::Data, disk)
-            .join(format!("{tx}.tmp"))
+    pub(super) fn pointer_temp(&self, tx: &TxId) -> PathBuf {
+        self.paths.staging_root().join(format!("{tx}.tmp"))
     }
 
     pub fn snapshot(&self, path: &Path, repair: bool) -> Result<Detail> {
         let (folder, name) = self.paths.container_location(path)?;
         let mut meta = container_meta(path)?;
         let versions = if repair {
-            let disk = folder.disk()?;
             // Duplicate IDs must still be inspected independently before the index rejects them.
             let key = blake3::hash(path.as_os_str().as_encoded_bytes());
-            let spool = self
-                .paths
-                .staging_root(DiskKind::Data, &disk)
-                .join(format!("repair-{key}"));
+            let spool = self.paths.staging_root().join(format!("repair-{key}"));
             let versions = read_version_files(path, Some((meta.first_retained_version, &spool)))?;
             let head = versions.last().ok_or(Error::Recovery)?;
             super::integrity::check_range(
@@ -290,7 +318,10 @@ pub(super) fn atomic_bytes_limited(path: &Path, value: &[u8], limit: usize) -> R
 
 fn private_output() -> OpenOptions {
     let mut options = OpenOptions::new();
-    options.write(true).mode(0o600);
+    options
+        .write(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed());
     options
 }
 
@@ -362,11 +393,40 @@ fn sync_renamed(from: &Path, to: &Path) -> Result<()> {
 }
 
 pub fn remove_tree_if_present(path: &Path) -> Result<()> {
-    // Startup also cleans any temporary directories that reappear after a crash.
-    match fs::remove_dir_all(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result.map_err(Into::into),
+    use rustix::{
+        fd::AsFd,
+        fs::{AtFlags, Dir, Mode, OFlags, ResolveFlags, openat2, unlinkat},
+        io::Errno,
+    };
+    use std::os::unix::ffi::OsStrExt;
+
+    fn remove_at(parent: &impl AsFd, name: &std::ffi::OsStr) -> rustix::io::Result<()> {
+        let directory = match openat2(
+            parent,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS,
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOTDIR | Errno::LOOP) => return unlinkat(parent, name, AtFlags::empty()),
+            Err(Errno::NOENT) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        for child in Dir::read_from(&directory)? {
+            let child = child?;
+            let name = child.file_name().to_bytes();
+            if name != b"." && name != b".." {
+                remove_at(&directory, std::ffi::OsStr::from_bytes(name))?;
+            }
+        }
+        unlinkat(parent, name, AtFlags::REMOVEDIR)
     }
+
+    let name = path
+        .file_name()
+        .ok_or_else(|| invalid("missing cleanup name"))?;
+    remove_at(&File::open(parent(path)?)?, name).map_err(|e| io::Error::from(e).into())
 }
 
 pub fn remove_file(path: &Path) -> Result<()> {

@@ -33,8 +33,6 @@ pub enum Error {
     FolderNotEmpty,
     #[error("storage requires recovery to complete this request")]
     Recovery,
-    #[error("registered disk {0} is unavailable")]
-    DiskUnavailable(DiskName),
     #[error("internal error: {0}")]
     Internal(&'static str),
     #[error("no readable versions in {0}")]
@@ -43,10 +41,6 @@ pub enum Error {
     CorruptPayload(std::path::PathBuf),
     #[error("storage history is incomplete or inconsistent at {0}")]
     IncompleteHistory(std::path::PathBuf),
-    #[error("recycle storage is full")]
-    RecycleFull,
-    #[error("no recycle disk is online")]
-    RecycleOffline,
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
     #[error("index: {0}")]

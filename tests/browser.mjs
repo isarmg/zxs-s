@@ -7,9 +7,11 @@ import { startFixture } from "./browser_fixture.mjs";
 
 const fileDetails = (page, name) => page.getByRole("complementary", { name, exact: true });
 
-test("only a recursive catalog request includes files below the virtual root", { timeout: 30_000 }, async t => {
+test("root files can be listed and renamed directly while nested files require recursive listing", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const [file] = fixture.list("/" + fixture.folder);
+  await writeFile(join(fixture.source, "root.txt"), "root file");
+  const { data: { container } } = fixture.cli(fixture.source, "commit", "root.txt");
   const page = await fixture.browser.newPage();
   await page.goto(fixture.entrance.href);
   await page.locator("#rows").getByRole("button", { name: "disk0", exact: true }).waitFor();
@@ -20,8 +22,15 @@ test("only a recursive catalog request includes files below the virtual root", {
     const recursive = await api("list", { filter: { ...filter, recursive: true } });
     return { direct: direct.containers, recursive: recursive.containers.map(item => item.container_id) };
   });
-  assert.deepEqual(result.direct, []);
+  assert.deepEqual(result.direct.map(item => item.container_id), [container.container_id]);
   assert.ok(result.recursive.includes(file.container_id));
+  const row = page.getByRole("row").filter({ has: page.getByRole("button", { name: "root.txt", exact: true }) });
+  await row.getByRole("button", { name: "移动或重命名文件", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "名称" }).fill("renamed.txt");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await page.locator("#rows").getByRole("button", { name: "renamed.txt", exact: true }).waitFor();
+  assert.deepEqual(fixture.list("/").map(item => [item.container_id, item.name]), [[container.container_id, "renamed.txt"]]);
 });
 
 test("workspace submission and restoration show progress and verify file contents", { timeout: 30_000 }, async t => {
@@ -57,7 +66,7 @@ test("workspace submission and restoration show progress and verify file content
   assert.ok(await button("创建 .zxsignore").isHidden());
   await row("disk0").click();
   await row("资料").waitFor();
-  assert.ok(await button("创建 .zxsignore").isHidden());
+  await button("创建 .zxsignore").waitFor();
   await row("资料").click();
   await button("创建 .zxsignore").waitFor();
   const workspaceTools = page.locator(".toolbar #workspace-tools").getByRole("button");
@@ -1642,8 +1651,8 @@ test("a stale target conflict does not leave the current file directory", { time
   }
 });
 
-test("a stale rename after a third-party cross-disk move preserves both copies", { timeout: 30_000 }, async t => {
-  const fixture = await startFixture(t, { secondDisk: true });
+test("a stale rename after a third-party move between folders preserves both copies", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t, { secondFolder: true });
   const { browser, entrance, folder, mirror, source } = fixture;
   const [file] = fixture.list("/" + folder);
   const local = join(mirror, folder, file.name);
@@ -1670,15 +1679,15 @@ test("a stale rename after a third-party cross-disk move preserves both copies",
   assert.equal(await dialog.getByRole("textbox", { name: "目录路径" }).inputValue(), "/" + folder);
   const destination = "/disk1/已移动";
   const moved = fixture.cli(source, "patch", file.container_id, "--folder", destination);
-  assert.notEqual(moved.container_id, file.container_id);
+  assert.equal(moved.container_id, file.container_id);
   const name = "只改名.txt";
   const nameField = dialog.getByRole("textbox", { name: "名称" });
   await nameField.fill(name);
   const rejected = page.waitForResponse(reply => reply.url().endsWith("/api") &&
     reply.request().postDataJSON().action === "patch");
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
-  assert.equal((await rejected).status(), 404);
-  await dialog.getByRole("alert").getByText(/container not found/).waitFor();
+  assert.equal((await rejected).status(), 409);
+  await dialog.getByRole("alert").getByText(/路径|path/i).waitFor();
   assert.equal(await nameField.inputValue(), name);
   assert.deepEqual(requests("patch"), [{ action: "patch", id: file.container_id,
     patch: { name, expected_path: file.folder + "/" + file.name } }]);
@@ -1698,8 +1707,9 @@ test("a stale rename after a third-party cross-disk move preserves both copies",
     reply.request().postDataJSON().action === "checkout");
   await fileDetails(page, file.name).getByRole("button", { name: "恢复到工作区", exact: true }).click();
   const receipt = await checkout;
-  assert.deepEqual([receipt.status(), receipt.request().postDataJSON().id], [200, moved.container_id]);
-  assert.equal(await readFile(target, "utf8"), "published content");
+  assert.deepEqual([receipt.status(), receipt.request().postDataJSON().id], [409, moved.container_id]);
+  await page.getByRole("button", { name: "备份后恢复", exact: true }).waitFor();
+  await assert.rejects(stat(target), { code: "ENOENT" });
   assert.equal(await readFile(local, "utf8"), "unsaved local draft");
 });
 
@@ -2319,7 +2329,7 @@ test("a delayed tag save preserves the current page and selection in an unrelate
 async function checkLateMutationKeepsAnotherFolder(t, operation, alreadyRecycled = false) {
   const sibling = "资料归档";
   const other = "disk0/" + sibling;
-  const fixture = await startFixture(t, { secondDisk: operation === "move_folder", observeServer(request) {
+  const fixture = await startFixture(t, { secondFolder: operation === "move_folder", observeServer(request) {
     const url = new URL(request.url, "http://localhost");
     if (request.method === "GET" && url.pathname === "/containers" && url.searchParams.get("folder") === "/" + other) {
       url.searchParams.set("limit", "1");
@@ -2360,6 +2370,7 @@ async function checkLateMutationKeepsAnotherFolder(t, operation, alreadyRecycled
   try {
     await dialog.getByRole("button", { name: file ? actionLabel : moving ? "保存" : "删除", exact: true }).click();
     assert.equal(await response, alreadyRecycled ? 404 : 200);
+    if (moving) await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
     if (file) await page.locator("#crumbs").getByRole("button", { name: "disk0", exact: true }).click();
     await row(sibling).click();
@@ -2377,7 +2388,7 @@ async function checkLateMutationKeepsAnotherFolder(t, operation, alreadyRecycled
     assert.equal(await row("b.txt").getAttribute("aria-current"), "true");
     assert.ok(await history.isVisible());
     const notice = page.locator(alreadyRecycled ? "#notice[data-error]" : "#notice:not([data-error])");
-    const success = file ? "已移入回收站。" : moving ? /已移动 1 个文件/ : /已回收 1 个文件/;
+    const success = file ? "已移入回收站。" : moving ? "已保存。" : /已回收 1 个文件/;
     await notice.getByText(alreadyRecycled ? /移入回收站失败.*container not found/ : success).waitFor();
     if (alreadyRecycled) assert.ok((await notice.textContent()).includes(`/${folder}/${original.name}`));
     await more.click();
@@ -2392,7 +2403,7 @@ test("a late recycle receipt leaves another folder's second page and history alo
   t => checkLateMutationKeepsAnotherFolder(t, "recycle"));
 test("a late missing recycle result leaves another folder's second page and history alone", { timeout: 30_000 },
   t => checkLateMutationKeepsAnotherFolder(t, "recycle", true));
-test("a cross-disk move preserves pagination and history in an unrelated folder", { timeout: 30_000 },
+test("a move between folders preserves pagination and history in an unrelated folder", { timeout: 30_000 },
   t => checkLateMutationKeepsAnotherFolder(t, "move_folder"));
 test("a recursive recycle preserves pagination and history in an unrelated folder", { timeout: 30_000 },
   t => checkLateMutationKeepsAnotherFolder(t, "delete_folder"));
@@ -5379,7 +5390,7 @@ test("directory sync shows partial progress after a later inventory page returns
 
 async function checkPostSyncRefreshFailure(t, moved) {
   let failedDetail;
-  const fixture = await startFixture(t, { secondDisk: moved, observeServer: moved ? undefined : (request, response) => {
+  const fixture = await startFixture(t, { secondFolder: moved, observeServer: moved ? undefined : (request, response) => {
     if (request.method !== "GET" || request.url !== failedDetail) return;
     response.writeHead(502, { "Content-Type": "application/json" });
     response.end(JSON.stringify({ message: "fixture history refresh unavailable" }));
@@ -5426,7 +5437,7 @@ async function checkPostSyncRefreshFailure(t, moved) {
       const { containers } = await fixture.cliAsync(source, "ls", destination);
       const movedFile = containers.find(entry => entry.name === file.name);
       assert.ok(movedFile);
-      assert.notEqual(movedFile.container_id, file.container_id);
+      assert.equal(movedFile.container_id, file.container_id);
       assert.equal(await readFile(join(mirror, path), "utf8"), updated);
       before.release();
     }
@@ -7642,8 +7653,8 @@ test("a historical version is restored locally before explicit submission", { ti
   assert.equal(fixture.list("/" + folder)[0].latest_version, 3);
 });
 
-test("an acknowledged cross-disk move preserves the draft and restores history at the new path", { timeout: 30_000 }, async t => {
-  const fixture = await startFixture(t, { secondDisk: true });
+test("an acknowledged move between folders preserves the draft and restores history at the new path", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t, { secondFolder: true });
   const { browser, entrance, folder, mirror, data } = fixture;
   await fixture.updateOriginal("latest content");
   const [entry] = fixture.list("/" + folder);
@@ -7655,7 +7666,7 @@ test("an acknowledged cross-disk move preserves the draft and restores history a
   await writeFile(join(mirror, oldPath), "local edits before the move");
   await mkdir(join(mirror, folder, "本地空目录", "内层"), { recursive: true });
   const moved = fixture.cli(mirror, "patch", entry.container_id, "--folder", "/" + newFolder);
-  assert.notEqual(moved.container_id, entry.container_id);
+  assert.equal(moved.container_id, entry.container_id);
   const tracked = fixture.cli(mirror, "status").entries.find(item => item.path === oldPath);
   assert.deepEqual([tracked.container_id, tracked.state], [moved.container_id, "modified"]);
 

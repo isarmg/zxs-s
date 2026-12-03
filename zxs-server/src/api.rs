@@ -171,9 +171,6 @@ impl Error {
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized", None),
             Self::Missing(_) => (StatusCode::NOT_FOUND, "not_found", None),
             Self::Recovery => (StatusCode::SERVICE_UNAVAILABLE, "recovery_required", None),
-            Self::DiskUnavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "disk_unavailable", None),
-            Self::RecycleFull => full("recycle_storage_full"),
-            Self::RecycleOffline => full("recycle_storage_offline"),
             Self::Io(error) if error.kind() == std::io::ErrorKind::StorageFull => {
                 full("storage_full")
             }
@@ -235,11 +232,8 @@ mod tests {
         assert_eq!(changed, (S::CONFLICT, "conflict", Some("version_changed")));
         let conflict = Error::Conflict(String::new()).classify();
         assert_eq!(conflict, (S::CONFLICT, "conflict", None));
-        let full = Error::RecycleFull.classify();
-        assert_eq!(
-            full,
-            (S::INSUFFICIENT_STORAGE, "recycle_storage_full", None)
-        );
+        let full = Error::Io(std::io::ErrorKind::StorageFull.into()).classify();
+        assert_eq!(full, (S::INSUFFICIENT_STORAGE, "storage_full", None));
         let internal = Error::Internal("x").classify();
         assert_eq!(internal, (S::INTERNAL_SERVER_ERROR, "internal", None));
         let bad = serde_json::from_str::<crate::domain::FileName>("\"CON\"")

@@ -25,7 +25,7 @@ use crate::{
         sort_tags,
     },
     store::{
-        Config, DiskKind, StageGuard, Store,
+        Config, StageGuard, Store,
         db::{self, Db},
     },
 };
@@ -48,16 +48,6 @@ pub struct State {
     transfers: Arc<Semaphore>,
     short_reads: Arc<Semaphore>,
     _disk_lock: File,
-}
-
-pub fn sync_disks(mut store: Store, mut config: Config, _lock: File) -> Result<bool> {
-    let added = store.extend_registrations(&mut config)?;
-    store.bind_online(&config)?;
-    open_index(&store, added)?;
-    if added {
-        store.save_config(&config)?;
-    }
-    Ok(added)
 }
 
 impl State {
@@ -103,23 +93,6 @@ impl State {
         } else {
             Ok(())
         }
-    }
-
-    fn indexed_history(&self, container: &Container) -> Result<Detail> {
-        let detail = self
-            .db
-            .detail(&container.id)?
-            .ok_or(Error::Missing("container not found"))?;
-        compare_snapshot(
-            container,
-            &detail.container,
-            "container changed during storage preparation",
-        )?;
-        Ok(detail)
-    }
-
-    fn check_snapshot(&self, previous: &Container, message: &str) -> Result<()> {
-        compare_snapshot(previous, &self.container(&previous.id)?, message)
     }
 
     fn lock_resources(&self, resources: &[Resource<'_>]) -> Result<ResourceGuard<'_>> {
@@ -172,8 +145,6 @@ impl State {
     }
 
     fn require_parent(&self, folder: &FolderPath) -> Result<()> {
-        let disk = self.store.paths.data_disk(folder)?;
-        self.store.require_disk(DiskKind::Data, &disk)?;
         match self.db.require_parent(folder) {
             Ok(()) => self.store.require_folder_on_disk(folder),
             Err(Error::Missing(_)) => {
@@ -208,18 +179,6 @@ impl State {
             self.store
                 .require_vacant_target(&target.0.child(target.1)?)?;
         }
-        Ok(())
-    }
-}
-
-fn compare_snapshot(previous: &Container, current: &Container, message: &str) -> Result<()> {
-    if current.folder != previous.folder || current.name != previous.name {
-        Err(Error::PathChanged(message.into()))
-    } else if current.latest_version != previous.latest_version {
-        Err(Error::VersionChanged(message.into()))
-    } else if current != previous {
-        Err(Error::Conflict(message.into()))
-    } else {
         Ok(())
     }
 }
@@ -287,68 +246,9 @@ pub fn open_index(store: &Store, rebuild: bool) -> Result<Db> {
 mod tests {
     use std::{fs, os::unix::fs::FileExt, path::Path};
 
-    use crate::test_support::{TestDir, prepare_disk};
+    use crate::test_support::TestDir;
 
-    use super::{Db, Error, FolderPath, Result, open_index, sync_disks};
-
-    #[test]
-    fn history_preparation_preserves_path_version_and_missing_errors() -> Result<()> {
-        use super::{
-            FileName, NewContainer, NewVersion, Patch, State, UploadHeaders, UploadIntent,
-        };
-
-        let root = TestDir::create()?;
-        let store = root.store()?;
-        let state = State::open(store.clone(), TestDir::config(&store), store.lock()?, true)?;
-        let upload = |intent| -> Result<_> {
-            let upload = state.begin_upload(
-                &intent,
-                UploadHeaders {
-                    size: 0,
-                    expected: None,
-                },
-            )?;
-            let (sender, receiver) = tokio::sync::mpsc::channel(1);
-            drop(sender);
-            let hash = upload.receive(receiver)?;
-            Ok(state.finish_upload(*upload, hash)?.container)
-        };
-        let original = upload(UploadIntent::Create(NewContainer {
-            folder: FolderPath::parse("/disk1")?,
-            name: FileName::parse("before.txt")?,
-            tags: Vec::new(),
-        }))?;
-        let moved = state.patch(
-            &original.id,
-            Patch {
-                expected_path: Some(original.folder.child(&original.name)?),
-                name: Some(FileName::parse("after.txt")?),
-                folder: None,
-                ..Patch::default()
-            },
-        )?;
-        assert!(matches!(
-            state.indexed_history(&original),
-            Err(Error::PathChanged(_))
-        ));
-        let latest = upload(UploadIntent::Append(
-            moved.id.clone(),
-            NewVersion {
-                expected_version: moved.latest_version,
-                expected_path: moved.folder.child(&moved.name)?,
-            },
-        ))?;
-        assert!(matches!(
-            state.indexed_history(&moved),
-            Err(Error::VersionChanged(_))
-        ));
-        state.recycle(&latest.id, None, None)?;
-        assert!(matches!(
-            state.indexed_history(&latest),
-            Err(Error::Missing(_))
-        ));
-        Ok(())
-    }
+    use super::{Db, Error, FolderPath, Result, open_index};
 
     #[test]
     fn rebuilding_replaces_a_corrupt_disposable_index() -> Result<()> {
@@ -373,27 +273,6 @@ mod tests {
         assert!(matches!(db.rebuild(None, |_| Ok(())), Err(Error::Index(_))));
         drop(db);
         assert!(open_index(&store, true)?.has_folder(&folder)?);
-        Ok(())
-    }
-
-    #[test]
-    fn syncing_disks_rebuilds_a_partially_corrupt_index() -> Result<()> {
-        let root = TestDir::create()?;
-        let store = root.store()?;
-        let config = TestDir::config(&store);
-        let existing = FolderPath::parse("/disk1/existing")?;
-        fs::create_dir(store.paths.folder(&existing))?;
-        open_index(&store, true)?;
-        damage_folder_index(&store.paths.index())?;
-
-        let added = FolderPath::parse("/disk2/added")?;
-        prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
-        fs::create_dir(store.paths.folder(&added))?;
-        assert!(sync_disks(store.clone(), config, store.lock()?)?);
-        assert_eq!(store.config()?.data_disks[1].name.as_str(), "disk2");
-        let (db, _) = Db::open(&store.paths.index())?;
-        assert!(db.has_folder(&existing)?);
-        assert!(db.has_folder(&added)?);
         Ok(())
     }
 

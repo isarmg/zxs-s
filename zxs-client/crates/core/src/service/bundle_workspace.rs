@@ -17,7 +17,7 @@ impl Workspace {
     pub fn init_bundle(&self, path: &Path, remote: &Remote) -> Result<LocalPath> {
         let local = self.layout.local(path)?;
         self.require_outside_bundle(local.parent().as_ref())?;
-        let parent = bundle_parent(&local, Some(remote))?;
+        let parent = bundle_parent(&local)?;
         self.check_bundle_directory(&local, None)?;
         let name = zip_bundle::bundle_name(&FileName::parse(local.name())?)?;
         let target = parent.child(&name)?;
@@ -77,14 +77,11 @@ impl Workspace {
     }
 }
 
-pub(super) fn bundle_parent(local: &LocalPath, disk_check: Option<&Remote>) -> Result<FolderPath> {
+pub(super) fn bundle_parent(local: &LocalPath) -> Result<FolderPath> {
     let parent = local
         .parent()
-        .filter(|path| !path.is_root())
-        .ok_or_else(|| invalid("目录包须在已登记的数据盘内创建，已忽略 .zxsignore"))?;
-    let folder = parent.remote_folder()?;
-    disk_check.map_or(Ok(()), |remote| remote.check_disk(&folder))?;
-    Ok(folder)
+        .ok_or_else(|| invalid("工作区根目录不能作为目录包，已忽略 .zxsignore"))?;
+    parent.remote_folder()
 }
 
 fn bundle_conflict(directory: &LocalPath) -> Error {

@@ -1,88 +1,47 @@
-# zxs-s
+# zxs-s 单盘版
 
-面向高速局域网与多物理盘的文件与线性版本管理系统。服务端在磁盘上直接保存真实目录与只读原件，桌面端映射本机目录供任意软件编辑。
+本分支把一个 Linux 文件系统作为整个文件库。客户端看到的 `/` 就是 `--data-dir` 指定的目录。根目录可以直接存文件，也可以新建、移动和删除普通目录。每个版本的原件都可以从磁盘上独立读取。
 
-[下载](#下载) · [快速开始](#快速开始) · [文件结构](#文件结构) · [ZIP 工作区](#zip-工作区) · [使用与协议手册][manual] · [设计规格书][design] · [MIT](LICENSE)
+## 从源码运行
 
-## 特点
-
-- **裸盘直读**：不设私有对象池，不以哈希或 UUID 命名目录；每个历史版本均为 `0444` 只读原件，拔下硬盘即可在其他电脑直接读取。
-- **显式版本**：桌面端日常保存只写本地，显式提交才生成新版本；传输、迁移与覆盖前全程校验 BLAKE3。
-- **目录整包**：含 `.zxsignore` 的目录在本地直接作为普通文件夹编辑，提交时打包为标准 `.zip` 单容器收发。
-- **轻量原生**：服务端与桌面端各为单一可执行文件，桌面客户端内置本机网页界面。服务端使用明文 HTTP，只部署在可信局域网内，或通过 VPN 访问。
-
-## 下载
-
-| 平台 | 说明 | 直达链接 |
-| --- | --- | --- |
-| Windows 11 x64 | 桌面客户端安装包（含 `zxs-cli` 与网页界面） | [下载 MSI](https://github.com/isarmg/zxs-s/releases/download/v0.4.0/zxs-s-Windows-x64.msi) |
-| macOS 15+ (ARM64) | 桌面客户端（`zxs-cli` 与网页界面） | [zxs-cli-0.4.0-aarch64-apple-darwin.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.4.0/zxs-cli-0.4.0-aarch64-apple-darwin.tar.gz) |
-| Linux x86_64（桌面） | 桌面客户端（Linux 6.6+） | [zxs-cli-0.4.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.4.0/zxs-cli-0.4.0-x86_64-unknown-linux-gnu.tar.gz) |
-| Linux x86_64（服务端） | 存储服务 `zxs` | [zxs-server-0.4.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.4.0/zxs-server-0.4.0-x86_64-unknown-linux-gnu.tar.gz) |
-| Linux x86_64（磁盘准备） | 磁盘准备工具 `zxs-prepare` | [zxs-prepare-0.1.9-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.4.0/zxs-prepare-0.1.9-x86_64-unknown-linux-gnu.tar.gz) |
-
-上表提供 `v0.4.0` 的固定下载链接。磁盘准备工具的 Windows 和 macOS 免安装包可从独立发行页下载。 [所有版本](https://github.com/isarmg/zxs-s/releases) · [v0.4.0 校验清单](https://github.com/isarmg/zxs-s/releases/download/v0.4.0/SHA256SUMS) · [磁盘准备工具 0.1.7 独立发行](https://github.com/isarmg/zxs-s/releases/tag/prepare-v0.1.7)
-
-从 v0.3.0 升级时，请同时更新服务端和客户端。保留旧工作区，在新空目录检出后，再从旧目录拷回未提交的修改。 [v0.4.0 升级与使用手册](https://github.com/isarmg/zxs-s/blob/v0.4.0/docs/manual.md#从-v030-升级)
-
-## 快速开始
-
-服务端示例使用程序名。请先将解压后的程序目录加入 `PATH`，或直接指定可执行文件的路径。
-
-1. **启动服务端**：先将数据盘与回收盘挂载到示例中的目录。本机试用可用 `mkdir -p /srv/zxs/data/disk1 /srv/zxs/recycle/rec1` 创建两个空目录。随后准备空盘、登记口令并启动服务（默认监听 `0.0.0.0:7738`，存量盘转换见 [磁盘准备说明][prepare]）。
+使用本分支的服务端和客户端。GitHub 上的 `v0.4.0` 安装包对应多盘主线。
 
 ```sh
-zxs-prepare init /srv/zxs/data/disk1 --kind data
-zxs-prepare init /srv/zxs/recycle/rec1 --kind recycle
-printf '%s\n' '<口令>' | zxs init --data-dir /srv/zxs/data --recycle-dir /srv/zxs/recycle
-zxs serve --data-dir /srv/zxs/data
+git clone --branch single-disk https://github.com/isarmg/zxs-s.git
+cd zxs-s
+(cd zxs-server && cargo build --offline --locked --release)
+(cd zxs-client && cargo build --offline --locked --release)
 ```
 
-2. **连接客户端**：Windows 安装 MSI 后，在开始菜单搜索并打开 `zxs-s`，也可在安装目录执行 `.\zxs-cli.exe ui`。macOS 和 Linux 在解压目录执行 `./zxs-cli ui`；若已加入 `PATH`，可用 `zxs-cli ui`。
-   浏览器未自动打开时，把终端显示的完整地址复制到本机浏览器。命令行参数见 [使用手册][manual]。
+将 `/srv/zxs/library` 换成所选磁盘上的专用目录，输入口令后启动服务。
 
-## 文件结构
+```sh
+read -rs -p '库口令 ' password && printf '\n'
+printf '%s\n' "$password" | zxs-server/target/release/zxs init --data-dir /srv/zxs/library
+unset password
+zxs-server/target/release/zxs serve --data-dir /srv/zxs/library
+```
 
-系统元数据统一收敛在唯一保留名 `.zxs` 下，不占用业务文件名。
+客户端运行 `zxs-cli ui` 打开本机界面，或用 `zxs-cli login http://<服务器地址>:7738` 登录。服务使用明文 HTTP，部署在可信局域网或 VPN 内。
 
-### 服务端磁盘
-
-数据根与回收根下的一级子目录分别对应各块独立磁盘：
+## 磁盘布局
 
 ```text
-<数据根>/
-├── .zxs/                            # 全局配置与可重建的 SQLite 索引
-└── disk1/                           # 物理数据盘（客户端显示为 /disk1）
-    ├── .zxs/                        # 盘身份标记与本盘暂存区
-    └── 文档/方案.docx/              # 容器目录名 = 真实文件名
-        ├── .zxs                     # 容器元数据（ID、标签、保留版本范围）
-        ├── v000001/
-        │   ├── .zxs                 # 版本元数据（时间、大小、BLAKE3）
-        │   └── 方案.docx            # 0444 只读原件
-        └── v000002/
-            ├── .zxs
-            └── 方案.docx
-
-<回收根>/
-└── rec1/                            # 物理回收盘（多盘按剩余空间自动分配）
-    ├── .zxs/
-    └── 2026-11-28_<回收ID>/         # 平铺保存移入回收站的原容器与全部版本
+library/
+├── .zxs/
+│   ├── config.toml、index.sqlite、.lock
+│   ├── inflight/                     每个发布中的事务有自己的标记
+│   ├── staging/、purging/             待发布和待清理内容
+│   └── recycle/<Unix秒>_<回收ID>/
+│       └── 原文件名/                  被整体移入回收站的容器
+└── 文档/方案.docx/
+    ├── .zxs                          容器 ID、标签和版本范围
+    └── v000001/
+        ├── .zxs                      版本元数据与 BLAKE3
+        └── 方案.docx                 只读原件
 ```
 
-### 客户端工作区
-
-桌面工作区按 `<数据盘>/<目录>` 镜像本地可编辑文件。
-
-```text
-<桌面工作区>/
-├── .zxs/                            # 本地追踪库 workspace.sqlite 与覆盖前自动备份
-└── disk1/
-    ├── 文档/方案.docx               # 普通文件：本地直接修改，显式提交后升版
-    └── 工程/源码.zip/               # ZIP 工作区：本地以普通文件夹形态读写
-        ├── .zxsignore               # 目录包标记与忽略规则
-        ├── src/                     # 纳入版本打包的目录与文件
-        └── target/                  # 被规则忽略、仅保留在本机的目录
-```
+文件、版本、回收站、暂存和索引共用磁盘空间。文件和目录移动只改目录项。回收和还原先校验所有保留版本，再重命名整个容器，保留容器 ID。回收站与原件共用同一块盘，盘损坏时两者会同时受影响。
 
 ## ZIP 工作区
 
@@ -97,12 +56,12 @@ zxs serve --data-dir /srv/zxs/data
 | --- | --- |
 | [服务端操作流程图][server-flow] | 从客户端请求到服务端校验、磁盘发布和回执的流程 |
 | [docs/manual.md][manual] | CLI 完整命令、本机配置路径、服务端离线运维、源码构建、发行校验与 HTTP 接口表 |
-| [tools/zxs-prepare/README.md][prepare] | 空盘初始化、存量数据盘转换与挂载说明 |
-| [zxs-design-document.md][design] | 架构边界、多盘事务恢复、冲突处理与设计指标 |
+| [tools/zxs-prepare/README.md][prepare] | 存量原件转换与单盘文件库接入 |
+| [zxs-design-document.md][design] | 架构边界、单盘事务恢复、冲突处理与设计指标 |
 | [tests/README.md][tests] | 单元、集成、桌面与浏览器测试说明 |
 
-[server-flow]: https://github.com/isarmg/zxs-s/blob/main/docs/server-flow.png
-[manual]: https://github.com/isarmg/zxs-s/blob/main/docs/manual.md
-[prepare]: https://github.com/isarmg/zxs-s/blob/main/tools/zxs-prepare/README.md
-[design]: https://github.com/isarmg/zxs-s/blob/main/zxs-design-document.md
-[tests]: https://github.com/isarmg/zxs-s/blob/main/tests/README.md
+[server-flow]: docs/server-flow.png
+[manual]: docs/manual.md
+[prepare]: https://github.com/isarmg/zxs-s/blob/single-disk/tools/zxs-prepare/README.md
+[design]: zxs-design-document.md
+[tests]: https://github.com/isarmg/zxs-s/blob/single-disk/tests/README.md

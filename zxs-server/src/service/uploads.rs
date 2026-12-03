@@ -7,7 +7,7 @@ use super::{
     Result, StageGuard, State, TxId, Version, VersionNum, new_container_id, new_tx_id, now,
     sort_tags, writes::WritePermit,
 };
-use crate::store::{DiskKind, Layout};
+use crate::store::Layout;
 
 pub enum UploadIntent {
     Create(NewContainer),
@@ -45,16 +45,7 @@ impl State {
                 (container, VersionNum::FIRST, None)
             }
             UploadIntent::Append(id, params) => {
-                let _guard = if params.expected_path.require_child().is_ok() {
-                    self.lock_resources(&[
-                        Resource::Container(id),
-                        Resource::Path(&params.expected_path),
-                    ])?
-                } else {
-                    // A root can never identify a container. Preserve the normal lookup errors.
-                    self.lock_resources(&[Resource::Container(id)])?
-                };
-                let container = self.container(id)?;
+                let (container, _guard) = self.locked_container(id)?;
                 let path = container.folder.child(&container.name)?;
                 if params.expected_path != path {
                     return Err(Error::PathChanged(format!(
@@ -67,8 +58,7 @@ impl State {
                 (container, next, Some(self.writes.admit(id)?))
             }
         };
-        let disk = self.store.paths.data_disk(&container.folder)?;
-        let staging = self.store.stage(DiskKind::Data, &disk, &tx_id)?;
+        let staging = self.store.stage(&tx_id)?;
         let upload = Box::new(Upload {
             tx_id,
             headers,

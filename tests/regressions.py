@@ -15,56 +15,6 @@ from smoke import CLIENT, SERVER, Test, context_connection, open_database, proxy
 from workspace_selection import ui
 
 
-def registration(t):
-    arguments = ["--data-dir", t.data, "--recycle-dir", t.recycle]
-    config = t.data / ".zxs/config.toml"
-    unexpected = t.data / "disk1/existing.txt"
-    unexpected.touch()
-    t.local(SERVER, [*arguments, "init"], expected=1)
-    assert not config.exists()
-    unexpected.unlink()
-    t.offline("init")
-    index = t.data / ".zxs/index.sqlite"
-    previous = config.read_bytes(), index.read_bytes()
-    bad = t.data / "disk3"
-    bad.mkdir()
-    (bad / unexpected.name).touch()
-    assert "No new disks" in t.offline("sync-disks")
-    assert not (bad / ".zxs").exists()
-    assert (config.read_bytes(), index.read_bytes()) == previous
-    bad.rename(t.root / bad.name)
-    t.start()
-    try:
-        t.login_session()
-        assert t.http("GET", "/folders?folder=/", 200)[0]["folders"] == [
-            {"folder": "/disk1"}, {"folder": "/disk2"},
-        ]
-        live, expired = (
-            t.http("POST", "/containers", 201, name.encode(),
-                   headers=upload_headers(dict(folder="/disk1", name=name, tags=[])))[0]["container"]
-            for name in ("live.txt", "archived.txt")
-        )
-        archived = t.http("DELETE", f"/containers/{expired['container_id']}", 200)[0]
-    finally:
-        t.stop()
-    previous = config.read_bytes(), index.read_bytes()
-    index_inode = index.stat().st_ino
-    assert "No new disks" in t.offline("sync-disks")
-    assert (config.read_bytes(), index.read_bytes()) == previous
-    assert index.stat().st_ino == index_inode
-
-    (t.data / "disk3").mkdir()
-    t.prepare_disk(t.data / "disk3", "data")
-    hidden = t.root / "hidden"
-    for path in (t.path(live), t.archived(archived)):
-        path.rename(hidden)
-        t.local(SERVER, [*arguments, "sync-disks"], expected=1)
-        assert (config.read_bytes(), index.read_bytes()) == previous
-        hidden.rename(path)
-    assert "Disk registrations updated" in t.offline("sync-disks")
-    assert "Verified 2 versions" in t.offline("verify")
-
-
 def ignored_and_recycled(t):
     t.login_session()
     project = t.a / "disk1/project"
@@ -92,8 +42,8 @@ def ignored_and_recycled(t):
     rid = t.cli(t.c, "recycle", "move", named["container_id"])["recycle"]["recycle_id"]
     t.cli(t.c, "mkdir", "/disk1/renamed")
     restored = t.cli(t.c, "restore", rid, "--folder", "/disk1/renamed", "--name", "restored.zip")
-    assert restored["name"] == "restored.zip" and restored["container_id"] != named["container_id"]
-    t.http("GET", f"/containers/{named['container_id']}", 404)
+    assert restored["name"] == "restored.zip" and restored["container_id"] == named["container_id"]
+    t.http("GET", f"/containers/{named['container_id']}", 200)
 
 
 def checkout_types(t):
@@ -320,7 +270,8 @@ def directory_and_sync(t):
             unchanged = action("commit_directory", directory="disk1/empty-submission")
         assert created["created_folders"] == 2 and not created["issues"], created
         assert unchanged["created_folders"] == 0 and not unchanged["issues"], unchanged
-        assert calls == ["/folders?folder=%2F", "/folders?folder=%2Fdisk1%2Fempty-submission&recursive=true"] * 2, calls
+        scope_list = "/folders?folder=%2Fdisk1%2Fempty-submission&recursive=true"
+        assert calls == [scope_list, "/folders?folder=%2Fdisk1", scope_list], calls
         scope = "/disk1/empty-submission"
         assert folder_posts[:1] == [(201, scope)], folder_posts
         assert sorted(folder_posts[1:]) == [(201, f"{scope}/{name}") for name in ("first", "second")], folder_posts
@@ -377,8 +328,7 @@ def scoped_remote_edits(t):
     cid = t.cli(t.a, "commit", local)["data"]["container"]["container_id"]
     moved, _ = t.http("PATCH", f"/containers/{cid}", 200,
            {"expected_path": "/disk1/scope/original.txt", "folder": "/disk2", "name": "moved.txt"})
-    assert moved["container_id"] != cid
-    t.http("GET", f"/containers/{cid}", 404)
+    assert moved["container_id"] == cid
     t.cli(t.a, "mv-folder", "/disk1/scope", "/disk1/renamed-scope")
     assert local.read_text() == "kept in place"
 
@@ -388,15 +338,15 @@ def scoped_remote_edits(t):
     recycled = t.http("DELETE", f"/containers/{archived_id}", 200)[0]
     with ui(t.a, t.config, "--workspace", str(t.a)) as action:
         restored = action("restore", id=recycled["recycle"]["recycle_id"], patch={"folder": "/disk2"})
-        assert restored["container"]["container_id"] != archived_id and not restored["issues"]
+        assert restored["container"]["container_id"] == archived_id and not restored["issues"]
         action("delete_folder", folder="/disk1/renamed-scope", recursive=False)
         assert local.read_text() == "kept in place"
         action("sync")
-        assert not (t.a / "disk2/moved.txt").exists()
+        assert (t.a / "disk2/moved.txt").is_file()
     t.cli(t.a, "sync", "--folder", "/disk2")
     assert (t.a / "disk2/moved.txt").read_text() == "kept in place"
     assert (t.a / "disk2/restored.txt").read_bytes() == b"independent"
-    assert local.read_text() == "kept in place"
+    assert not local.exists()
 
 
 def edit_during_upload(t):
@@ -445,7 +395,6 @@ def storage_integrity(t):
         path.chmod(0o444)
 
     rewrite(payload, b"damaged!")
-    t.http("PATCH", f"/containers/{cid}", 500, {"expected_path": f"{folder}/{name}", "folder": "/disk2"})
     assert payload.is_file()
     assert not (t.data / "disk2" / name).exists()
     t.http("DELETE", f"/containers/{cid}", 500)
@@ -465,8 +414,7 @@ def storage_integrity(t):
     rewrite(archived, content)
     restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk2"})
     new_id = restored["container_id"]
-    assert new_id != cid
-    t.http("GET", f"/containers/{cid}", 404)
+    assert new_id == cid
     assert t.http("GET", f"/containers/{new_id}/versions/1/payload", 200)[0] == content
 
 
@@ -482,7 +430,6 @@ def missing_history(t):
     original = t.path(entry) / "v000001"
     hidden = t.root / "v1"
     original.rename(hidden)
-    t.http("PATCH", f"/containers/{cid}", 500, {"expected_path": f"{folder}/{name}", "folder": "/disk2"})
     t.http("DELETE", f"/containers/{cid}", 500)
     t.stop()
     for command in ("verify", "rebuild-index"):
@@ -499,12 +446,12 @@ def missing_history(t):
     assert t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0] == b"first"
     live = t.path(entry)
     live.rename(hidden)
-    t.http("PATCH", f"/containers/{cid}", 409, {"expected_path": f"{folder}/{name}", "folder": "/disk2"})
+    t.http("PATCH", f"/containers/{cid}", 500, {"expected_path": f"{folder}/{name}", "folder": "/disk2"})
     assert not (t.data / "disk2" / name).exists()
     hidden.rename(live)
     entry = t.http("DELETE", f"/containers/{cid}", 200)[0]
     archive = t.archived(entry)
-    manifest = archive / ".zxs"
+    manifest = archive / name / ".zxs"
     record = manifest.read_bytes()
     manifest.unlink()
     t.stop()
@@ -530,8 +477,7 @@ def missing_history(t):
     hidden_archived.rename(archived_first)
     restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": folder})
     new_id = restored["container_id"]
-    assert new_id != cid
-    t.http("GET", f"/containers/{cid}", 404)
+    assert new_id == cid
     assert t.http("GET", f"/containers/{new_id}/versions/1/payload", 200)[0] == b"first"
     assert t.http("GET", f"/containers/{new_id}/versions/2/payload", 200)[0] == b"second"
 
@@ -545,7 +491,7 @@ def append_during_recycle(t):
     cid = original["container_id"]
     selected = f"{source}/{name}"
     headers = upload_headers({"expected_version": 1, "expected_path": selected})
-    staging = t.data / "disk1/.zxs/staging"
+    staging = t.data / ".zxs/staging"
     with context_connection(t.port) as upload:
         upload.putrequest("POST", f"/containers/{cid}/versions")
         for key, value in headers.items():
@@ -571,7 +517,7 @@ def append_during_recycle(t):
     rid = entry["recycle"]["recycle_id"]
     restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk2"})
     new_id = restored["container_id"]
-    assert new_id != cid
+    assert new_id == cid
     detail, _ = t.http("GET", f"/containers/{new_id}", 200)
     assert [v["version"] for v in detail["versions"]] == [1]
     assert t.http("GET", f"/containers/{new_id}/versions/1/payload", 200)[0] == b"first"
@@ -580,8 +526,8 @@ def append_during_recycle(t):
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="zxs-regressions-") as root:
-        t = Test(Path(root), Path(root) / "recycle")
-        registration(t)
+        t = Test(Path(root))
+        t.offline("init")
         t.start()
         try:
             t.cli(t.a, "login", t.endpoint)
@@ -593,10 +539,8 @@ if __name__ == "__main__":
         finally:
             t.stop()
         transport(t)
-    with TemporaryDirectory(prefix="zxs-integrity-") as root, TemporaryDirectory(
-        prefix="zxs-integrity-recycle-", dir=os.environ.get("ZXS_SMOKE_RECYCLE_PARENT")
-    ) as recycle:
-        t = Test(Path(root), Path(recycle))
+    with TemporaryDirectory(prefix="zxs-integrity-") as root:
+        t = Test(Path(root))
         t.offline("init")
         t.start()
         t.login_session()

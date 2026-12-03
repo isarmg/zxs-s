@@ -25,7 +25,7 @@ def digest(path):
 def run(root):
     if not sys.platform.startswith("linux") or disk_usage(root).free < 6 * GIB:
         raise SystemExit("Use Linux and a temporary filesystem with at least 6 GiB free.")
-    t = Test(root, root / "recycle")
+    t = Test(root)
     t.env.pop("ZXS_MAX_BUNDLE_BYTES", None)
     bundle = t.a / "disk1" / "archive.zip"
     bundle.mkdir()

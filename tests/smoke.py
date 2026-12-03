@@ -37,17 +37,16 @@ def open_database(path):
 
 
 class Test:
-    def __init__(self, root, recycle):
+    def __init__(self, root):
         self.root = root
         self.data = root / "data"
-        self.recycle = recycle
+        self.recycle = self.data / ".zxs/recycle"
         self.config = root / "profile"
         self.a, self.b, self.c = (root / n for n in ("one", "two", "three"))
         for workspace in (self.a, self.b, self.c):
             (workspace / "disk1").mkdir(parents=True)
-        for parent, disks in ((self.data, ("disk1", "disk2")), (self.recycle, ("rec1", "rec2"))):
-            for disk in disks:
-                (parent / disk).mkdir(parents=True)
+        for folder in ("disk1", "disk2"):
+            (self.data / folder).mkdir(parents=True)
         self.port = 0
         self.env = dict(os.environ, ZXS_CONFIG_DIR=str(self.config), ZXS_PASSWORD=PASSWORD)
         self.process = None
@@ -66,31 +65,16 @@ class Test:
         return process.stdout
 
     def offline(self, command, *args):
-        if command == "init":
-            for parent, kind, names in ((self.data, "data", ("disk1", "disk2")),
-                                        (self.recycle, "recycle", ("rec1", "rec2"))):
-                for name in names:
-                    self.prepare_disk(parent / name, kind)
-        out = self.local(SERVER, ["--data-dir", self.data, "--recycle-dir", self.recycle, command, *args])
-        if command == "init":
-            config = self.data / ".zxs/config.toml"
-            fresh = config.read_text()
-            assert 'listen = "0.0.0.0:7738"' in fresh
-            assert "layout =" not in fresh
-            assert 'kind = "data"' in (self.data / "disk1/.zxs/disk.toml").read_text()
-            assert 'kind = "recycle"' in (self.recycle / "rec1/.zxs/disk.toml").read_text()
-        return out
+        return self.local(SERVER, ["--data-dir", self.data, command, *args])
 
     def prepare_disk(self, disk, kind):
         return json.loads(self.local(PREPARE, ["init", disk, "--kind", kind]))
 
-    def mark_dirty(self, *disks):
+    def mark_dirty(self, path="/", archive=None):
         assert self.process is None
-        disk_ids = [tomllib.loads((disk / ".zxs/disk.toml").read_text())["disk_id"] for disk in disks]
-        assert disk_ids and len(set(disk_ids)) == len(disk_ids)
         marker = self.data / ".zxs/inflight" / (os.urandom(16).hex() + ".dirty")
         with marker.open("x", encoding="utf-8") as record:
-            json.dump(disk_ids, record)
+            json.dump({"path": path} if archive is None else {"transfer": [path, archive]}, record)
         return marker
 
     def login_session(self):
@@ -161,8 +145,8 @@ class Test:
             conn.close()
 
     def make_folders(self, folder):
-        parts = folder.strip("/").split("/")
-        for end in range(2, len(parts) + 1):
+        parts = [part for part in folder.split("/") if part]
+        for end in range(1, len(parts) + 1):
             path = "/" + "/".join(parts[:end])
             created, _ = self.http("POST", "/folders", (200, 201), {"folder": path})
             assert created == {"folder": path}, created
@@ -189,8 +173,7 @@ class Test:
 
     def archived(self, entry):
         recycle = entry["recycle"]
-        date = datetime.fromtimestamp(recycle["recycled_at"], timezone.utc).date()
-        return self.recycle / entry["recycle_disk"] / f"{date}_{recycle['recycle_id']}"
+        return self.recycle / f"{recycle['recycled_at']}_{recycle['recycle_id']}"
 
 
 def upload_headers(params, digest=None):
@@ -308,8 +291,7 @@ def payload_and_recycle(t, cid):
     t.http("GET", url, 404)
     restored = t.cli(t.a, "restore", rid, "--folder", "/disk1/还原")
     new_id = restored["container_id"]
-    assert new_id != cid and restored["folder"] == "/disk1/还原"
-    t.http("GET", url, 404)
+    assert new_id == cid and restored["folder"] == "/disk1/还原"
     assert t.http("GET", f"/containers/{new_id}/versions/4/payload", 200)[0] == b"abc"
     assert not original.exists()
     return new_id
@@ -321,9 +303,10 @@ def physical_namespace(t):
         return t.http("POST", "/containers", status, b"",
                       upload_headers(params, EMPTY_HASH))[0]
 
-    create("/", "forbidden.txt", 400)
-    t.http("POST", "/folders", 400, {"folder": "/disk4"})
-    t.http("PATCH", "/folders", 400, {"from": "/disk1", "to": "/disk2/forbidden"})
+    create("/", "root-file.bin", 201)
+    t.http("POST", "/folders", 201, {"folder": "/top-level"})
+    t.http("DELETE", "/folders?folder=/top-level", 200)
+    t.http("PATCH", "/folders", 400, {"from": "/", "to": "/disk2/forbidden"})
     t.http("DELETE", "/folders?folder=/disk1&recursive=true", 400)
     t.make_folders("/disk1/Case/Docs")
     original = create("/disk1/Case/Docs", "version.json", 201)
@@ -355,15 +338,14 @@ def physical_namespace(t):
     cid = original["container"]["container_id"]
     moved = t.cli(t.a, "patch", cid, "--name", "recycle.json", "--folder", "/disk2/Cross/Docs")
     new_id = moved["container_id"]
-    assert new_id != cid
-    t.http("GET", f"/containers/{cid}", 404)
+    assert new_id == cid
     assert not path.exists()
     assert (t.data / "disk2/Cross/Docs/recycle.json/v000001/version.json").is_file()
     t.cli(t.a, "checkout", new_id)
     t.cli(t.a, "commit", "disk2/Cross/Docs/recycle.json")
     entry = t.cli(t.a, "recycle", "move", new_id)
     archived = t.archived(entry)
-    assert (archived / ".zxs").is_file()
+    assert list(archived.iterdir()) == [archived / "recycle.json"]
     assert (archived / "recycle.json/v000001/version.json").is_file()
     assert (archived / "recycle.json/v000002/recycle.json").is_file()
     t.cli(t.a, "restore", entry["recycle"]["recycle_id"], "--name", "restored.tmp", "--folder", "/disk1/Case/Docs")
@@ -392,7 +374,7 @@ def upload_integrity_and_retry(t):
     name = "payload.bin"
     params = {"folder": folder, "name": name}
     originals = t.data / "disk1/传输核验" / name
-    staging = t.data / "disk1/.zxs/staging"
+    staging = t.data / ".zxs/staging"
     before = set(staging.iterdir())
 
     t.http("POST", "/containers", 400, b"first payload", upload_headers(params, EMPTY_HASH))
@@ -545,7 +527,7 @@ def recovery(t, cid):
     broken = t.partial({"folder": "/disk1", "name": "crash.bin"}, 100_000_000)
     broken.send(b"x" * 128_000)
     for i in range(100):
-        if any((t.data / "disk1/.zxs/staging").rglob("crash.bin")):
+        if any((t.data / ".zxs/staging").rglob("crash.bin")):
             break
         time.sleep(.025)
     else:
@@ -561,7 +543,7 @@ def recovery(t, cid):
     t.login_session()
     t.cli(t.c, "ls", "/")
     assert t.http("GET", f"/containers/{cid}", 200)[0]["container"]["latest_version"] == 4
-    assert not list((t.data / "disk1/.zxs/staging").iterdir())
+    assert not list((t.data / ".zxs/staging").iterdir())
     assert not (t.data / "disk1/crash.bin").exists()
     assert t.prune(cid, 3, 4, 1) == b""
     t.stop()
@@ -571,16 +553,16 @@ def recovery(t, cid):
     t.login_session()
     detail, _ = t.http("GET", f"/containers/{cid}", 200)
     assert [v["version"] for v in detail["versions"]] == [3, 4]
-    t.cli(t.c, "checkout", cid, "--to", "recovered-pull.txt")
-    (t.c / "recovered-pull.txt").write_text("next after prune")
-    committed = t.cli(t.c, "commit", "recovered-pull.txt", "--on-conflict", "append")["data"]
+    t.cli(t.c, "checkout", cid, "--backup")
+    (t.c / "pull.txt").write_text("next after prune")
+    committed = t.cli(t.c, "commit", "pull.txt", "--on-conflict", "append")["data"]
     assert committed["version"]["version"] == 5
     t.stop()
     metadata = t.path(committed["container"]) / ".zxs"
     current = json.loads(metadata.read_bytes())
     assert current["first_retained_version"] == 3
     # A stopped-service fixture for an append interrupted after publishing v000005.
-    dirty = t.mark_dirty(t.data / committed["container"]["folder"].split("/")[1])
+    dirty = t.mark_dirty()
     previous = current | {"latest_version": 4}
     metadata.write_text(json.dumps(previous))
     t.start()
@@ -741,9 +723,12 @@ def workspace_upload_hierarchy(t):
 
     override = t.a / "root-override.txt"
     override.write_text("explicit remote destination")
-    t.cli(t.a, "commit", override, expected=1)
+    root_file = t.a / "root-file.txt"
+    root_file.write_text("root content")
+    at_root = t.cli(t.a, "commit", root_file)["data"]["container"]
+    assert at_root in t.cli(t.a, "ls", "/")["containers"]
     assert t.cli(t.a, "commit", override, "--folder", "/disk2")["data"]["container"]["folder"] == "/disk2"
-    t.cli(t.a, "init-bundle", t.a / "disk1", expected=1)
+    t.cli(t.a, "init-bundle", t.a / "disk1", expected=3)
     (t.a / "disk1/.zxsignore").write_text("ignore-all\n")
     warning = t.cli(t.a, "status")
     assert "disk1" in warning["bundle_warnings"] and all(row["path"] != "disk1" for row in warning["entries"])
@@ -822,23 +807,12 @@ def folder_lifecycle(t):
     t.cli(t.a, "mv-folder", "/disk1/tree", "/disk2/Moved/Library")
     meta = t.data / "disk2/Moved/Library/Nested/Alpha.txt/.zxs"
     destination_meta = json.loads(meta.read_bytes())
-    assert destination_meta["container_id"] != source_meta["container_id"]
-    for field in ("tags", "first_retained_version", "latest_version"):
-        assert destination_meta[field] == source_meta[field]
-    t.http("GET", f"/containers/{source_meta['container_id']}", 404)
-
-    # Another workspace cannot infer a cross-disk ID replacement.
+    assert destination_meta == source_meta
     old_clean = mirror / "disk1/Tree/Nested/Alpha.txt"
     new_local = mirror / "disk2/Moved/Library/Nested"
-    refreshed = t.cli(mirror, "refresh")
-    assert any(row["path"] == "disk1/Tree/Nested/beta.txt" and row["remote_missing"]
-               for row in refreshed["entries"])
-    assert old_clean.read_text() == "Alpha.txt" and dirty.read_text() == "unsubmitted edit"
-    assert not new_local.exists()
-    t.cli(mirror, "sync", "--folder", "/disk2/Moved/Library")
-    assert (new_local / "Alpha.txt").read_text() == "Alpha.txt"
-    assert (new_local / "beta.txt").read_text() == "beta.txt"
-    assert old_clean.read_text() == "Alpha.txt" and dirty.read_text() == "unsubmitted edit"
+    t.cli(mirror, "sync", "--folder", "/disk2/Moved/Library", expected=1)
+    assert (new_local / "Alpha.txt").read_text() == "Alpha.txt" and not old_clean.exists()
+    assert dirty.read_text() == "unsubmitted edit" and not (new_local / "beta.txt").exists()
 
     folder = "/disk2/Moved/Library/Nested"
     cursor = None
@@ -866,7 +840,7 @@ def folder_lifecycle(t):
     assert one["entries"] + later["entries"] == rows
     restore, discard, *rest = rows
     restored = t.cli(t.a, "restore", restore["recycle"]["recycle_id"], "--folder", folder)
-    assert restored["container_id"] != restore["container"]["container_id"]
+    assert restored["container_id"] == restore["container"]["container_id"]
     assert t.path(restored).is_dir() and not t.archived(restore).exists()
     assert t.cli(t.a, "recycle", "purge", discard["recycle"]["recycle_id"]) == {"purged": 1}
     assert not t.archived(discard).exists()
@@ -934,7 +908,7 @@ def concurrent_uploads(t):
             connection.putheader("Expect", "100-continue")
             connection.putheader("Content-Length", "4")
             connection.endheaders(b"ne")
-            stage = t.data / "disk1/.zxs/staging"
+            stage = t.data / ".zxs/staging"
             for _ in range(100):
                 if any(stage.iterdir()):
                     break
@@ -955,43 +929,14 @@ def concurrent_uploads(t):
     assert [version["version"] for version in detail["versions"]] == [1, 2]
 
 
-def disk_registration_and_version_history(t):
+def version_pointer_history(t):
     source = t.a / "allocation.txt"
     source.write_text("published once")
     result = t.cli(t.a, "commit", source, "--folder", "/disk1")["data"]
     cid = result["container"]["container_id"]
     disk = t.path(result["container"]) / ".zxs"
     saved = json.loads(disk.read_bytes())
-    config_path = t.data / ".zxs/config.toml"
-    serve = ["serve", "--data-dir", t.data, "--listen", f"127.0.0.1:{t.port}"]
     t.stop()
-    marker = t.recycle / "rec1/.zxs/disk.toml"
-    hidden = t.recycle / "rec1/.zxs/.not-mounted"
-    marker.rename(hidden)
-    t.start()
-    t.login_session()
-    assert t.http("GET", f"/containers/{cid}", 200)[0]["container"]["latest_version"] == 1
-    t.stop()
-    assert "Verified" in t.offline("verify")
-    hidden.rename(marker)
-
-    second_marker = t.data / "disk2/.zxs/disk.toml"
-    marker_text = second_marker.read_text()
-    second_marker.write_text((t.data / "disk1/.zxs/disk.toml").read_text())
-    t.local(SERVER, serve, expected=1)
-    second_marker.write_text(marker_text)
-    (t.data / "disk3/空目录").mkdir(parents=True)
-    (t.recycle / "rec3").mkdir()
-    t.local(PREPARE, ["prepare", t.data / "disk3"])
-    t.prepare_disk(t.recycle / "rec3", "recycle")
-    assert "Disk registrations updated" in t.offline("sync-disks")
-    assert "layout =" not in config_path.read_text()
-    assert 'kind = "data"' in (t.data / "disk3/.zxs/disk.toml").read_text()
-    assert 'kind = "recycle"' in (t.recycle / "rec3/.zxs/disk.toml").read_text()
-
-    disk.unlink()
-    assert "Verified" not in t.local(SERVER, ["verify", "--data-dir", t.data], expected=1)
-    t.local(SERVER, ["rebuild-index", "--data-dir", t.data], expected=1)
     disk.write_text(json.dumps(saved | {"latest_version": 2}))
     t.local(SERVER, ["rebuild-index", "--data-dir", t.data], expected=1)
     incomplete = saved.copy()
@@ -1006,7 +951,6 @@ def disk_registration_and_version_history(t):
     t.login_session()
     detail = t.http("GET", f"/containers/{cid}", 200)[0]
     assert detail["container"]["latest_version"] == 1
-    assert t.cli(t.a, "ls", "/disk3")["folders"] == [{"folder": "/disk3/空目录"}]
     source.write_text("second available version")
     result = t.cli(t.a, "commit", source, "--folder", "/disk1")["data"]
     assert result["version"]["version"] == 2 and result["container"]["latest_version"] == 2
@@ -1039,8 +983,8 @@ def guarded_local_changes(t):
 
 
 def workspace_server_address_change(root):
-    original = Test(root / "address-change", root / "address-change/recycle")
-    unrelated = Test(root / "unrelated-server", root / "unrelated-server/recycle")
+    original = Test(root / "address-change")
+    unrelated = Test(root / "unrelated-server")
 
     def read_tracks(workspace):
         with open_database(workspace / ".zxs/workspace.sqlite") as db:
@@ -1149,14 +1093,12 @@ def passwords_follow_the_metadata_contract(t):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="zxs-smoke-") as root, tempfile.TemporaryDirectory(
-        prefix="zxs-recycle-", dir=os.environ.get("ZXS_SMOKE_RECYCLE_PARENT")
-    ) as recycle:
-        t = Test(Path(root), Path(recycle))
+    with tempfile.TemporaryDirectory(prefix="zxs-smoke-") as root:
+        t = Test(Path(root))
         t.offline("init")
         with open_database(t.data / ".zxs/index.sqlite") as db:
             assert {name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")} == {
-                "folders", "containers", "versions", "tags", "recycle_bin", "online_disks",
+                "folders", "containers", "versions", "tags", "recycle_bin",
             }
         imported = t.root / "seed-client"
         folder = imported / "disk1/导入"
@@ -1187,7 +1129,7 @@ def main():
             folder_lifecycle(t)
             workspace_lifecycle(t)
             concurrent_uploads(t)
-            disk_registration_and_version_history(t)
+            version_pointer_history(t)
             guarded_local_changes(t)
             requested_page_sizes_and_tags(t)
             passwords_follow_the_metadata_contract(t)

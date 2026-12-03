@@ -30,20 +30,20 @@ CREATE TABLE folders(path TEXT PRIMARY KEY, parent_key TEXT NOT NULL) STRICT;
 CREATE INDEX folder_parent ON folders(parent_key,path);
 CREATE TABLE containers(
     id TEXT PRIMARY KEY, folder TEXT NOT NULL, name TEXT NOT NULL,
-    path_key TEXT GENERATED ALWAYS AS (folder||'/'||name) VIRTUAL NOT NULL UNIQUE,
+    path_key TEXT GENERATED ALWAYS AS (rtrim(folder,'/')||'/'||name) VIRTUAL NOT NULL UNIQUE,
     latest_blake3 TEXT NOT NULL, data TEXT NOT NULL
 ) STRICT;
 CREATE INDEX by_folder ON containers(folder,name,id);
 CREATE TABLE versions(
-    id TEXT NOT NULL REFERENCES containers(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    id TEXT NOT NULL REFERENCES containers(id) ON DELETE CASCADE,
     version INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(id,version)
 ) STRICT;
 CREATE TABLE tags(
-    id TEXT NOT NULL REFERENCES containers(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    id TEXT NOT NULL REFERENCES containers(id) ON DELETE CASCADE,
     tag TEXT NOT NULL, PRIMARY KEY(id,tag)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX by_tag ON tags(tag,id);
-CREATE TABLE recycle_bin(id TEXT PRIMARY KEY, recycled_at INTEGER NOT NULL, recycle_disk TEXT NOT NULL, data TEXT NOT NULL) STRICT;
+CREATE TABLE recycle_bin(id TEXT PRIMARY KEY, recycled_at INTEGER NOT NULL, data TEXT NOT NULL) STRICT;
 CREATE INDEX recycle_time ON recycle_bin(recycled_at DESC,id DESC);";
 
 const FIND_CONTAINER: &str = "SELECT folder,name,latest_blake3,data,id FROM containers WHERE id=?1";
@@ -51,8 +51,8 @@ const FIND_PAYLOAD: &str =
     "SELECT c.folder,c.name,v.version,v.data FROM containers c LEFT JOIN versions v
     ON v.id=c.id AND v.version=?2 WHERE c.id=?1";
 const FIND_VERSIONS: &str = "SELECT version,data FROM versions WHERE id=?1 ORDER BY version";
-const FIND_RECYCLED: &str = "SELECT id,recycled_at,recycle_disk,data FROM recycle_bin WHERE id=?1";
-const LIST_RECYCLED: &str = "SELECT id,recycled_at,recycle_disk,data FROM recycle_bin
+const FIND_RECYCLED: &str = "SELECT id,recycled_at,data FROM recycle_bin WHERE id=?1";
+const LIST_RECYCLED: &str = "SELECT id,recycled_at,data FROM recycle_bin
     WHERE (recycled_at,id)<(?1,?2) ORDER BY recycled_at DESC,id DESC LIMIT ?3";
 macro_rules! container_listing_sql {
     ($from:literal, $tag:literal) => {
@@ -113,9 +113,6 @@ impl Db {
         let setup = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;";
         let writer = rows::open(path, setup)?;
         let empty = rows::index_empty(&writer)?;
-        writer.execute_batch(
-            "CREATE TABLE IF NOT EXISTS online_disks(snapshot TEXT PRIMARY KEY) STRICT;",
-        )?;
         let readers = (0..8)
             .map(|_| rows::open(path, "PRAGMA query_only=ON;").map(Mutex::new))
             .collect::<Result<_>>()?;
@@ -127,15 +124,6 @@ impl Db {
             },
             empty,
         ))
-    }
-
-    pub fn online_matches(&self, online: &str) -> Result<bool> {
-        let db = self.read()?;
-        Ok(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM online_disks WHERE snapshot=?1)",
-            [online],
-            |r| r.get(0),
-        )?)
     }
 
     pub fn write(&self, change: impl FnOnce(&Transaction<'_>) -> Result<()>) -> Result<()> {
@@ -221,11 +209,10 @@ fn put_version(tx: &Transaction<'_>, id: &ContainerId, version: &Version) -> Res
 }
 
 pub fn put_recycle(tx: &Transaction<'_>, entry: &Recycled) -> Result<()> {
-    let sql = "INSERT INTO recycle_bin VALUES(?1,?2,?3,?4)";
+    let sql = "INSERT INTO recycle_bin VALUES(?1,?2,?3)";
     let parameters = params![
         entry.recycle.recycle_id.as_str(),
         entry.recycle.recycled_at,
-        entry.recycle_disk.as_str(),
         json(&entry.container)?
     ];
     execute(tx, sql, parameters)
@@ -276,16 +263,10 @@ fn patch_container(
     if previous.folder != container.folder {
         paths::require_folder(tx, &container.folder)?;
     }
-    let sql = "UPDATE containers SET id=?1,folder=?2,name=?3 WHERE id=?4";
     change_container_row(
         tx,
-        sql,
-        [
-            container.id.as_str(),
-            container.folder.as_str(),
-            container.name.as_str(),
-            id,
-        ],
+        "UPDATE containers SET folder=?1,name=?2 WHERE id=?3",
+        [container.folder.as_str(), container.name.as_str(), id],
     )
 }
 

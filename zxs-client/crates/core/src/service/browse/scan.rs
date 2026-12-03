@@ -153,7 +153,7 @@ impl<'a> Scan<'a> {
         if !has_manifest(physical)? {
             return Ok(false);
         }
-        if path.depth() < 2 || self.parents.contains(path) {
+        if path.is_root() || self.parents.contains(path) {
             self.invalid_locations.insert(path.clone());
             return Ok(false);
         }

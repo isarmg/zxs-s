@@ -44,53 +44,61 @@ impl State {
 }
 
 pub fn verify(store: &Store) -> Result<usize> {
-    if !store.dirty_disks()?.is_empty() {
+    if !store.pending()?.is_empty() {
         return Err(invalid(
             "run zxs rebuild-index to finish pending transactions before verify",
         ));
     }
     let live = store.live_tree()?;
-    let archives = store.recycle_paths()?;
+    let archives = store.recycle_paths(&[])?;
     let live = live.containers.par_iter().map(|path| {
         let result = store
             .paths
             .container_location(path)
-            .and_then(|_| Store::verify_versions(path));
+            .and_then(|_| Store::verify_versions(path))
+            .map(|(id, count)| (id, None, count));
         (path.as_path(), result)
     });
     let archives = archives
         .par_iter()
-        .map(|(disk, path)| (path.as_path(), store.verify_archive(disk, path)));
-    let (live, archives) = rayon::join(|| verify_unique(live), || verify_unique(archives));
-    let count = live? + archives?;
-    crate::store::db::check_indexed_paths(&store.paths)?;
-    Ok(count)
-}
-
-fn verify_unique<'a, Id: Eq + Hash + Send>(
-    items: impl ParallelIterator<Item = (&'a Path, Result<(Id, usize)>)>,
-) -> Result<usize> {
-    let records: Vec<_> = items
+        .map(|path| (path.as_path(), Store::verify_archive(path)));
+    let records: Vec<_> = live
+        .chain(archives)
         .inspect(|(path, result)| {
             if let Err(error) = result {
                 tracing::error!(path = %path.display(), %error, "container verification failed");
             }
         })
         .collect();
-    let mut paths = HashMap::new();
+    let mut containers = HashMap::new();
+    let mut recycle_ids = HashMap::new();
     let mut total = 0;
     for (path, result) in records {
-        let (id, count) = result.map_err(|_| invalid("storage includes damaged containers"))?;
-        if let Some(previous) = paths.insert(id, path) {
-            return Err(invalid(format!(
-                "duplicate storage ID at {} and {}",
-                previous.display(),
-                path.display()
-            )));
+        let (id, archive, count) =
+            result.map_err(|_| invalid("storage includes damaged containers"))?;
+        record_id(&mut containers, id, path)?;
+        if let Some(id) = archive {
+            record_id(&mut recycle_ids, id, path)?;
         }
         total += count;
     }
+    crate::store::db::check_indexed_paths(&store.paths)?;
     Ok(total)
+}
+
+fn record_id<'a, Id: Eq + Hash>(
+    paths: &mut HashMap<Id, &'a Path>,
+    id: Id,
+    path: &'a Path,
+) -> Result<()> {
+    if let Some(previous) = paths.insert(id, path) {
+        return Err(invalid(format!(
+            "duplicate storage ID at {} and {}",
+            previous.display(),
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -118,7 +126,7 @@ mod tests {
         let tx = super::new_tx_id()?;
         fs::write(
             store.dirty_path(&tx),
-            serde_json::to_vec(&store.publication_disks(&change)?)?,
+            serde_json::to_vec(&change.pending()?)?,
         )?;
         assert!(
             matches!(verify(&store), Err(Error::Invalid(message)) if message.contains("rebuild-index"))

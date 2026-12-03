@@ -1,8 +1,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
-    Blake3Hash, ContainerCursor, ContainerId, DiskName, FileName, FolderPath, RecycleCursor,
-    RecycleId, SessionToken, TagName, VersionNum, cursor,
+    Blake3Hash, ContainerCursor, ContainerId, FileName, FolderPath, RecycleCursor, RecycleId,
+    SessionToken, TagName, VersionNum, cursor,
 };
 
 // Active and archived summaries share the wire fields and differ only in
@@ -87,12 +87,6 @@ pub struct Detail {
     pub versions: Vec<Version>,
 }
 
-impl Detail {
-    pub fn payload_size(&self) -> u64 {
-        self.versions.iter().map(|version| version.size).sum()
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewContainer {
@@ -146,7 +140,6 @@ pub struct RecycleInfo {
 pub struct Recycled {
     pub recycle: RecycleInfo,
     pub container: ArchivedContainer,
-    pub recycle_disk: DiskName,
 }
 
 impl ArchivedContainer {
@@ -267,7 +260,6 @@ pub enum Change {
     Patch {
         previous: Container,
         container: Container,
-        staged: bool,
     },
     Recycle {
         source: FolderPath,
@@ -292,6 +284,49 @@ pub enum Change {
         folder: FolderPath,
     },
     Purge(Recycled),
+}
+
+/// Only these formal entries can differ from the last committed index after a crash.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pending {
+    Path(FolderPath),
+    Archive(RecycleId),
+    Transfer(FolderPath, RecycleId),
+}
+
+impl Change {
+    pub fn pending(&self) -> super::Result<Pending> {
+        let location = |c: &Container| c.folder.child(&c.name);
+        Ok(match self {
+            Self::Publish { commit } => Pending::Path(location(&commit.container)?),
+            Self::Patch { previous, .. }
+            | Self::Prune {
+                container: previous,
+                ..
+            } => Pending::Path(location(previous)?),
+            Self::CreateFolder { folder }
+            | Self::DeleteFolder { folder }
+            | Self::MoveFolder { from: folder, .. } => Pending::Path(folder.clone()),
+            Self::Recycle { source, entry } => {
+                Pending::Transfer(source.clone(), entry.recycle.recycle_id.clone())
+            }
+            Self::Restore { detail, entry } => Pending::Transfer(
+                location(&detail.container)?,
+                entry.recycle.recycle_id.clone(),
+            ),
+            Self::Purge(entry) => Pending::Archive(entry.recycle.recycle_id.clone()),
+        })
+    }
+}
+
+impl Pending {
+    pub fn covers(&self, path: &FolderPath) -> bool {
+        matches!(self, Self::Path(root) | Self::Transfer(root, _) if std::path::Path::new(path.as_str()).starts_with(root.as_str()))
+    }
+    pub fn covers_archive(&self, id: &RecycleId) -> bool {
+        matches!(self, Self::Archive(item) | Self::Transfer(_, item) if item == id)
+    }
 }
 
 #[cfg(test)]

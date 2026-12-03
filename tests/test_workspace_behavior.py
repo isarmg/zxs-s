@@ -562,35 +562,26 @@ class WorkspaceBehavior(ServerCase):
         t.http("DELETE", f"/containers/{archive}", 200)
         self.assertEqual(t.cli(t.b, "recycle", "ls")["bundles"], [bundle])
 
-    def test_restoring_bundle_with_fresh_id_preserves_the_old_directory(self):
+    def test_restored_bundle_retains_its_history_and_checkout(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
         cid = self.create("/disk1", "project.zip", bundle_bytes("", {"note.txt": "v1"}))["container"]["container_id"]
         self.append(cid, 1, bundle_bytes("", {"note.txt": "v2"}))
         original = t.b / self.checkout(cid)["local"]
         archived, _ = t.http("DELETE", f"/containers/{cid}", 200)
-        with ui(t.b, t.config) as action:
-            restored = action("restore", id=archived["recycle"]["recycle_id"],
-                              patch={"folder": "/disk2", "name": "restored"})
-        fresh = restored["container"]
-        new_id = fresh["container_id"]
-        self.assertEqual((fresh["name"], restored["issues"]), ("restored", []))
-        self.assertNotEqual(new_id, cid)
-        t.http("GET", f"/containers/{cid}", 404)
-        t.cli(t.b, "refresh")
-        original_track, = t.cli(t.b, "status")["entries"]
-        self.assertEqual((original_track["container_id"], original_track["remote_missing"]), (cid, True))
-        self.assertEqual((original / "note.txt").read_text(), "v2")
-        self.assertFalse((t.b / "disk2/restored").exists())
-        self.assertEqual(self.detail(new_id)["container"]["latest_version"], 2)
-
-        t.http("PATCH", f"/containers/{new_id}", 200, {"expected_path": "/disk2/restored", "name": "restored.zip"})
-        historical = self.checkout(new_id, t.b, "--version", 1)
-        self.assertEqual(historical["local"], "disk2/restored.zip")
+        rid = archived["recycle"]["recycle_id"]
+        restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk2", "name": "restored.zip"})
+        self.assertEqual((restored["container_id"], restored["latest_version"]), (cid, 2))
+        report = t.cli(t.b, "sync", "--folder", "/disk2")
+        self.assertEqual(report["issues"], [])
+        row, = t.cli(t.b, "status")["entries"]
+        self.assertEqual((row["container_id"], row["path"]), (cid, "disk2/restored.zip"))
+        self.assertFalse(original.exists())
+        self.assertEqual((t.b / row["path"] / "note.txt").read_text(), "v2")
+        historical = self.checkout(cid, t.b, "--version", 1)
         self.assertEqual((t.b / historical["local"] / "note.txt").read_text(), "v1")
-        self.assertEqual((original / "note.txt").read_text(), "v2")
         published = t.cli(t.b, "commit", historical["local"])["data"]
-        self.assertEqual((published["container"]["container_id"], published["version"]["version"]), (new_id, 3))
+        self.assertEqual((published["container"]["container_id"], published["version"]["version"]), (cid, 3))
 
     def test_sync_reports_bare_remote_name_for_a_custom_directory_bundle(self):
         t = self.zxs
@@ -615,15 +606,13 @@ class WorkspaceBehavior(ServerCase):
                               patch={"folder": "/disk2", "name": "restored"})
         new_id = restored["container"]["container_id"]
         self.assertEqual((restored["container"]["name"], restored["issues"]), ("restored", []))
-        self.assertNotEqual(new_id, cid)
+        self.assertEqual(new_id, cid)
         self.assertFalse((t.b / "disk2/restored").exists())
 
         t.http("PATCH", f"/containers/{new_id}", 200, {"expected_path": "/disk2/restored", "name": "restored.ZIP"})
         report = t.cli(t.b, "sync", "--folder", "/disk2")
-        self.assertEqual((report["updated"], report["issues"]), (1, []))
-        entered = t.b / "disk2/restored.ZIP"
-        self.assertEqual((entered / "note.txt").read_text(), "published")
-        self.assertFalse((entered / "private.local").exists())
+        self.assertEqual((report["updated"], report["issues"]), (0, []))
+        self.assertFalse((t.b / "disk2/restored.ZIP").exists())
         self.assertEqual((local / "note.txt").read_text(), "published")
         self.assertEqual(private.read_bytes(), b"only for this workspace")
 
@@ -1571,17 +1560,16 @@ class WorkspaceBehavior(ServerCase):
             t.make_folders(restored)
             fresh, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": restored})
             new_id = fresh["container_id"]
-            self.assertNotEqual(new_id, cid)
-            report = t.cli(t.b, "sync", "--folder", restored)
-            self.assertEqual((report["updated"], report["issues"]), (1, []))
-            entries = t.cli(t.b, "status")["entries"]
-            row, = (entry for entry in entries if entry["container_id"] == cid)
-            self.assertEqual((row["state"], row["remote_missing"], row["path"]),
-                             ("modified", True, relative))
+            self.assertEqual(new_id, cid)
+            report = t.cli(t.b, "sync", "--folder", restored, expected=1)
+            self.assertEqual((report["updated"], report["remote_missing"]), (0, []))
+            issue, = report["issues"]
+            self.assertEqual(issue["path"], relative)
+            row, = t.cli(t.b, "status")["entries"]
+            self.assertEqual((row["container_id"], row["state"], row["remote_missing"]), (cid, "modified", False))
             self.assertEqual(local.read_bytes(), draft)
-            self.assertEqual((t.b / restored[1:] / "report.txt").read_bytes(), b"original")
-            t.http("GET", detail, 404)
-            self.assertEqual(self.detail(new_id)["container"]["latest_version"], 1)
+            self.assertFalse((t.b / restored[1:] / "report.txt").exists())
+            self.assertEqual(t.http("GET", f"{detail}/versions/1/payload", 200)[0], b"original")
 
     def test_commit_content_recheck_marks_only_a_tracked_target_missing(self):
         t = self.zxs
@@ -3013,7 +3001,7 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual((local / "B.txt").read_text(), "local draft B.txt")
         self.assertEqual(self.detail(ids["B.txt"])["container"]["latest_version"], 2)
 
-    def test_directory_commit_checks_the_disk_once_for_new_bundles(self):
+    def test_new_bundles_do_not_require_disk_registration(self):
         t = self.zxs
 
         def make_bundle(path):
@@ -3037,19 +3025,19 @@ class WorkspaceBehavior(ServerCase):
             t.cli(t.b, "login", endpoint)
             with ui(t.b, t.config) as action:
                 result = action("commit_directory", directory="disk1/work")
-            self.assertEqual((result["committed"], result["issues"], len(checks)), (3, [], 1))
+            self.assertEqual((result["committed"], result["issues"], len(checks)), (3, [], 0))
 
             checks.clear()
             standalone = t.b / "disk1/standalone.zip"
             make_bundle(standalone)
             result = t.cli(t.b, "commit", standalone)["data"]
-            self.assertEqual((result["container"]["name"], len(checks)), ("standalone.zip", 1))
+            self.assertEqual((result["container"]["name"], len(checks)), ("standalone.zip", 0))
 
             checks.clear()
-            unregistered = t.b / "not-a-disk/unregistered.zip"
-            make_bundle(unregistered)
-            t.cli(t.b, "commit", unregistered, expected=1)
-            self.assertEqual(len(checks), 1)
+            top = t.b / "new-folder/project.zip"
+            make_bundle(top)
+            result = t.cli(t.b, "commit", top)["data"]
+            self.assertEqual(result["container"]["folder"], "/new-folder")
 
     @skipUnless(hasattr(os, "mkfifo"), "requires POSIX named pipes")
     def test_directory_commit_reports_a_special_tracked_file_and_submits_its_neighbor(self):
@@ -3149,7 +3137,7 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual(t.http("GET", f"/containers/{accepted['container_id']}/versions/1/payload", 200)[0],
                          b"local meeting notes")
 
-    def test_directory_commit_does_not_rebind_a_fresh_restore_at_the_same_path(self):
+    def test_directory_commit_continues_after_restore_at_the_same_path(self):
         t = self.zxs
         folder = "/disk1/work"
         t.cli(t.b, "login", t.endpoint)
@@ -3178,19 +3166,15 @@ class WorkspaceBehavior(ServerCase):
             rid = moved["recycle"]["recycle_id"]
             restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": folder})
             new_id = restored["container_id"]
-            self.assertNotEqual(new_id, cid)
+            self.assertEqual(new_id, cid)
             report = action("commit_directory", directory="disk1/work")
-            self.assertEqual(report["committed"], 0)
-            issue, = report["issues"]
-            self.assertEqual(issue["path"], relative)
+            self.assertEqual((report["committed"], report["issues"]), (1, []))
 
-        t.http("GET", f"/containers/{cid}", 404)
-        self.assertEqual(self.detail(new_id)["container"]["latest_version"], 1)
-        self.assertEqual(t.http("GET", f"/containers/{new_id}/versions/1/payload", 200)[0], b"old data")
-        self.assertEqual(local.read_bytes(), b"new data")
+        self.assertEqual(self.detail(cid)["container"]["latest_version"], 2)
+        self.assertEqual(t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0], b"old data")
+        self.assertEqual(t.http("GET", f"/containers/{cid}/versions/2/payload", 200)[0], local.read_bytes())
         row = next(entry for entry in t.cli(t.b, "status")["entries"] if entry["path"] == relative)
-        # Status uses the unchanged size and mtime; the byte check above guards the draft.
-        self.assertEqual((row["container_id"], row["remote_missing"]), (cid, True))
+        self.assertEqual((row["container_id"], row["remote_missing"]), (cid, False))
 
     def test_directory_commit_retry_keeps_prior_successes_at_the_same_version(self):
         t = self.zxs
@@ -3352,13 +3336,12 @@ class WorkspaceBehavior(ServerCase):
         t.make_folders("/disk1/restored")
         restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk1/restored"})
         new_id = restored["container_id"]
-        self.assertNotEqual(new_id, cid)
+        self.assertEqual(new_id, cid)
 
         t.cli(t.b, "checkout", cid, "--version", 1, "--backup", expected=1)
-        t.cli(t.b, "checkout", new_id, "--version", 1, "--backup", expected=1)
         row, = t.cli(t.b, "status")["entries"]
         self.assertEqual((row["container_id"], row["version"], row["state"], row["remote_missing"]),
-                         (cid, 2, "modified", True))
+                         (cid, 2, "modified", False))
         self.assertEqual(local.read_bytes(), draft)
         self.assertFalse((t.b / "disk1/restored/note.txt").exists())
         self.assertEqual(t.http("GET", f"/containers/{new_id}/versions/2/payload", 200)[0], b"retained")

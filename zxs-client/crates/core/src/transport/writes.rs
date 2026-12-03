@@ -200,11 +200,8 @@ impl Remote {
                 .as_ref()
                 .map_or(from.basename(), FileName::as_str);
             exact_destination(&container, folder, Some(name))?;
-            let same_disk = from.disk()? == container.folder.disk()?;
-            if same_disk != (*id == container.container_id) {
-                return Err(invalid("服务器返回的容器 ID 与移动操作不一致"));
-            }
-        } else if container.container_id != *id {
+        }
+        if container.container_id != *id {
             return Err(invalid("服务器返回了不同的文件容器"));
         }
         Ok(container)

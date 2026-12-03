@@ -18,10 +18,10 @@ class RecycleIntegrity(ServerCase):
         t.stop()
         with open_database(t.data / ".zxs/index.sqlite") as db:
             for entry in [a, b]:
-                row = db.execute("SELECT recycled_at,recycle_disk,data FROM recycle_bin WHERE id=?",
+                row = db.execute("SELECT recycled_at,data FROM recycle_bin WHERE id=?",
                                  [entry["recycle"]["recycle_id"]]).fetchone()
-                self.assertEqual(row[:2], (entry["recycle"]["recycled_at"], entry["recycle_disk"]))
-                self.assertEqual(json.loads(row[2]), entry["container"])
+                self.assertEqual(row[0], entry["recycle"]["recycled_at"])
+                self.assertEqual(json.loads(row[1]), entry["container"])
             db.execute("UPDATE recycle_bin SET data=? WHERE id=?", [json.dumps(b["container"]), first])
         t.start()
         t.login_session()
@@ -93,17 +93,15 @@ class RecycleIntegrity(ServerCase):
         t.http("DELETE", f"/recycle/{rid}", 200)
         self.assertFalse(batch.exists())
 
-    def test_offline_audit_checks_the_manifest_time_within_the_same_batch_date(self):
+    def test_offline_audit_checks_the_time_in_the_archive_name(self):
         t = self.zxs
         entry = self.archive("clock.txt")
         t.stop()
-        manifest = t.archived(entry) / ".zxs"
-        original = manifest.read_bytes()
-        changed = json.loads(original)
-        changed["recycled_at"] ^= 1  # The batch name still names the correct calendar day.
-        manifest.write_text(json.dumps(changed), encoding="utf-8")
+        archive = t.archived(entry)
+        changed = archive.with_name(f"{entry['recycle']['recycled_at'] + 1}_{entry['recycle']['recycle_id']}")
+        archive.rename(changed)
         for command in ["verify", "rebuild-index"]:
             t.local(SERVER, ["--data-dir", t.data, command], expected=1)
-        self.assertEqual(json.loads(manifest.read_bytes()), changed)
-        manifest.write_bytes(original)
+            self.assertTrue((changed / "clock.txt/v000001/clock.txt").is_file())
+        changed.rename(archive)
         t.offline("verify")
