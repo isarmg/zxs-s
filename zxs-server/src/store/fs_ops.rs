@@ -1,10 +1,12 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use rustix::fs::{CWD, RenameFlags, renameat_with};
+use rustix::fs::{CWD, Mode, OFlags, RenameFlags, ResolveFlags, openat2, renameat_with};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::Layout;
@@ -22,10 +24,25 @@ pub struct Config {
 
 #[derive(Clone)]
 pub struct Store {
+    root: Arc<File>,
     pub paths: Layout,
 }
 
 impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let data = path.canonicalize()?;
+        let root = File::open(&data)?;
+        Ok(Self {
+            root: Arc::new(root),
+            paths: Layout { data },
+        })
+    }
+
+    pub fn sync_filesystem(&self) -> Result<()> {
+        rustix::fs::syncfs(&*self.root).map_err(io::Error::from)?;
+        Ok(())
+    }
+
     pub fn lock(&self) -> Result<File> {
         self.require_directory(&self.paths.system())?;
         let file = private_output()
@@ -52,8 +69,7 @@ impl Store {
         self.require_directory(&system)
     }
 
-    pub fn require_directory(&self, path: &Path) -> Result<()> {
-        use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+    fn open_beneath(&self, path: &Path, flags: OFlags) -> Result<File> {
         let relative = path
             .strip_prefix(&self.paths.data)
             .map_err(|_| invalid("path outside storage"))?;
@@ -62,25 +78,52 @@ impl Store {
         } else {
             relative
         };
-        openat2(
-            File::open(&self.paths.data)?,
+        let fd = openat2(
+            &*self.root,
             relative,
-            OFlags::PATH | OFlags::DIRECTORY,
+            flags | OFlags::CLOEXEC,
             Mode::empty(),
-            ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS,
+            ResolveFlags::BENEATH | ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS,
         )
-        .map_err(io::Error::from)?;
-        Ok(())
+        .map_err(|error| match error {
+            rustix::io::Errno::LOOP => Error::Recovery,
+            other => Error::Io(other.into()),
+        })?;
+        Ok(fd.into())
+    }
+
+    fn open_read(&self, path: &Path) -> Result<File> {
+        match self.open_beneath(path, OFlags::RDONLY | OFlags::NONBLOCK) {
+            // A file lease can block a regular file. Pin the inode before waiting so a
+            // replacement FIFO cannot turn the blocking open into an indefinite wait.
+            Err(Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
+                let inode = self.open_beneath(path, OFlags::PATH)?;
+                if !inode.metadata()?.is_file() {
+                    return Err(Error::Recovery);
+                }
+                Ok(File::open(format!("/proc/self/fd/{}", inode.as_raw_fd()))?)
+            }
+            result => result,
+        }
+    }
+
+    pub fn require_directory(&self, path: &Path) -> Result<()> {
+        self.open_beneath(path, OFlags::PATH | OFlags::DIRECTORY)
+            .map(drop)
+    }
+
+    pub fn open_payload(&self, path: &Path, size: u64) -> Result<File> {
+        let file = self.open_read(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.len() != size {
+            return Err(Error::Recovery);
+        }
+        Ok(file)
     }
 
     pub fn prepare(&self) -> Result<()> {
         self.require_directory(&self.paths.recycle())?;
-        self.require_directory(&self.paths.system())?;
-        for path in [
-            self.paths.inflight(),
-            self.paths.staging_root(),
-            self.paths.purging(),
-        ] {
+        for path in [self.paths.inflight(), self.paths.staging_root()] {
             mkdir(&path)?;
             self.require_directory(&path)?;
         }
@@ -88,12 +131,20 @@ impl Store {
     }
 
     pub fn config(&self) -> Result<Config> {
-        read_toml(&self.paths.config())
+        let bytes = self.read_metadata(&self.paths.config())?;
+        let text = std::str::from_utf8(&bytes).map_err(|error| Error::Config(error.to_string()))?;
+        toml::from_str(text).map_err(|error| Error::Config(error.to_string()))
+    }
+
+    pub fn stage_config(&self, config: &Config) -> Result<PathBuf> {
+        let temp = self.paths.config().with_extension("tmp");
+        let text = toml::to_string(config).map_err(|err| Error::Config(err.to_string()))?;
+        write_metadata(&temp, text.as_bytes(), METADATA_LIMIT)?;
+        Ok(temp)
     }
 
     pub fn save_config(&self, config: &Config) -> Result<()> {
-        let text = toml::to_string(config).map_err(|err| Error::Config(err.to_string()))?;
-        atomic_bytes_limited(&self.paths.config(), text.as_bytes(), METADATA_LIMIT)
+        rename(&self.stage_config(config)?, &self.paths.config())
     }
 
     pub fn stage(&self, tx: &TxId) -> Result<StageGuard> {
@@ -115,12 +166,13 @@ impl Store {
 
     pub fn snapshot(&self, path: &Path, repair: bool) -> Result<Detail> {
         let (folder, name) = self.paths.container_location(path)?;
-        let mut meta = container_meta(path)?;
+        let mut meta = self.container_meta(path)?;
         let versions = if repair {
             // Duplicate IDs must still be inspected independently before the index rejects them.
             let key = blake3::hash(path.as_os_str().as_encoded_bytes());
             let spool = self.paths.staging_root().join(format!("repair-{key}"));
-            let versions = read_version_files(path, Some((meta.first_retained_version, &spool)))?;
+            let versions =
+                self.read_version_files(path, Some((meta.first_retained_version, &spool)))?;
             let head = versions.last().ok_or(Error::Recovery)?;
             super::integrity::check_range(
                 path,
@@ -140,7 +192,7 @@ impl Store {
             }
             versions
         } else {
-            super::integrity::read_versions(path, &meta)?
+            self.read_versions(path, &meta)?
         };
         let mut container = Container::at(folder, name, meta);
         container.tags = sort_tags(container.tags);
@@ -150,63 +202,64 @@ impl Store {
             versions,
         })
     }
-}
 
-pub(super) fn container_meta(path: &Path) -> Result<ContainerMeta> {
-    let meta: ContainerMeta = read_json(&Layout::metadata(path))?;
-    if meta.first_retained_version > meta.latest_version {
-        return Err(Error::IncompleteHistory(path.into()));
-    }
-    Ok(meta)
-}
-
-pub(super) fn read_version_files(
-    path: &Path,
-    retire: Option<(VersionNum, &Path)>,
-) -> Result<Vec<Version>> {
-    let metadata = Layout::metadata(path);
-    let mut versions = Vec::new();
-    for dir in entries(path)? {
-        if dir == metadata {
-            continue;
+    pub(super) fn container_meta(&self, path: &Path) -> Result<ContainerMeta> {
+        let meta: ContainerMeta = self.read_json(&Layout::metadata(path))?;
+        if meta.first_retained_version > meta.latest_version {
+            return Err(Error::IncompleteHistory(path.into()));
         }
-        let number = version_dir(&dir)
-            .ok_or_else(|| invalid(format!("unexpected entry {}", dir.display())))?;
-        if let Some((first, spool)) = retire
-            && number < first
-        {
-            if !fs::symlink_metadata(&dir)?.is_dir() {
-                return Err(Error::IncompleteHistory(dir));
+        Ok(meta)
+    }
+
+    pub(super) fn read_version_files(
+        &self,
+        path: &Path,
+        retire: Option<(VersionNum, &Path)>,
+    ) -> Result<Vec<Version>> {
+        let metadata = Layout::metadata(path);
+        let mut versions = Vec::new();
+        for dir in entries(path)? {
+            if dir == metadata {
+                continue;
             }
-            mkdir(spool)?;
-            rename_into(&dir, &Layout::version(spool, number))?;
-            continue;
+            let number = version_dir(&dir)
+                .ok_or_else(|| invalid(format!("unexpected entry {}", dir.display())))?;
+            if let Some((first, spool)) = retire
+                && number < first
+            {
+                self.require_directory(&dir)
+                    .map_err(|_| Error::IncompleteHistory(dir.clone()))?;
+                mkdir(spool)?;
+                rename_into(&dir, &Layout::version(spool, number))?;
+                continue;
+            }
+            let version = self
+                .validate_version(&dir, number)
+                .map_err(|error| invalid(format!("{}: {error}", dir.display())))?;
+            versions.push(version);
         }
-        let version = validate_version(&dir, number)
-            .map_err(|error| invalid(format!("{}: {error}", dir.display())))?;
-        versions.push(version);
+        versions.sort_unstable_by_key(|version| version.number);
+        if versions.is_empty() {
+            return Err(Error::DamagedContainer(path.into()));
+        }
+        Ok(versions)
     }
-    versions.sort_unstable_by_key(|version| version.number);
-    if versions.is_empty() {
-        return Err(Error::DamagedContainer(path.into()));
-    }
-    Ok(versions)
-}
 
-fn validate_version(dir: &Path, number: VersionNum) -> Result<Version> {
-    let version: Version = read_json(&Layout::metadata(dir))?;
-    let payload = dir.join(version.name_at_commit.as_str());
-    let metadata = fs::symlink_metadata(payload)?;
-    if version.number != number
-        || !metadata.is_file()
-        || metadata.len() != version.size
-        || metadata.permissions().mode() & 0o777 != 0o444
-    {
-        return Err(invalid(
-            "invalid version metadata, original size or permissions",
-        ));
+    fn validate_version(&self, dir: &Path, number: VersionNum) -> Result<Version> {
+        let version: Version = self.read_json(&Layout::metadata(dir))?;
+        let payload = dir.join(version.name_at_commit.as_str());
+        let metadata = self.open_beneath(&payload, OFlags::PATH)?.metadata()?;
+        if version.number != number
+            || !metadata.is_file()
+            || metadata.len() != version.size
+            || metadata.permissions().mode() & 0o777 != 0o444
+        {
+            return Err(invalid(
+                "invalid version metadata, original size or permissions",
+            ));
+        }
+        Ok(version)
     }
-    Ok(version)
 }
 
 pub struct StageGuard {
@@ -238,9 +291,7 @@ impl StageGuard {
 
 impl Drop for StageGuard {
     fn drop(&mut self) {
-        if let Err(error) = remove_tree_if_present(&self.path) {
-            tracing::error!(?error, "staging cleanup failed");
-        }
+        discard_stage(&self.path);
     }
 }
 
@@ -259,39 +310,32 @@ pub fn version_dir(path: &Path) -> Option<VersionNum> {
     (value == format!("{:06}", version.get())).then_some(version)
 }
 
-pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    read_json_limited(path, METADATA_LIMIT)
-}
-
-pub(super) fn read_json_limited<T: DeserializeOwned>(path: &Path, limit: usize) -> Result<T> {
-    let bytes = read_limited(path, limit)?;
-    serde_json::from_slice(&bytes).map_err(|error| invalid(format!("{}: {error}", path.display())))
-}
-
-pub(super) fn read_toml<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    let bytes = read_limited(path, METADATA_LIMIT)?;
-    let text = std::str::from_utf8(&bytes).map_err(|error| Error::Config(error.to_string()))?;
-    toml::from_str(text).map_err(|error| Error::Config(error.to_string()))
-}
-
-fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
-    if !fs::symlink_metadata(parent(path)?)?.is_dir() || !fs::symlink_metadata(path)?.is_file() {
-        return Err(invalid(format!(
-            "expected a regular metadata file: {}",
-            path.display()
-        )));
+impl Store {
+    pub(super) fn read_json<T: DeserializeOwned>(&self, path: &Path) -> Result<T> {
+        let bytes = self.read_metadata(path)?;
+        serde_json::from_slice(&bytes)
+            .map_err(|error| invalid(format!("{}: {error}", path.display())))
     }
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
-        return Err(invalid(format!(
-            "metadata exceeds {limit} bytes: {}",
-            path.display()
-        )));
+
+    fn read_metadata(&self, path: &Path) -> Result<Vec<u8>> {
+        let file = self.open_read(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(invalid(format!(
+                "expected a regular metadata file: {}",
+                path.display()
+            )));
+        }
+        let mut bytes = Vec::new();
+        file.take(METADATA_LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > METADATA_LIMIT {
+            return Err(invalid(format!(
+                "metadata exceeds {METADATA_LIMIT} bytes: {}",
+                path.display()
+            )));
+        }
+        Ok(bytes)
     }
-    Ok(bytes)
 }
 
 pub(crate) fn write_json_file(path: &Path, value: &impl Serialize) -> Result<()> {
@@ -304,16 +348,16 @@ pub(super) fn write_staged_json(path: &Path, value: &impl Serialize) -> Result<(
     sync_parent(path)
 }
 
+pub(crate) fn discard_stage(path: &Path) {
+    if let Err(error) = remove_tree_if_present(path) {
+        tracing::warn!(path = %path.display(), %error, "staging cleanup deferred");
+    }
+}
+
 pub(crate) fn discard_temp(path: &Path) {
     if let Err(error) = remove_file(path) {
         tracing::warn!(path = %path.display(), %error, "temporary file cleanup deferred");
     }
-}
-
-pub(super) fn atomic_bytes_limited(path: &Path, value: &[u8], limit: usize) -> Result<()> {
-    let temp = path.with_extension("tmp");
-    write_metadata(&temp, value, limit)?;
-    rename(&temp, path)
 }
 
 fn private_output() -> OpenOptions {
@@ -336,14 +380,14 @@ fn write_metadata(path: &Path, value: &[u8], limit: usize) -> Result<()> {
 }
 
 pub fn mkdir(path: &Path) -> Result<()> {
-    if path.is_dir() {
-        return Ok(());
-    }
-    let parent = parent(path)?;
-    mkdir(parent)?;
     match fs::create_dir(path) {
-        Ok(()) => sync(parent),
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+        Ok(()) => sync_parent(path),
+        Err(err)
+            if err.kind() == io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(path)?.is_dir() =>
+        {
+            Ok(())
+        }
         Err(err) => Err(err.into()),
     }
 }
@@ -442,5 +486,35 @@ fn sync_removal(path: &Path, removal: io::Result<()>) -> Result<()> {
         Ok(()) => sync_parent(path),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, Path, Result, Store, fs};
+    use crate::test_support::TestDir;
+    use std::io::Read;
+
+    #[test]
+    fn payload_open_stays_on_the_original_mount_and_root_directory() -> Result<()> {
+        let root = TestDir::create()?;
+        let library = root.0.join("library");
+        fs::create_dir(&library)?;
+        let file = library.join("file");
+        fs::write(&file, b"original")?;
+        let store = Store::open(&library)?;
+        fs::rename(&library, root.0.join("moved"))?;
+        fs::create_dir(&library)?;
+        fs::write(&file, b"replaced")?;
+        let mut content = String::new();
+        store.open_payload(&file, 8)?.read_to_string(&mut content)?;
+        assert_eq!(content, "original");
+
+        let root_fs = Store::open(Path::new("/"))?;
+        let result = root_fs.open_payload(Path::new("/proc/version"), 0);
+        assert!(
+            matches!(result, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::CrossesDevices)
+        );
+        Ok(())
     }
 }

@@ -4,8 +4,7 @@ use crate::domain::{
 };
 use crate::store::{
     Layout, Store,
-    fs_ops::{container_meta, entries, read_json, remove_empty_folder},
-    integrity::{read_versions, verified_versions},
+    fs_ops::{entries, remove_empty_folder},
 };
 use std::{
     fs,
@@ -48,7 +47,7 @@ impl Store {
         Ok(archives)
     }
 
-    fn archive_container(batch: &Path) -> Result<(FileName, ContainerMeta)> {
+    fn archive_container(&self, batch: &Path) -> Result<(FileName, ContainerMeta)> {
         let children = entries(batch)?;
         let [path] = children.as_slice() else {
             return Err(Error::IncompleteHistory(batch.into()));
@@ -57,20 +56,22 @@ impl Store {
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or_else(|| Error::IncompleteHistory(path.clone()))?;
-        Ok((FileName::parse(name)?, container_meta(path)?))
+        Ok((FileName::parse(name)?, self.container_meta(path)?))
     }
 
-    pub fn verify_archive(batch: &Path) -> Result<(ContainerId, Option<RecycleId>, usize)> {
+    pub fn verify_archive(&self, batch: &Path) -> Result<(ContainerId, Option<RecycleId>, usize)> {
         let recycle = archive_info(batch)?;
-        let (name, meta) = Self::archive_container(batch)?;
-        let count = verified_versions(&batch.join(name.as_str()), &meta, None)?.len();
+        let (name, meta) = self.archive_container(batch)?;
+        let count = self
+            .verified_versions(&batch.join(name.as_str()), &meta, None)?
+            .len();
         Ok((meta.id, Some(recycle.recycle_id), count))
     }
 
-    pub fn archive_snapshot(batch: &Path) -> Result<Recycled> {
+    pub fn archive_snapshot(&self, batch: &Path) -> Result<Recycled> {
         let recycle = archive_info(batch)?;
-        let (name, meta) = Self::archive_container(batch)?;
-        let versions = read_versions(&batch.join(name.as_str()), &meta)?;
+        let (name, meta) = self.archive_container(batch)?;
+        let versions = self.read_versions(&batch.join(name.as_str()), &meta)?;
         let mut container = ArchivedContainer::at(name, meta);
         container.tags = sort_tags(container.tags);
         container.latest_blake3 = versions.last().map(|v| v.blake3.clone());
@@ -80,20 +81,23 @@ impl Store {
     pub fn checked_batch(&self, entry: &Recycled) -> Result<ContainerMeta> {
         let batch = self.paths.recycled_entry(entry);
         self.require_directory(&batch.join(entry.container.name.as_str()))?;
-        Self::check_archive_summary(entry, &batch)
+        self.check_archive_summary(entry, &batch)
     }
 
     pub(in crate::store) fn check_archive_summary(
+        &self,
         expected: &Recycled,
         batch: &Path,
     ) -> Result<ContainerMeta> {
-        let (name, meta) =
-            Self::archive_container(batch).map_err(|_| Error::IncompleteHistory(batch.into()))?;
+        let (name, meta) = self
+            .archive_container(batch)
+            .map_err(|_| Error::IncompleteHistory(batch.into()))?;
         if name != expected.container.name || !expected.container.matches_pointer(&meta) {
             return Err(Error::IncompleteHistory(batch.into()));
         }
         let head = Layout::version(&batch.join(name.as_str()), meta.latest_version);
-        let version: Version = read_json(&Layout::metadata(&head))
+        let version: Version = self
+            .read_json(&Layout::metadata(&head))
             .map_err(|_| Error::IncompleteHistory(head.clone()))?;
         if version.number != meta.latest_version
             || Some(version.blake3) != expected.container.latest_blake3
@@ -109,6 +113,6 @@ impl Store {
             .paths
             .recycled_entry(entry)
             .join(entry.container.name.as_str());
-        verified_versions(&path, &meta, None)
+        self.verified_versions(&path, &meta, None)
     }
 }

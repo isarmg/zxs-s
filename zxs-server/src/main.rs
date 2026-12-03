@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 
 use domain::{Error, METADATA_LIMIT, Result, invalid};
 use service::State;
-use store::{Config, Layout, Store};
+use store::{Config, Store};
 
 #[derive(Parser)]
 #[command(version, about = "zxs-s LAN file and version storage")]
@@ -67,11 +67,7 @@ fn run(args: &Args) -> Result<()> {
     if matches!(args.command, Command::Init) {
         return init(&args.data_dir);
     }
-    let store = Store {
-        paths: Layout {
-            data: args.data_dir.canonicalize()?,
-        },
-    };
+    let store = Store::open(&args.data_dir)?;
     let lock = store.lock()?;
     let mut config = store.config()?;
     if matches!(args.command, Command::ResetPassword) {
@@ -115,11 +111,7 @@ fn run_online(state: State, listen: Option<SocketAddr>, threads: usize) -> Resul
 
 fn init(data: &Path) -> Result<()> {
     fs::create_dir_all(data)?;
-    let store = Store {
-        paths: Layout {
-            data: data.canonicalize()?,
-        },
-    };
+    let store = Store::open(data)?;
     store.initialize_system()?;
     let _lock = store.lock()?;
     if store.paths.config().try_exists()? {
@@ -133,22 +125,29 @@ fn init(data: &Path) -> Result<()> {
             "finish offline preparation before initializing this library",
         ));
     }
+    let resuming = system
+        .join("config.tmp")
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file());
     for entry in fs::read_dir(&system)? {
         let entry = entry?;
         let name = entry.file_name();
-        if name == "config.tmp" && entry.file_type()?.is_file() {
-            continue;
-        }
-        if name == "recycle" {
-            store.require_directory(&entry.path())?;
-            if fs::read_dir(entry.path())?.next().is_none() {
-                continue;
+        let known = match name.to_str() {
+            Some(".lock" | "config.tmp") => entry.file_type()?.is_file(),
+            Some("prepare" | "originals") => {
+                store.require_directory(&entry.path())?;
+                true
             }
-        }
-        if !matches!(
-            name.to_str(),
-            Some(".lock" | "disk.toml" | "prepare" | "originals")
-        ) {
+            Some(
+                "index.sqlite" | "index.sqlite-wal" | "index.sqlite-shm" | "index.sqlite-journal",
+            ) if resuming => entry.file_type()?.is_file(),
+            Some("recycle" | "inflight" | "staging") if resuming => {
+                store.require_directory(&entry.path())?;
+                fs::read_dir(entry.path())?.next().transpose()?.is_none()
+            }
+            _ => false,
+        };
+        if !known {
             return Err(invalid(
                 "unrecognized storage in .zxs; choose a fresh library directory",
             ));
@@ -158,12 +157,14 @@ fn init(data: &Path) -> Result<()> {
         listen: SocketAddr::from(([0, 0, 0, 0], 7738)),
         password_hash: service::password_hash(&password()?)?,
     };
-    store.live_tree()?;
+    let live = store.live_tree()?;
+    let pending_config = store.stage_config(&config)?;
+    store::sync(&system)?;
     if !store.paths.recycle().try_exists()? {
         fs::create_dir(store.paths.recycle())?;
     }
-    store.save_config(&config)?;
-    service::open_index(&store, true)?;
+    service::initialize_index(&store, &live)?;
+    store::rename(&pending_config, &store.paths.config())?;
     println!("Storage initialized");
     Ok(())
 }

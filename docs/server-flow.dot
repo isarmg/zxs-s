@@ -11,7 +11,7 @@ digraph single_disk {
     reject [shape=oval, label="401"];
     route [shape=diamond, label="路由"];
     reads [fillcolor="#e8f3ed", label="GET /folders · 目录清单\nGET /containers · 容器查询\nGET /containers/{id} · 版本历史\nGET /recycle · 回收清单"];
-    payload [fillcolor="#e8f3ed", label="GET / HEAD …/versions/{v}/payload\n按 ID 和实际路径加锁，打开指定版本\n核对类型与长度，放锁后返回响应"];
+    payload [fillcolor="#e8f3ed", label="GET / HEAD …/versions/{v}/payload\n按 ID 和实际路径加锁，从库根打开原件\n核对类型与长度，放锁后返回响应"];
     logout [label="DELETE /sessions/current\n撤销当前会话"];
     query [shape=parallelogram, label="已提交的 SQLite 快照或文件响应"];
     writes [shape=diamond, label="写请求"];
@@ -23,7 +23,7 @@ digraph single_disk {
     refused [shape=oval, label="返回错误并释放资源"];
     marker [label="持久化本事务的 .dirty 标记"];
     disk [label="更新正式文件并刷盘\n上传或移动用 rename；回收与还原整体改名\n标签与裁剪替换容器指针"];
-    index [label="提交 SQLite 事务，移除 .dirty\n释放资源锁，清理已退役的文件"];
+    index [label="提交 SQLite 事务，移除 .dirty\n释放资源锁，从 staging 清理退役文件"];
     ok [shape=oval, label="返回操作回执"];
     recovery [fillcolor="#fff1df", label="标记已发布时发生故障\n重启后同步文件系统，从正式目录重建索引\n校验未涉及的历史，清理暂存和已确认的空归档目录"];
     start -> session;

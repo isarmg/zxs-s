@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
-import tomllib
 from zipfile import ZipFile
 
 
@@ -17,11 +16,10 @@ def main():
         def cli(*args):
             return json.loads(subprocess.check_output([binary, *args], encoding="utf-8", timeout=30))
 
-        recycle = root / "recycle"
-        recycle.mkdir()
-        cli("init", recycle, "--kind", "recycle")
-        marker = tomllib.loads((recycle / ".zxs/disk.toml").read_text(encoding="utf-8"))
-        assert marker["kind"] == "recycle"
+        empty = root / "empty"
+        empty.mkdir()
+        assert cli("scan", empty)["status"] == "empty"
+        assert not (empty / ".zxs").exists()
 
         data = root / "disk0"
         notes = data / "工程" / "子目录"
@@ -29,8 +27,8 @@ def main():
         (notes / "笔记.txt").write_bytes(b"nested contents")
         (data / "readme.txt").write_bytes(b"ordinary contents")
         result = cli("prepare", data, "--bundle", "工程")
-        marker = tomllib.loads((data / ".zxs/disk.toml").read_text(encoding="utf-8"))
-        assert marker["kind"] == "data" and marker["disk_id"] == result["disk_id"]
+        assert cli("scan", data)["status"] == "prepared"
+        assert Path(result["originals"]) == data.resolve() / ".zxs/originals"
         assert result["containers"] == 2
         assert (data / "readme.txt" / "v000001" / "readme.txt").read_bytes() == b"ordinary contents"
         assert (data / ".zxs" / "originals" / "工程" / "子目录" / "笔记.txt").read_bytes() == b"nested contents"
@@ -49,13 +47,13 @@ def main():
             assert attempt.returncode == 1
             assert existing.read_bytes() == b"keep original"
             assert (album / "photo.jpg").read_bytes() == b"photo"
-            assert not (variants / ".zxs/disk.toml").exists()
+            assert not (variants / ".zxs/originals").exists()
         else:
             assert cli("prepare", variants, "--bundle", "Album")["containers"] == 2
             assert (existing / "v000001" / existing.name).read_bytes() == b"keep original"
             with ZipFile(variants / "Album.zip/v000001/Album.zip") as archive:
                 assert archive.read("photo.jpg") == b"photo"
-    print("Native data and recycle disk preparation passed")
+    print("Native library preparation passed")
 
 
 if __name__ == "__main__":

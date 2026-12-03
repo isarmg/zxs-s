@@ -7,7 +7,7 @@ use std::{
 
 use crate::{
     domain::Result,
-    store::{Config, Layout, Store},
+    store::{Config, Store},
 };
 
 pub struct TestDir(pub PathBuf);
@@ -25,9 +25,7 @@ impl TestDir {
     pub fn store(&self) -> Result<Store> {
         let data = self.0.join("data");
         fs::create_dir_all(data.join("disk1"))?;
-        let store = Store {
-            paths: Layout { data },
-        };
+        let store = Store::open(&data)?;
         store.initialize_system()?;
         fs::create_dir(store.paths.recycle())?;
         store.prepare()?;

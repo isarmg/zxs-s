@@ -22,6 +22,8 @@ unset password
 zxs-server/target/release/zxs serve --data-dir /srv/zxs/library
 ```
 
+已有普通文件时，先在所选目录运行 `zxs-prepare prepare <目录>`，再对同一目录执行 `zxs init`。转换工具会在 `.zxs/originals/` 保留原件。
+
 客户端运行 `zxs-cli ui` 打开本机界面，或用 `zxs-cli login http://<服务器地址>:7738` 登录。服务使用明文 HTTP，部署在可信局域网或 VPN 内。
 
 ## 磁盘布局
@@ -31,7 +33,7 @@ library/
 ├── .zxs/
 │   ├── config.toml、index.sqlite、.lock
 │   ├── inflight/                     每个发布中的事务有自己的标记
-│   ├── staging/、purging/             待发布和待清理内容
+│   ├── staging/                     上传暂存及待清理的退役文件
 │   └── recycle/<Unix秒>_<回收ID>/
 │       └── 原文件名/                  被整体移入回收站的容器
 └── 文档/方案.docx/

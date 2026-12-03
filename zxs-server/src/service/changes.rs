@@ -1,12 +1,10 @@
-use rustix::fs::{Mode, OFlags, open};
-
 use crate::store::Layout;
 
 use super::{
     Change, Container, ContainerId, ContainerPage, Detail, Error, File, Filter, FolderPath, Patch,
     RecycleFilter, RecycleId, RecycleInfo, RecyclePage, Recycled, Resource, ResourceGuard, Restore,
-    Result, State, Version, VersionNum, hex, invalid, new_tx_id, now,
-    publication::finish_publication, random, sort_tags, uploads::check_expected,
+    Result, State, Version, VersionNum, hex, invalid, new_tx_id, now, random, sort_tags,
+    uploads::check_expected,
 };
 
 impl State {
@@ -34,21 +32,9 @@ impl State {
             |(folder, name, _)| (folder, name),
         )?;
         let container = self.store.paths.container_at(&folder, &name);
-        self.store
-            .require_directory(&Layout::version(&container, version))?;
-        let path = Layout::payload(&container, &revision);
-        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
-        let file = File::from(open(path, flags, Mode::empty()).map_err(|error| {
-            if error == rustix::io::Errno::LOOP {
-                Error::Recovery
-            } else {
-                Error::Io(error.into())
-            }
-        })?);
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.len() != revision.size {
-            return Err(Error::Recovery);
-        }
+        let file = self
+            .store
+            .open_payload(&Layout::payload(&container, &revision), revision.size)?;
         Ok((revision, file))
     }
 
@@ -65,7 +51,7 @@ impl State {
         }
         patch.expected_tags = patch.expected_tags.map(sort_tags);
         patch.tags = patch.tags.map(sort_tags);
-        let (previous, guard) = self.lock_patch(id, &patch)?;
+        let (previous, _guard) = self.lock_patch(id, &patch)?;
         if patch
             .expected_tags
             .is_some_and(|tags| tags != previous.tags)
@@ -88,8 +74,8 @@ impl State {
             previous,
             container: container.clone(),
         };
-        let retired = self.transact(&tx_id, &change)?;
-        finish_publication(guard, Ok((container, retired)))
+        self.transact(&tx_id, &change)?;
+        Ok(container)
     }
 
     fn lock_patch(
@@ -97,7 +83,7 @@ impl State {
         id: &ContainerId,
         patch: &Patch,
     ) -> Result<(Container, ResourceGuard<'_>)> {
-        let (container, (), guard) = self.lock_at(
+        self.lock_at(
             || self.container(id),
             |container| (&container.folder, &container.name),
             |folder, name| {
@@ -112,15 +98,13 @@ impl State {
                 let target_folder = patch.folder.as_ref().unwrap_or(folder);
                 let target_name = patch.name.as_ref().unwrap_or(name);
                 let to = target_folder.child(target_name)?;
-                let guard = self.lock_resources(&[
+                self.lock_resources(&[
                     Resource::Container(id),
                     Resource::Path(&from),
                     Resource::Path(&to),
-                ])?;
-                Ok(((), guard))
+                ])
             },
-        )?;
-        Ok((container, guard))
+        )
     }
 
     pub fn recycle(
@@ -130,7 +114,7 @@ impl State {
         expected_path: Option<&FolderPath>,
     ) -> Result<Recycled> {
         let tx_id = new_tx_id()?;
-        let (detail, guard) = self.lock_location(
+        let (detail, _guard) = self.lock_location(
             id,
             || self.detail(id),
             |d| (&d.container.folder, &d.container.name),
@@ -158,8 +142,8 @@ impl State {
             source: path,
             entry: entry.clone(),
         };
-        let retired = self.transact(&tx_id, &change)?;
-        finish_publication(guard, Ok((entry, retired)))
+        self.transact(&tx_id, &change)?;
+        Ok(entry)
     }
 
     pub fn restore(&self, recycle_id: &RecycleId, restore: Restore) -> Result<Container> {
@@ -167,36 +151,29 @@ impl State {
         let entry = self.db.recycled(recycle_id)?;
         let container = entry.container.restore(restore);
         let path = container.folder.child(&container.name)?;
-        self.publish(
-            (),
-            &[
-                Resource::Archive(recycle_id),
-                Resource::Container(&container.id),
-                Resource::Path(&path),
-            ],
-            || {
-                self.db.require_recycle(recycle_id)?;
-                if self.db.container(&container.id)?.is_some() {
-                    return Err(Error::Conflict("container ID already active".into()));
-                }
-                self.available((&container.folder, &container.name), None)?;
-                let versions = self.store.archived_versions(&entry)?;
-                let detail = Detail {
-                    container: container.clone(),
-                    versions,
-                };
-                let retired = self.transact(&new_tx_id()?, &Change::Restore { detail, entry })?;
-                Ok((container.clone(), retired))
-            },
-        )
+        let _guard = self.lock_resources(&[
+            Resource::Archive(recycle_id),
+            Resource::Container(&container.id),
+            Resource::Path(&path),
+        ])?;
+        self.db.require_recycle(recycle_id)?;
+        if self.db.container(&container.id)?.is_some() {
+            return Err(Error::Conflict("container ID already active".into()));
+        }
+        self.available((&container.folder, &container.name), None)?;
+        let versions = self.store.archived_versions(&entry)?;
+        let detail = Detail {
+            container: container.clone(),
+            versions,
+        };
+        self.transact(&new_tx_id()?, &Change::Restore { detail, entry })?;
+        Ok(container)
     }
 
     pub fn purge(&self, id: &RecycleId) -> Result<()> {
-        self.publish((), &[Resource::Archive(id)], || {
-            let entry = self.db.recycled(id)?;
-            self.store.checked_batch(&entry)?;
-            let cleanup = self.transact(&new_tx_id()?, &Change::Purge(entry))?;
-            Ok(((), cleanup))
-        })
+        let guard = self.lock_resources(&[Resource::Archive(id)])?;
+        let entry = self.db.recycled(id)?;
+        self.store.checked_batch(&entry)?;
+        self.retire(guard, &Change::Purge(entry))
     }
 }

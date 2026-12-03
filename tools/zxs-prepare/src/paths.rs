@@ -1,14 +1,15 @@
 use std::{
     borrow::Cow,
     ffi::OsString,
-    fs::{self, File, Metadata},
-    io::{self, Write},
+    fs::{self, Metadata},
+    io,
     path::{Path, PathBuf},
 };
 #[cfg(feature = "full")]
 use std::{
     collections::BTreeSet,
-    io::{BufReader, Read},
+    fs::File,
+    io::{BufReader, Read, Write},
 };
 
 use serde::Serialize;
@@ -96,12 +97,12 @@ pub fn entries(directory: &Path, skip_system: bool) -> Result<Vec<Entry>> {
             continue;
         }
         let path = entry.path();
-        let metadata = fs::symlink_metadata(&path).map_err(|error| path_error(&path, &error))?;
+        let (kind, bytes) = inspect(&path)?;
         entries.push(Entry {
             name,
             path,
-            kind: kind(&metadata),
-            bytes: metadata.len(),
+            kind,
+            bytes,
         });
     }
     entries.sort_unstable_by(|left, right| (left.kind, &left.name).cmp(&(right.kind, &right.name)));
@@ -117,6 +118,24 @@ pub fn spellings(directory: &Path) -> io::Result<BTreeSet<OsString>> {
 
 pub fn path_error(path: &Path, error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{} · {error}", path.display()))
+}
+
+// The selected library can itself be a mount point. Its children must stay on that mount.
+pub fn inspect(path: &Path) -> Result<(EntryKind, u64)> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| path_error(path, &error))?;
+    let kind = kind(&metadata);
+    // Windows volume mount points and junctions are already unsupported reparse points.
+    #[cfg(unix)]
+    if kind != EntryKind::Unsupported
+        && let Some(parent) = path.parent()
+        && !zxs_fs::same_volume(parent, path).map_err(|error| path_error(path, &error))?
+    {
+        return Err(invalid(format!(
+            "文件库内不支持嵌套挂载 {}",
+            path.display()
+        )));
+    }
+    Ok((kind, metadata.len()))
 }
 
 pub fn kind(metadata: &Metadata) -> EntryKind {
@@ -178,10 +197,7 @@ pub fn within(root: &Path, relative: &str) -> Result<PathBuf> {
             name(part)?;
             let entry = exact_child(&path, part, relative)?;
             path = entry.path();
-            let metadata = entry
-                .metadata()
-                .map_err(|error| path_error(&path, &error))?;
-            if kind(&metadata) != EntryKind::Directory {
+            if inspect(&path)?.0 != EntryKind::Directory {
                 return Err(invalid(format!("无法进入目录 {}", path.display())));
             }
         }
@@ -215,7 +231,7 @@ pub fn mkdir(path: &Path) -> Result<()> {
         Ok(()) => Ok(()),
         Err(error)
             if error.kind() == io::ErrorKind::AlreadyExists
-                && kind(&fs::symlink_metadata(path)?) == EntryKind::Directory =>
+                && inspect(path)?.0 == EntryKind::Directory =>
         {
             Ok(())
         }
@@ -248,10 +264,12 @@ pub fn rename_new(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "full")]
 pub fn write_json(path: &Path, data: &impl Serialize) -> Result<()> {
     write_bytes(path, &serde_json::to_vec(data)?)
 }
 
+#[cfg(feature = "full")]
 pub fn write_bytes(path: &Path, data: &[u8]) -> Result<()> {
     let mut file = File::create_new(path)?;
     file.write_all(data)?;

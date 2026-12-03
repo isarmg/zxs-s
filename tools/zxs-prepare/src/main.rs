@@ -18,6 +18,7 @@ fn invalid(message: impl Into<String>) -> Error {
     io::Error::other(message.into()).into()
 }
 
+#[cfg(feature = "full")]
 fn identifier(time: Option<std::time::Duration>) -> Result<String> {
     use std::fmt::Write as _;
 
@@ -36,7 +37,7 @@ fn identifier(time: Option<std::time::Duration>) -> Result<String> {
 }
 
 #[derive(Parser)]
-#[command(version, about = "独立准备 zxs-s 数据盘与回收盘")]
+#[command(version, about = "将普通文件和目录转换为单盘 zxs-s 文件库")]
 #[cfg_attr(
     feature = "full",
     command(after_help = "不带参数时打开本机浏览器界面。")
@@ -49,30 +50,21 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// 读取磁盘状态和当前目录的项目，以 JSON 输出。
+    /// 读取文件库状态和当前目录的项目，以 JSON 输出。
     Scan {
-        disk: PathBuf,
+        root: PathBuf,
         #[arg(long, default_value = "")]
         within: String,
     },
-    /// 为已有且为空的目录写入盘身份。
-    Init {
-        disk: PathBuf,
-        #[arg(long, value_enum)]
-        kind: disk::DiskKind,
-    },
-    /// 原地准备已有数据盘。可重复指定要单独打成 ZIP 的相对路径。
+    /// 将目录里的原件转换为文件容器。可重复指定要单独打成 ZIP 的相对路径。
     #[cfg(feature = "full")]
     Prepare {
-        disk: PathBuf,
-        /// 服务端数据根下的挂载目录名，默认使用所选目录名。
-        #[arg(long)]
-        mount_name: Option<String>,
+        root: PathBuf,
         #[arg(long, value_name = "RELATIVE_PATH")]
         bundle: Vec<String>,
     },
-    /// 完成已写入切换记录的磁盘准备。
-    Resume { disk: PathBuf },
+    /// 按已保存的记录完成文件转换。
+    Resume { root: PathBuf },
     /// 打开本机浏览器界面。
     #[cfg(feature = "full")]
     Ui,
@@ -80,17 +72,14 @@ enum Command {
 
 fn run(command: Command) -> Result<()> {
     let text = match command {
-        Command::Scan { disk, within } => {
-            serde_json::to_string_pretty(&disk::scan(&disk, &within)?)?
+        Command::Scan { root, within } => {
+            serde_json::to_string_pretty(&disk::scan(&root, &within)?)?
         }
-        Command::Init { disk, kind } => serde_json::to_string_pretty(&disk::init(&disk, kind)?)?,
         #[cfg(feature = "full")]
-        Command::Prepare {
-            disk,
-            mount_name,
-            bundle,
-        } => serde_json::to_string_pretty(&disk::prepare(&disk, mount_name.as_deref(), &bundle)?)?,
-        Command::Resume { disk } => serde_json::to_string_pretty(&disk::resume(&disk)?)?,
+        Command::Prepare { root, bundle } => {
+            serde_json::to_string_pretty(&disk::prepare(&root, &bundle)?)?
+        }
+        Command::Resume { root } => serde_json::to_string_pretty(&disk::resume(&root)?)?,
         #[cfg(feature = "full")]
         Command::Ui => return web::run(),
     };

@@ -3,7 +3,6 @@ import { api, hasAccess } from "./api.js";
 const $ = id => document.getElementById(id);
 const isWindows = navigator.userAgent.includes("Windows");
 const dialog = $("confirm");
-const dataDisk = document.querySelector('[value="data"]');
 
 let disk;
 let within = "";
@@ -90,7 +89,7 @@ function navigate(path) {
 
 function renderPath() {
   const nav = $("breadcrumbs");
-  nav.replaceChildren(button("盘根", () => navigate("")));
+  nav.replaceChildren(button("库根", () => navigate("")));
   let path = "";
   if (!within) return;
   for (const part of within.split("/")) {
@@ -158,13 +157,7 @@ function row(entry) {
 
 function renderPlan() {
   $("plan-title").textContent = disk.status === "pending" ? "完成准备" : "准备方式";
-  $("kind").hidden = disk.status === "pending" || disk.status === "prepared";
-  $("recycle").disabled = disk.status !== "empty";
-  if ($("recycle").disabled) dataDisk.checked = true;
   $("backup").hidden = disk.status !== "data";
-  $("mount").hidden = disk.status !== "data";
-  $("mount-name").required = disk.status === "data" && disk.mount_name === null;
-  $("mount-name").placeholder = disk.mount_name ?? "填写数据根下的一级目录名";
   $("bundles").hidden = !bundles.size || disk.status !== "data";
   const selection = document.createDocumentFragment();
   for (const path of Array.from(bundles).sort()) {
@@ -178,8 +171,8 @@ function renderPlan() {
     selection.append(li);
   }
   $("selection").replaceChildren(selection);
-  $("prepare").hidden = disk.status === "prepared";
-  $("prepare").textContent = disk.status === "pending" ? "继续准备" : "准备磁盘";
+  $("plan-title").parentElement.hidden = disk.status === "prepared" || disk.status === "empty";
+  $("prepare").textContent = disk.status === "pending" ? "继续准备" : "转换文件";
 }
 
 function render() {
@@ -193,7 +186,8 @@ function render() {
   $("table-scroll").hidden = !disk.entries.length;
   $("empty").hidden = disk.entries.length > 0;
   $("empty").textContent = ({
-    prepared: "此盘已准备。",
+    prepared: "此目录已是文件库。",
+    empty: "此目录为空。可在服务器上运行 zxs init 创建文件库。",
     pending: "发现未完成的目录切换。",
   })[disk.status] || "此目录为空。";
   renderPlan();
@@ -205,8 +199,6 @@ function clearDisk() {
   within = "";
   $("workspace").hidden = true;
   bundles.clear();
-  dataDisk.checked = true;
-  $("mount-name").value = "";
   confirmation = undefined;
   if (dialog.open) dialog.close();
   notice("");
@@ -226,30 +218,18 @@ $("read-form").addEventListener("submit", event => {
 function prepareRequest() {
   const root = disk.root;
   if (disk.status === "pending") return { action: "resume", root };
-  if (disk.status === "empty") {
-    return { action: "init", root, kind: $("recycle").checked ? "recycle" : "data" };
-  }
-  return {
-    action: "prepare", root, mount_name: $("mount-name").value || disk.mount_name, bundle: Array.from(bundles)
-  };
+  return { action: "prepare", root, bundle: Array.from(bundles) };
 }
 
 $("prepare").addEventListener("click", () => {
-  if (busy || !disk || disk.status === "prepared" || dialog.open) return;
-  if (disk.status === "data" && !$("mount-name").reportValidity()) return;
+  if (busy || !disk || !["data", "pending"].includes(disk.status) || dialog.open) return;
   const request = prepareRequest();
   confirmation = { disk, request, within };
-  $("confirm-title").textContent = request.action === "resume" ? "继续准备" : "准备磁盘";
+  $("confirm-title").textContent = request.action === "resume" ? "继续准备" : "转换文件";
   $("confirm-root").textContent = request.root;
-  if (request.action === "prepare") {
-    $("confirm-detail").textContent = "将原地发布数据盘。服务端挂载名为「" + request.mount_name + "」。"
-      + "原件会保存在盘内 .zxs/originals/。选择的 ZIP 共 " + request.bundle.length + " 项。";
-  } else if (request.action === "resume") {
-    $("confirm-detail").textContent = "按盘上的记录完成剩余切换。";
-  } else {
-    $("confirm-detail").textContent =
-      "为此空目录写入" + (request.kind === "recycle" ? "回收盘" : "数据盘") + "身份。";
-  }
+  $("confirm-detail").textContent = request.action === "resume"
+    ? "按准备记录完成剩余切换。"
+    : "原件会保存在 .zxs/originals/。选择的 ZIP 共 " + request.bundle.length + " 项。";
   dialog.showModal();
 });
 
@@ -262,7 +242,7 @@ dialog.addEventListener("submit", event => {
   dialog.close();
   if (event.submitter?.value !== "start" || !plan || plan.disk !== disk) return;
   run(async revision => {
-    notice("正在准备磁盘…");
+    notice("正在转换文件…");
     let result;
     try {
       result = await api(plan.request);
@@ -275,10 +255,10 @@ dialog.addEventListener("submit", event => {
     within = "";
     bundles.clear();
     const count = result.containers + " 个文件容器。";
-    notice("磁盘已准备。" + (result.originals ? count + " 原件保存在 " + result.originals : ""));
+    notice("文件库已准备。" + count + " 原件保存在 " + result.originals);
   });
 });
 
-$("root").placeholder = isWindows ? "D:\\zxs-s" : "/mnt/disk1";
+$("root").placeholder = isWindows ? "D:\\zxs-s" : "/mnt/disk1/library";
 if (!hasAccess) notice("请使用终端显示的本机链接。", true);
 render();

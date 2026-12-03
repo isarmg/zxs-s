@@ -2,6 +2,7 @@ mod recycling;
 #[cfg(test)]
 mod tests;
 mod tree;
+pub(crate) use tree::Tree;
 
 use std::{
     ffi::OsStr,
@@ -13,9 +14,8 @@ use std::{
 use super::{
     Layout, Store,
     fs_ops::{
-        container_meta, discard_temp, entries, mkdir, mkdir_new, read_json, remove_empty_folder,
-        remove_file, remove_tree_if_present, rename, rename_into, rename_noreplace, sync,
-        write_staged_json,
+        discard_temp, entries, mkdir_new, remove_empty_folder, remove_tree_if_present, rename,
+        rename_into, rename_noreplace, sync, write_staged_json,
     },
 };
 use crate::domain::{
@@ -47,15 +47,14 @@ impl Store {
                     path.display()
                 )));
             }
-            dirty.push(read_json(&path)?);
+            dirty.push(self.read_json(&path)?);
         }
         Ok(dirty)
     }
 
     fn checked_meta(&self, container: &Container) -> Result<ContainerMeta> {
         let path = self.paths.container(container);
-        self.require_directory(&path)?;
-        let meta = container_meta(&path)?;
+        let meta = self.container_meta(&path)?;
         if meta.id != container.id {
             return Err(Error::Recovery);
         }
@@ -101,33 +100,24 @@ impl Store {
     }
 
     pub fn clean_stages(&self) -> Result<()> {
-        use rayon::prelude::*;
+        for path in entries(&self.paths.staging_root())? {
+            remove_tree_if_present(&path)?;
+        }
+        // The rebuilt index is durable before its transaction markers are removed.
         let inflight = self.paths.inflight();
-        sync(&inflight)?;
-        [self.paths.staging_root(), self.paths.purging()]
-            .into_par_iter()
-            .try_for_each(|root| {
-                entries(&root)?.iter().try_for_each(|path| {
-                    if path.extension().is_some_and(|v| v == "tmp") {
-                        remove_file(path)
-                    } else {
-                        remove_tree_if_present(path)
-                    }
-                })
-            })?;
-        // Startup owns the process lock. All markers were validated and the index is durable.
-        for path in entries(&inflight)? {
-            remove_file(&path)?;
+        let markers = entries(&inflight)?;
+        if !markers.is_empty() {
+            for path in markers {
+                fs::remove_file(path)?;
+            }
+            sync(&inflight)?;
         }
         Ok(())
     }
 
-    pub fn apply(&self, tx: &TxId, change: &Change) -> Result<Option<PathBuf>> {
-        Ok(match change {
-            Change::Publish { commit } => {
-                self.publish(commit, tx)?;
-                None
-            }
+    pub fn apply(&self, tx: &TxId, change: &Change) -> Result<()> {
+        match change {
+            Change::Publish { commit } => self.publish(commit, tx),
             Change::Patch {
                 previous,
                 container,
@@ -135,11 +125,10 @@ impl Store {
                 let source = self.paths.container(previous);
                 let target = self.paths.container(container);
                 if source == target {
-                    self.install_pointer(&target, tx)?;
+                    self.install_pointer(&target, tx)
                 } else {
-                    rename_into(&source, &target)?;
+                    rename_into(&source, &target)
                 }
-                None
             }
             Change::Recycle { source, entry } => {
                 let archive = self.paths.recycled_entry(entry);
@@ -147,8 +136,7 @@ impl Store {
                 rename_into(
                     &self.paths.folder(source),
                     &archive.join(entry.container.name.as_str()),
-                )?;
-                None
+                )
             }
             Change::Restore { detail, entry } => {
                 let archive = self.paths.recycled_entry(entry);
@@ -156,31 +144,21 @@ impl Store {
                     &archive.join(entry.container.name.as_str()),
                     &self.paths.container(&detail.container),
                 )?;
-                remove_empty_folder(&archive)?;
-                None
+                remove_empty_folder(&archive)
             }
             Change::Purge(entry) => {
-                let trash = self.paths.trash(tx);
-                rename_into(&self.paths.recycled_entry(entry), &trash)?;
-                Some(trash)
+                rename_into(&self.paths.recycled_entry(entry), &self.paths.stage(tx))
             }
-            Change::CreateFolder { folder } => {
-                mkdir_new(&self.paths.folder(folder))?;
-                None
-            }
+            Change::CreateFolder { folder } => mkdir_new(&self.paths.folder(folder)),
             Change::MoveFolder { from, to } => {
-                rename_into(&self.paths.folder(from), &self.paths.folder(to))?;
-                None
+                rename_into(&self.paths.folder(from), &self.paths.folder(to))
             }
-            Change::DeleteFolder { folder } => {
-                remove_empty_folder(&self.paths.folder(folder))?;
-                None
-            }
+            Change::DeleteFolder { folder } => remove_empty_folder(&self.paths.folder(folder)),
             Change::Prune {
                 container,
                 retired_versions,
-            } => Some(self.apply_prune(container, retired_versions, tx)?),
-        })
+            } => self.apply_prune(container, retired_versions, tx),
+        }
     }
 
     fn install_pointer(&self, path: &Path, tx: &TxId) -> Result<()> {
@@ -192,18 +170,17 @@ impl Store {
         container: &Container,
         retired_versions: &Range<VersionNum>,
         tx: &TxId,
-    ) -> Result<PathBuf> {
+    ) -> Result<()> {
         let path = self.paths.container(container);
         self.install_pointer(&path, tx)?;
-        let retired = self.paths.trash(tx);
-        mkdir(&retired)?;
+        let retired = self.paths.stage(tx);
+        mkdir_new(&retired)?;
         for number in retired_versions.start.get()..retired_versions.end.get() {
             let n = VersionNum::new(number)?;
             rename_noreplace(&Layout::version(&path, n), &Layout::version(&retired, n))?;
         }
         sync(&retired)?;
-        sync(&path)?;
-        Ok(retired)
+        sync(&path)
     }
 
     fn publish(&self, commit: &Commit, tx: &TxId) -> Result<()> {

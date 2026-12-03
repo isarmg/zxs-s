@@ -14,7 +14,6 @@ import subprocess
 import tempfile
 import threading
 import time
-import tomllib
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -66,9 +65,6 @@ class Test:
 
     def offline(self, command, *args):
         return self.local(SERVER, ["--data-dir", self.data, command, *args])
-
-    def prepare_disk(self, disk, kind):
-        return json.loads(self.local(PREPARE, ["init", disk, "--kind", kind]))
 
     def mark_dirty(self, path="/", archive=None):
         assert self.process is None

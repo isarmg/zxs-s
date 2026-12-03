@@ -26,7 +26,7 @@ pub struct Upload {
     container: Container,
     next: VersionNum,
     // Release the append permit before cleaning up an unpublished upload.
-    write: Option<WritePermit>,
+    _write: Option<WritePermit>,
     staging: StageGuard,
 }
 
@@ -64,7 +64,7 @@ impl State {
             headers,
             container,
             next,
-            write,
+            _write: write,
             staging,
         });
         upload.staging.create_version_dir(next)?;
@@ -97,23 +97,20 @@ impl State {
         };
         upload.container.updated_at = version.created_at;
         upload.staging.prepare_upload(&version, &upload.container)?;
-        let id = upload.container.id.clone();
         let path = upload.container.folder.child(&upload.container.name)?;
-        self.publish(
-            upload.write,
-            &[Resource::Container(&id), Resource::Path(&path)],
-            || {
-                let mut container = self.publication_target(upload.container, upload.next)?;
-                container.latest_version = upload.next;
-                container.latest_blake3 = Some(version.blake3.clone());
-                let commit = Commit { container, version };
-                let change = Change::Publish {
-                    commit: Box::new(commit.clone()),
-                };
-                let cleanup = self.transact(&upload.tx_id, &change)?;
-                Ok((commit, cleanup))
-            },
-        )
+        let _guard = self.lock_resources(&[
+            Resource::Container(&upload.container.id),
+            Resource::Path(&path),
+        ])?;
+        let mut container = self.publication_target(upload.container, upload.next)?;
+        container.latest_version = upload.next;
+        container.latest_blake3 = Some(version.blake3.clone());
+        let commit = Commit { container, version };
+        let change = Change::Publish {
+            commit: Box::new(commit.clone()),
+        };
+        self.transact(&upload.tx_id, &change)?;
+        Ok(commit)
     }
 
     fn publication_target(&self, container: Container, next: VersionNum) -> Result<Container> {

@@ -111,28 +111,26 @@ impl State {
         lookup: impl Fn() -> Result<T>,
         location: impl Fn(&T) -> (&FolderPath, &FileName),
     ) -> Result<(T, ResourceGuard<'_>)> {
-        let (value, (), guard) = self.lock_at(lookup, location, |folder, name| {
+        self.lock_at(lookup, location, |folder, name| {
             let path = folder.child(name)?;
-            let guard = self.lock_resources(&[Resource::Container(id), Resource::Path(&path)])?;
-            Ok(((), guard))
-        })?;
-        Ok((value, guard))
+            self.lock_resources(&[Resource::Container(id), Resource::Path(&path)])
+        })
     }
 
-    fn lock_at<'state, T, Plan>(
+    fn lock_at<'state, T>(
         &'state self,
         lookup: impl Fn() -> Result<T>,
         location: impl Fn(&T) -> (&FolderPath, &FileName),
-        acquire: impl Fn(&FolderPath, &FileName) -> Result<(Plan, ResourceGuard<'state>)>,
-    ) -> Result<(T, Plan, ResourceGuard<'state>)> {
+        acquire: impl Fn(&FolderPath, &FileName) -> Result<ResourceGuard<'state>>,
+    ) -> Result<(T, ResourceGuard<'state>)> {
         self.healthy()?;
         let mut before = lookup()?;
         loop {
             let (folder, name) = location(&before);
-            let (plan, guard) = acquire(folder, name)?;
+            let guard = acquire(folder, name)?;
             let current = lookup()?;
             if location(&current) == (folder, name) {
-                return Ok((current, plan, guard));
+                return Ok((current, guard));
             }
             before = current;
         }
@@ -220,11 +218,24 @@ fn new_container_id() -> Result<ContainerId> {
     ContainerId::parse(hex(bytes))
 }
 
+pub fn initialize_index(store: &Store, live: &crate::store::Tree) -> Result<()> {
+    with_index(store, |db, missing| {
+        maintenance::rebuild(store, db, live, !missing, &[])
+    })
+    .map(drop)
+}
+
 pub fn open_index(store: &Store, rebuild: bool) -> Result<Db> {
+    with_index(store, |db, missing| {
+        publication::recover(store, db, rebuild || missing, !missing)
+    })
+}
+
+fn with_index(store: &Store, validate: impl Fn(&Db, bool) -> Result<()>) -> Result<Db> {
     store.prepare()?;
     let recover = || {
         let (db, missing) = Db::open(&store.paths.index())?;
-        publication::recover(store, &db, rebuild || missing, !missing)?;
+        validate(&db, missing)?;
         Ok(db)
     };
     match recover() {

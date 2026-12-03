@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>zxs-s 磁盘准备</title>
+  <title>zxs-s 文件库准备</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
@@ -18,12 +18,12 @@
         </svg>
         zxs-s
       </span>
-      <h1>磁盘准备</h1>
+      <h1>文件库准备</h1>
     </div>
   </header>
   <main class="shell">
     <form id="read-form" class="panel location">
-      <label for="root">磁盘目录</label>
+      <label for="root">文件库目录</label>
       <div class="path-input">
         <input id="root" name="root" type="text" required spellcheck="false" autocomplete="off">
         <button id="read" type="submit">读取目录</button>
@@ -52,20 +52,12 @@
       </section>
       <aside class="panel plan" aria-labelledby="plan-title">
         <h2 id="plan-title">准备方式</h2>
-        <fieldset id="kind">
-          <legend>磁盘用途</legend>
-          <div class="disk-kinds">
-            <label><input type="radio" name="kind" value="data" checked> 数据盘</label>
-            <label><input id="recycle" type="radio" name="kind" value="recycle"> 回收盘</label>
-          </div>
-        </fieldset>
-        <label id="mount" hidden>服务端挂载名 <input id="mount-name" type="text" spellcheck="false" autocomplete="off"></label>
         <div id="bundles" hidden>
           <h3 id="bundle-title">已选 ZIP</h3>
           <ul id="selection" aria-labelledby="bundle-title"></ul>
         </div>
-        <p id="backup" class="muted">原件保存在盘内 <code>.zxs/originals/</code>。暂存转换结果需要额外空间。</p>
-        <button id="prepare" class="primary" type="button">准备磁盘</button>
+        <p id="backup" class="muted">原件保存在 <code>.zxs/originals/</code>。暂存转换结果需要额外空间。</p>
+        <button id="prepare" class="primary" type="button">转换文件</button>
       </aside>
     </div>
     <dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-root confirm-detail">

@@ -8,16 +8,13 @@ use crate::{
         ArchivedContainer, Error, FileName, FolderPath, Pending, Result, Version, VersionNum,
         invalid,
     },
-    store::{
-        Layout, Store,
-        fs_ops::{container_meta, read_json},
-    },
+    store::{Layout, Store},
 };
 
 impl Db {
     pub fn rebuild(
         &self,
-        compare: Option<(&Layout, &[Pending])>,
+        compare: Option<(&Store, &[Pending])>,
         build: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<()> {
         let writer = self.writer.lock().map_err(|_| Error::Recovery)?;
@@ -42,8 +39,8 @@ impl Db {
                     "duplicate container ID in active storage or recycle bin",
                 ));
             }
-            compare.map_or(Ok(()), |(paths, dirty)| {
-                compare_indexed_paths(paths, tx, Audit::Rebuild(dirty))
+            compare.map_or(Ok(()), |(store, dirty)| {
+                compare_indexed_paths(store, tx, Audit::Rebuild(dirty))
             })
         });
         let detached = compare.map_or(Ok(()), |_| {
@@ -72,31 +69,31 @@ const MISSING_ARCHIVES: &str = "SELECT a.id,a.recycled_at,a.data,n.data FROM pre
     LEFT JOIN main.recycle_bin n ON n.id=a.id AND n.recycled_at=a.recycled_at
     WHERE n.id IS NULL OR n.data<>a.data";
 
-pub(crate) fn check_indexed_paths(paths: &Layout) -> Result<()> {
-    let path = paths.index();
+pub(crate) fn check_indexed_paths(store: &Store) -> Result<()> {
+    let path = store.paths.index();
     if path.try_exists()? {
         let index = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         if !rows::index_empty(&index)? {
-            return compare_indexed_paths(paths, &index, Audit::Present);
+            return compare_indexed_paths(store, &index, Audit::Present);
         }
     }
     Ok(())
 }
 
-fn compare_indexed_paths(paths: &Layout, index: &Connection, audit: Audit<'_>) -> Result<()> {
+fn compare_indexed_paths(store: &Store, index: &Connection, audit: Audit<'_>) -> Result<()> {
     let (versions, archives) = match audit {
         Audit::Present => (INDEXED_VERSIONS, INDEXED_ARCHIVES),
         Audit::Rebuild(_) => (VERSION_DIFFERENCES, MISSING_ARCHIVES),
     };
     let mut versions = index.prepare(versions)?;
-    let rows = versions.query_and_then([], |row| check_version(paths, row, audit))?;
+    let rows = versions.query_and_then([], |row| check_version(store, row, audit))?;
     rows.collect::<Result<()>>()?;
     let mut archives = index.prepare(archives)?;
-    let rows = archives.query_and_then([], |row| check_archive(paths, row, audit))?;
+    let rows = archives.query_and_then([], |row| check_archive(store, row, audit))?;
     rows.collect()
 }
 
-fn check_version(paths: &Layout, row: &Row<'_>, audit: Audit<'_>) -> Result<()> {
+fn check_version(store: &Store, row: &Row<'_>, audit: Audit<'_>) -> Result<()> {
     let folder = FolderPath::parse(row.get::<_, String>(0)?)?;
     let name = FileName::parse(row.get::<_, String>(1)?)?;
     if let Audit::Rebuild(dirty) = audit {
@@ -105,17 +102,19 @@ fn check_version(paths: &Layout, row: &Row<'_>, audit: Audit<'_>) -> Result<()> 
             return Ok(());
         }
     }
-    let path = paths.container_at(&folder, &name);
+    let path = store.paths.container_at(&folder, &name);
     if let Some(id) = row.get::<_, Option<String>>(3)? {
-        let present = container_meta(&path).is_ok_and(|meta| meta.id.as_str() == id);
+        let present = store
+            .container_meta(&path)
+            .is_ok_and(|meta| meta.id.as_str() == id);
         return ensure(present, path);
     }
     let version = Layout::version(&path, VersionNum::new(row.get(2)?)?);
     let expected: Version = rows::decode_json(row, 4)?;
     let matched = match audit {
-        Audit::Present => {
-            read_json::<Version>(&Layout::metadata(&version)).is_ok_and(|actual| actual == expected)
-        }
+        Audit::Present => store
+            .read_json::<Version>(&Layout::metadata(&version))
+            .is_ok_and(|actual| actual == expected),
         Audit::Rebuild(_) => {
             row.get_ref(5)? != rusqlite::types::ValueRef::Null
                 && rows::decode_json::<Version>(row, 5)? == expected
@@ -124,7 +123,7 @@ fn check_version(paths: &Layout, row: &Row<'_>, audit: Audit<'_>) -> Result<()> 
     ensure(matched, version)
 }
 
-fn check_archive(paths: &Layout, row: &Row<'_>, audit: Audit<'_>) -> Result<()> {
+fn check_archive(store: &Store, row: &Row<'_>, audit: Audit<'_>) -> Result<()> {
     let expected = rows::recycled(row)?;
     if let Audit::Rebuild(dirty) = audit
         && dirty
@@ -133,13 +132,13 @@ fn check_archive(paths: &Layout, row: &Row<'_>, audit: Audit<'_>) -> Result<()> 
     {
         return Ok(());
     }
-    let batch = paths.recycled_entry(&expected);
+    let batch = store.paths.recycled_entry(&expected);
     if let Audit::Rebuild(_) = audit {
         let matched = row.get_ref(3)? != rusqlite::types::ValueRef::Null
             && rows::decode_json::<ArchivedContainer>(row, 3)? == expected.container;
         return ensure(matched, batch);
     }
-    Store::check_archive_summary(&expected, &batch).map(|_| ())
+    store.check_archive_summary(&expected, &batch).map(|_| ())
 }
 
 fn ensure(present: bool, path: PathBuf) -> Result<()> {

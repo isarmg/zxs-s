@@ -8,37 +8,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use clap::ValueEnum;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 #[cfg(feature = "full")]
 use crate::build;
 use crate::{
-    Result, identifier, invalid,
+    Result, invalid,
     paths::{self, EntryKind, SYSTEM},
 };
 
+#[cfg(feature = "full")]
 use publication::Pending;
 
-const MARKER: &str = "disk.toml";
+const BACKUP: &str = "originals";
 const WORK: &str = "prepare";
 const PENDING: &str = "pending.json";
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, ValueEnum)]
-#[serde(rename_all = "snake_case")]
-pub enum DiskKind {
-    Data,
-    Recycle,
-}
-
-impl DiskKind {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Data => "data",
-            Self::Recycle => "recycle",
-        }
-    }
-}
 
 #[derive(Clone, Copy, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,7 +36,6 @@ enum Status {
 #[derive(Serialize)]
 pub struct Scan {
     root: PathBuf,
-    mount_name: Option<String>,
     status: Status,
     entries: Vec<Listed>,
 }
@@ -70,10 +53,8 @@ struct Listed {
 #[derive(Serialize)]
 pub struct Report {
     root: PathBuf,
-    kind: DiskKind,
-    disk_id: String,
     containers: usize,
-    originals: Option<PathBuf>,
+    originals: PathBuf,
 }
 
 pub fn scan(path: &Path, within: &str) -> Result<Scan> {
@@ -84,9 +65,6 @@ pub fn scan(path: &Path, within: &str) -> Result<Scan> {
         Status::Pending | Status::Prepared => Vec::new(),
     };
     Ok(Scan {
-        mount_name: default_mount_name(&disk.root)
-            .filter(|name| zxs_fs::names::validate_component(name).is_ok())
-            .map(str::to_owned),
         root: disk.root,
         status,
         entries,
@@ -118,33 +96,17 @@ fn browse(root: &Path, within: &str) -> Result<Vec<Listed>> {
         .collect()
 }
 
-pub fn init(path: &Path, kind: DiskKind) -> Result<Report> {
-    let disk = Disk::read(path)?;
-    let _lock = disk.begin(Status::Empty)?;
-    disk.commit(Pending {
-        kind,
-        disk_id: identifier(None)?,
-        originals: Vec::new(),
-        published: Vec::new(),
-        containers: 0,
-    })
-}
-
 #[cfg(feature = "full")]
-pub fn prepare(path: &Path, mount_name: Option<&str>, bundle: &[String]) -> Result<Report> {
+pub fn prepare(path: &Path, bundle: &[String]) -> Result<Report> {
     let disk = Disk::read(path)?;
-    let mount = mount_name
-        .or_else(|| default_mount_name(&disk.root))
-        .ok_or_else(|| invalid("请指定服务端的一级挂载目录名"))
-        .and_then(paths::name)
-        .or_else(|error| {
-            disk.require(Status::Data)?;
-            Err(error)
-        })?;
-    let _lock = disk.begin(Status::Data)?;
+    disk.require_input()?;
+    let _lock = disk.lock()?;
+    disk.require_input()?;
+    paths::mkdir(&disk.work)?;
+    clean_stage(&disk.stage())?;
     let stage = disk.stage();
     fs::create_dir(&stage)?;
-    let tree = match build::stage(&disk.root, &stage, mount, bundle).and_then(|tree| {
+    let tree = match build::stage(&disk.root, &stage, bundle).and_then(|tree| {
         if tree.originals.is_empty() {
             return Err(disk.empty_prepare_error());
         }
@@ -159,17 +121,11 @@ pub fn prepare(path: &Path, mount_name: Option<&str>, bundle: &[String]) -> Resu
             return Err(error);
         }
     };
-    disk.commit(Pending {
-        kind: DiskKind::Data,
-        disk_id: identifier(None)?,
+    disk.commit(&Pending {
         originals: tree.originals,
         published: tree.published,
         containers: tree.containers,
     })
-}
-
-fn default_mount_name(root: &Path) -> Option<&str> {
-    root.file_name()?.to_str()
 }
 
 pub fn resume(path: &Path) -> Result<Report> {
@@ -178,14 +134,23 @@ pub fn resume(path: &Path) -> Result<Report> {
         return Err(invalid("此盘没有待完成的准备"));
     }
     let _lock = disk.lock()?;
+    if paths::exists(&disk.system.join("config.toml"))? {
+        return Err(invalid("此目录已初始化为服务端文件库"));
+    }
     let pending = serde_json::from_reader(File::open(disk.pending())?)?;
-    disk.finish(pending)
+    disk.finish(&pending)
 }
 
 struct Disk {
     root: PathBuf,
     system: PathBuf,
     work: PathBuf,
+}
+
+fn configured_or_converted(system: &Path) -> Result<bool> {
+    Ok(paths::exists(&system.join("config.toml"))?
+        || paths::exists(&system.join("config.tmp"))?
+        || paths::exists(&system.join(BACKUP))?)
 }
 
 impl Disk {
@@ -201,17 +166,12 @@ impl Disk {
             if paths::kind(&metadata) != EntryKind::Directory {
                 continue;
             }
-            let state = if paths::exists(&system.join(MARKER))? {
-                "已准备"
-            } else if system.join(WORK).join(PENDING).is_file() {
-                "待完成准备的"
-            } else {
-                continue;
-            };
-            return Err(invalid(format!(
-                "所选目录位于{state}磁盘内 {}",
-                parent.display()
-            )));
+            if configured_or_converted(&system)? || paths::exists(&system.join(WORK))? {
+                return Err(invalid(format!(
+                    "所选目录位于已有文件库内 {}",
+                    parent.display()
+                )));
+            }
         }
         let system = root.join(SYSTEM);
         let work = system.join(WORK);
@@ -225,7 +185,7 @@ impl Disk {
                     .parent()
                     .ok_or_else(|| invalid("系统目录缺少父目录"))?;
                 paths::exact_child(parent, name, name)?;
-                if paths::kind(&fs::symlink_metadata(directory)?) != EntryKind::Directory {
+                if paths::inspect(directory)?.0 != EntryKind::Directory {
                     return Err(invalid(format!("这里应是普通目录 {}", directory.display())));
                 }
             }
@@ -243,19 +203,16 @@ impl Disk {
         Ok(false)
     }
 
+    #[cfg(feature = "full")]
     fn empty_prepare_error(&self) -> crate::Error {
         invalid(format!(
-            "所选目录为空 {} · 请确认磁盘已挂载；准备空盘请使用 init",
+            "所选目录为空 {} · 请确认磁盘已挂载；空库请用服务端 zxs init 初始化",
             self.root.display()
         ))
     }
 
     fn pending(&self) -> PathBuf {
         self.work.join(PENDING)
-    }
-
-    fn marker(&self) -> PathBuf {
-        self.system.join(MARKER)
     }
 
     fn stage(&self) -> PathBuf {
@@ -266,7 +223,7 @@ impl Disk {
         if paths::exists(&self.system)?
             && paths::entries(&self.system, false)?
                 .iter()
-                .any(|entry| entry.name != WORK)
+                .any(|entry| entry.name != WORK && entry.name != ".lock")
         {
             return Err(invalid(format!(
                 "已有其他 .zxs 数据 {}",
@@ -278,16 +235,19 @@ impl Disk {
 
     fn lock(&self) -> Result<File> {
         paths::mkdir(&self.system)?;
-        paths::mkdir(&self.work)?;
+        let path = self.system.join(".lock");
+        if paths::exists(&path)? && paths::inspect(&path)?.0 != EntryKind::File {
+            return Err(invalid(format!("无效的文件库锁 {}", path.display())));
+        }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(self.work.join(".lock"))?;
+            .open(path)?;
         match file.try_lock() {
             Ok(()) => Ok(file),
-            Err(TryLockError::WouldBlock) => Err(invalid("另一个进程正在准备此盘")),
+            Err(TryLockError::WouldBlock) => Err(invalid("另一个进程正在使用此文件库")),
             Err(TryLockError::Error(error)) => Err(error.into()),
         }
     }
@@ -296,7 +256,7 @@ impl Disk {
         if paths::exists(&self.pending())? {
             return Ok(Status::Pending);
         }
-        if paths::exists(&self.marker())? {
+        if configured_or_converted(&self.system)? {
             return Ok(Status::Prepared);
         }
         self.check_system()?;
@@ -307,22 +267,14 @@ impl Disk {
         })
     }
 
-    fn require(&self, expected: Status) -> Result<()> {
+    #[cfg(feature = "full")]
+    fn require_input(&self) -> Result<()> {
         match self.state()? {
-            state if state == expected => Ok(()),
+            Status::Data => Ok(()),
             Status::Pending => Err(invalid("此盘已有准备记录，请使用 resume")),
-            Status::Prepared => Err(invalid("此盘已准备")),
+            Status::Prepared => Err(invalid("此文件库已准备")),
             Status::Empty => Err(self.empty_prepare_error()),
-            Status::Data => Err(invalid("初始化空盘要求所选目录为空")),
         }
-    }
-
-    fn begin(&self, expected: Status) -> Result<File> {
-        self.require(expected)?;
-        let lock = self.lock()?;
-        self.require(expected)?;
-        clean_stage(&self.stage())?;
-        Ok(lock)
     }
 }
 
@@ -356,34 +308,38 @@ fn check_root<'a>(
     Ok(())
 }
 
-fn clean_stage(stage: &Path) -> Result<()> {
-    if paths::exists(stage)? {
-        if paths::kind(&fs::symlink_metadata(stage)?) != EntryKind::Directory {
-            return Err(invalid(format!("无效的准备暂存 {}", stage.display())));
-        }
-        #[cfg(windows)]
-        remove_readonly(stage)?;
-        fs::remove_dir_all(stage)?;
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-#[allow(
-    clippy::permissions_set_readonly_false,
-    reason = "clears only the Windows read-only attribute on staged files"
+#[cfg(feature = "full")]
+#[cfg_attr(
+    windows,
+    allow(
+        clippy::permissions_set_readonly_false,
+        reason = "clears the read-only attribute on a staged Windows file"
+    )
 )]
-fn remove_readonly(path: &Path) -> Result<()> {
-    for entry in paths::entries(path, false)? {
-        if entry.kind == EntryKind::Directory {
-            remove_readonly(&entry.path)?;
-        } else if entry.kind == EntryKind::File {
-            let mut permissions = fs::metadata(&entry.path)?.permissions();
-            if permissions.readonly() {
-                permissions.set_readonly(false);
-                fs::set_permissions(entry.path, permissions)?;
+fn clean_stage(stage: &Path) -> Result<()> {
+    if !paths::exists(stage)? {
+        return Ok(());
+    }
+    if paths::inspect(stage)?.0 != EntryKind::Directory {
+        return Err(invalid(format!("无效的准备暂存 {}", stage.display())));
+    }
+    for entry in paths::entries(stage, false)? {
+        match entry.kind {
+            EntryKind::Directory => clean_stage(&entry.path)?,
+            EntryKind::File => {
+                #[cfg(windows)]
+                {
+                    let mut permissions = fs::metadata(&entry.path)?.permissions();
+                    permissions.set_readonly(false);
+                    fs::set_permissions(&entry.path, permissions)?;
+                }
+                fs::remove_file(entry.path)?;
+            }
+            EntryKind::Unsupported => {
+                return Err(invalid(format!("无效的暂存项目 {}", entry.path.display())));
             }
         }
     }
+    fs::remove_dir(stage)?;
     Ok(())
 }

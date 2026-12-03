@@ -30,12 +30,6 @@ impl Layout {
     pub fn stage(&self, tx: &TxId) -> PathBuf {
         self.staging_root().join(tx.as_str())
     }
-    pub fn purging(&self) -> PathBuf {
-        self.system().join("purging")
-    }
-    pub fn trash(&self, tx: &TxId) -> PathBuf {
-        self.purging().join(tx.as_str())
-    }
     pub fn recycle(&self) -> PathBuf {
         self.system().join("recycle")
     }

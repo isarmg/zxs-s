@@ -6,10 +6,7 @@ use std::{collections::HashMap, hash::Hash, path::Path};
 
 use rayon::prelude::*;
 
-use super::{
-    Change, ContainerId, Error, Result, State, Store, invalid, new_tx_id,
-    publication::finish_publication,
-};
+use super::{Change, ContainerId, Error, Result, State, Store, invalid};
 
 impl State {
     pub fn prune(&self, id: &ContainerId, request: crate::domain::Prune) -> Result<()> {
@@ -38,8 +35,7 @@ impl State {
             container,
             retired_versions: current..first,
         };
-        let retired = self.transact(&new_tx_id()?, &change)?;
-        finish_publication(guard, Ok(((), retired)))
+        self.retire(guard, &change)
     }
 }
 
@@ -55,13 +51,13 @@ pub fn verify(store: &Store) -> Result<usize> {
         let result = store
             .paths
             .container_location(path)
-            .and_then(|_| Store::verify_versions(path))
+            .and_then(|_| store.verify_versions(path))
             .map(|(id, count)| (id, None, count));
         (path.as_path(), result)
     });
     let archives = archives
         .par_iter()
-        .map(|path| (path.as_path(), Store::verify_archive(path)));
+        .map(|path| (path.as_path(), store.verify_archive(path)));
     let records: Vec<_> = live
         .chain(archives)
         .inspect(|(path, result)| {
@@ -82,7 +78,7 @@ pub fn verify(store: &Store) -> Result<usize> {
         }
         total += count;
     }
-    crate::store::db::check_indexed_paths(&store.paths)?;
+    crate::store::db::check_indexed_paths(store)?;
     Ok(total)
 }
 
@@ -123,7 +119,7 @@ mod tests {
         let change = Change::CreateFolder {
             folder: FolderPath::parse("/disk1/pending")?,
         };
-        let tx = super::new_tx_id()?;
+        let tx = crate::service::new_tx_id()?;
         fs::write(
             store.dirty_path(&tx),
             serde_json::to_vec(&change.pending()?)?,

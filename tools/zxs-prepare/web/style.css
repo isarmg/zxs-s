@@ -103,7 +103,7 @@ select:not(:disabled):hover, input[type="text"]:hover { border-color: var(--bord
 input[type="text"] { min-width: 0; width: 100%; padding: 4px 12px; border-radius: var(--radius-field); }
 input::placeholder { color: var(--text-muted); opacity: 1; }
 input[type="radio"] { margin: 0; accent-color: var(--accent); }
-code, .disk-path, #root, #mount-name { font-family: var(--font-mono); font-size: 0.95em; }
+code, .disk-path, #root { font-family: var(--font-mono); font-size: 0.95em; }
 code { padding: 1px 5px; border-radius: 5px; background: var(--bg-subtle); box-shadow: inset 0 0 0 1px var(--hairline); }
 
 .topbar { position: sticky; top: 0; z-index: 5; border-bottom: 1px solid transparent; background: color-mix(in srgb, var(--bg-canvas) 82%, transparent); backdrop-filter: saturate(1.4) blur(12px); }
@@ -175,13 +175,6 @@ td select { min-width: 0; max-width: 100%; width: 100%; min-height: 30px; paddin
 .plan:has(#prepare[hidden]) { display: none; }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 legend { padding: 0 0 8px; color: var(--text-secondary); font: 500 var(--type-meta) var(--font-sans); }
-.disk-kinds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; padding: 3px; border-radius: 10px; background: var(--bg-subtle); box-shadow: inset 0 0 0 1px var(--hairline); }
-.disk-kinds label { position: relative; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 32px; padding: 4px 8px; border: 0; border-radius: var(--radius-control); color: var(--text-secondary); font-weight: 500; cursor: pointer; transition: background-color var(--motion), color var(--motion), box-shadow var(--motion); }
-.disk-kinds label:hover { color: var(--text-primary); }
-.disk-kinds label:has(:checked) { background: var(--bg-surface); color: var(--text-primary); box-shadow: 0 0 0 1px var(--hairline), 0 1px 2px rgb(28 27 24 / 0.08); }
-.disk-kinds label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
-.disk-kinds input[type="radio"] { position: absolute; opacity: 0; pointer-events: none; }
-.disk-kinds label:has(:disabled) { color: var(--text-muted); cursor: default; opacity: 0.6; }
 
 #mount { display: grid; gap: 6px; color: var(--text-secondary); font: 500 var(--type-meta) var(--font-sans); }
 #mount input { font-weight: 400; font-size: 0.8125rem; }
@@ -221,8 +214,6 @@ dialog p { margin-block-start: 12px; color: var(--text-secondary); line-height: 
 @media (forced-colors: active) {
   :root { --accent: Highlight; --accent-hover: Highlight; --accent-text: LinkText; --on-accent: HighlightText; --ink: ButtonText; --ink-hover: Highlight; }
   .primary, .path-input button { forced-color-adjust: none; }
-  .disk-kinds label:has(:checked) { outline: 2px solid Highlight; }
-  .disk-kinds input[type="radio"] { position: static; opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

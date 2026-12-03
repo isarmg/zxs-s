@@ -7,13 +7,13 @@ publish = false
 
 [features]
 default = ["full"]
-full = ["dep:blake3", "dep:ignore", "dep:tiny_http", "dep:zip"]
+full = ["dep:blake3", "dep:getrandom", "dep:ignore", "dep:tiny_http", "dep:zip"]
 
 [dependencies]
 zxs-fs = { path = "../../zxs-client/crates/fs" }
 blake3 = { version = "1.8", optional = true }
 clap = { version = "4.6", features = ["derive"] }
-getrandom = "0.3"
+getrandom = { version = "0.3", optional = true }
 ignore = { version = "0.4", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

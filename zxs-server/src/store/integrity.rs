@@ -1,42 +1,68 @@
-use std::{fs::File, io::Read, path::Path};
+use std::{io::Read, path::Path};
 
 use crate::domain::{
     BUFFER, ContainerId, ContainerMeta, Detail, Error, Result, Version, update_hash,
 };
 
-use super::{
-    Layout, Store,
-    fs_ops::{container_meta, read_version_files},
-};
+use super::{Layout, Store};
 
 impl Store {
-    pub fn verify_versions(path: &Path) -> Result<(ContainerId, usize)> {
-        let meta = container_meta(path)?;
-        let count = verified_versions(path, &meta, None)?.len();
+    pub fn verify_versions(&self, path: &Path) -> Result<(ContainerId, usize)> {
+        let meta = self.container_meta(path)?;
+        let count = self.verified_versions(path, &meta, None)?.len();
         Ok((meta.id, count))
     }
 
     pub fn verify_live(&self, expected: &Detail) -> Result<()> {
         let path = self.paths.container(&expected.container);
-        self.require_directory(&path)?;
-        let meta = container_meta(&path)?;
+        let meta = self.container_meta(&path)?;
         if meta != expected.container.metadata(meta.first_retained_version) {
             return Err(Error::IncompleteHistory(path));
         }
-        verified_versions(&path, &meta, Some(&expected.versions))?;
+        self.verified_versions(&path, &meta, Some(&expected.versions))?;
         Ok(())
     }
-}
 
-pub(super) fn read_versions(path: &Path, meta: &ContainerMeta) -> Result<Vec<Version>> {
-    let versions = read_version_files(path, None)?;
-    check_range(
-        path,
-        &versions,
-        meta.first_retained_version,
-        meta.latest_version,
-    )?;
-    Ok(versions)
+    pub(super) fn read_versions(&self, path: &Path, meta: &ContainerMeta) -> Result<Vec<Version>> {
+        let versions = self.read_version_files(path, None)?;
+        check_range(
+            path,
+            &versions,
+            meta.first_retained_version,
+            meta.latest_version,
+        )?;
+        Ok(versions)
+    }
+
+    pub(super) fn verified_versions(
+        &self,
+        path: &Path,
+        meta: &ContainerMeta,
+        expected: Option<&[Version]>,
+    ) -> Result<Vec<Version>> {
+        let versions = self.read_versions(path, meta)?;
+        if expected.is_some_and(|expected| versions.as_slice() != expected) {
+            return Err(Error::IncompleteHistory(path.into()));
+        }
+        let largest = versions
+            .iter()
+            .map(|version| version.size)
+            .max()
+            .unwrap_or(0);
+        let capacity = usize::try_from(largest)
+            .unwrap_or(BUFFER)
+            .clamp(8192, BUFFER);
+        let mut buffer = vec![0; capacity];
+        for version in &versions {
+            let payload = Layout::payload(path, version);
+            let (size, hash) = hash_file(self.open_payload(&payload, version.size)?, &mut buffer)?;
+            if size != version.size || hash.finalize().to_hex().as_str() != version.blake3.as_str()
+            {
+                return Err(Error::CorruptPayload(payload));
+            }
+        }
+        Ok(versions)
+    }
 }
 
 pub(super) fn check_range(
@@ -52,34 +78,6 @@ pub(super) fn check_range(
         return Err(Error::IncompleteHistory(path.into()));
     }
     Ok(())
-}
-
-pub(super) fn verified_versions(
-    path: &Path,
-    meta: &ContainerMeta,
-    expected: Option<&[Version]>,
-) -> Result<Vec<Version>> {
-    let versions = read_versions(path, meta)?;
-    if expected.is_some_and(|expected| versions.as_slice() != expected) {
-        return Err(Error::IncompleteHistory(path.into()));
-    }
-    let largest = versions
-        .iter()
-        .map(|version| version.size)
-        .max()
-        .unwrap_or(0);
-    let capacity = usize::try_from(largest)
-        .unwrap_or(BUFFER)
-        .clamp(8192, BUFFER);
-    let mut buffer = vec![0; capacity];
-    for version in &versions {
-        let payload = Layout::payload(path, version);
-        let (size, hash) = hash_file(File::open(&payload)?, &mut buffer)?;
-        if size != version.size || hash.finalize().to_hex().as_str() != version.blake3.as_str() {
-            return Err(Error::CorruptPayload(payload));
-        }
-    }
-    Ok(versions)
 }
 
 fn hash_file(mut input: impl Read, buffer: &mut [u8]) -> Result<(u64, blake3::Hasher)> {

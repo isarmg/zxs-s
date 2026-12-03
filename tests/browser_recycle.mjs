@@ -1464,43 +1464,23 @@ test("editing the preparation path invalidates both the old plan and a delayed s
   await page.locator("#prepare").click();
   assert.equal(basename(await page.locator("#confirm-root").textContent()), "new-disk");
   await page.getByRole("button", { name: "开始准备", exact: true }).click();
-  await page.locator("#notice[data-error=false]").getByText(/磁盘已准备/).waitFor();
+  await page.locator("#notice[data-error=false]").getByText(/文件库已准备/).waitFor();
   assert.equal(await readFile(join(newDisk, "new.txt/v000001/new.txt"), "utf8"), "new bytes");
   assert.equal(await readFile(join(oldDisk, "old.txt"), "utf8"), "old bytes");
-  await assert.rejects(readFile(join(oldDisk, ".zxs/disk.toml")), { code: "ENOENT" });
+  await assert.rejects(stat(join(oldDisk, ".zxs/originals")), { code: "ENOENT" });
 });
 
-test("reading a different empty disk resets the preparation purpose", { timeout: 30_000 }, async t => {
+test("an empty directory offers server initialization and no conversion", { timeout: 30_000 }, async t => {
   const { root, browser, entrance } = await startPrepareFixture(t);
-  const first = join(root, "first");
-  const second = join(root, "second");
-  await Promise.all([first, second].map(path => mkdir(path)));
-
+  const empty = join(root, "empty");
+  await mkdir(empty);
   const page = await browser.newPage();
-  page.setDefaultTimeout(8_000);
   await page.goto(entrance.href);
-  const button = name => page.getByRole("button", { name, exact: true });
-  const path = page.getByLabel("磁盘目录", { exact: true });
-  const data = page.getByRole("radio", { name: "数据盘", exact: true });
-  const prepare = button("准备磁盘");
-  await path.fill(first);
-  await button("读取目录").click();
-  await page.getByText("回收盘", { exact: true }).click();
-  await prepare.click();
-  assert.equal(await page.locator("#confirm-detail").textContent(), "为此空目录写入回收盘身份。");
-  await button("取消").click();
-
-  await path.fill(second);
-  await button("读取目录").click();
-  await prepare.waitFor();
-  assert.ok(await data.isChecked(), "a new empty disk must default to data");
-  await prepare.click();
-  assert.equal(basename(await page.locator("#confirm-root").textContent()), "second");
-  assert.equal(await page.locator("#confirm-detail").textContent(), "为此空目录写入数据盘身份。");
-  await button("开始准备").click();
-  await page.locator("#notice[data-error=false]").getByText("磁盘已准备。", { exact: true }).waitFor();
-  assert.match(await readFile(join(second, ".zxs/disk.toml"), "utf8"), /^kind = "data"$/m);
-  await assert.rejects(readFile(join(first, ".zxs/disk.toml")), { code: "ENOENT" });
+  await page.getByLabel("文件库目录").fill(empty);
+  await page.getByRole("button", { name: "读取目录" }).click();
+  await page.getByText(/zxs init/).waitFor();
+  assert.ok(await page.getByRole("button", { name: "转换文件" }).isHidden());
+  await assert.rejects(stat(join(empty, ".zxs")), { code: "ENOENT" });
 });
 
 test("Windows preparation accepts a path copied from File Explorer", { timeout: 30_000 }, async t => {
@@ -1512,59 +1492,51 @@ test("Windows preparation accepts a path copied from File Explorer", { timeout: 
 
   const page = await browser.newPage({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
   await page.goto(entrance.href);
-  await page.getByLabel("磁盘目录").fill(copiedPath);
+  await page.getByLabel("文件库目录").fill(copiedPath);
   await page.getByRole("button", { name: "读取目录", exact: true }).click();
   await page.getByText("notes.txt", { exact: true }).waitFor({ timeout: 4_000 });
-  await page.getByRole("button", { name: "准备磁盘", exact: true }).click();
+  await page.getByRole("button", { name: "转换文件", exact: true }).click();
   assert.equal(basename(await page.locator("#confirm-root").textContent()), "data disk");
   await page.getByRole("button", { name: "开始准备", exact: true }).click();
-  await page.locator("#notice[data-error=false]").getByText(/磁盘已准备/).waitFor();
+  await page.locator("#notice[data-error=false]").getByText(/文件库已准备/).waitFor();
   assert.equal(await readFile(join(disk, "notes.txt/v000001/notes.txt"), "utf8"), "original bytes");
 
   const linux = await browser.newPage({ userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
   await linux.goto(entrance.href);
-  await linux.getByLabel("磁盘目录").fill(copiedPath);
+  await linux.getByLabel("文件库目录").fill(copiedPath);
   const scan = linux.waitForRequest(request => request.url().endsWith("/api"));
   await linux.getByRole("button", { name: "读取目录", exact: true }).click();
   assert.equal((await scan).postDataJSON().root, copiedPath);
 });
 
-test("preparation uses the mount and ZIP selection shown in the confirmation", { timeout: 30_000 }, async t => {
+test("preparation confirms the ZIP selection relative to the library root", { timeout: 30_000 }, async t => {
   const { root, browser, entrance } = await startPrepareFixture(t);
-  const disk = join(root, "source+disk"); // A native directory can need a separate logical mount name.
+  const disk = join(root, "source+disk"); // The native directory name is outside the library namespace.
   await mkdir(join(disk, "Docs"), { recursive: true });
   await writeFile(join(disk, ".ZXSIGNORE"), "ordinary file");
   await writeFile(join(disk, "Docs/.zxsignore"), "manifest");
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await page.goto(entrance.href);
-  await page.getByLabel("磁盘目录").fill(disk);
+  await page.getByLabel("文件库目录").fill(disk);
   await page.getByRole("button", { name: "读取目录" }).click();
-  const mount = page.getByLabel("服务端挂载名");
-  await mount.waitFor();
-  assert.equal(await mount.evaluate(input => input.validity.valueMissing), true);
-  await page.getByRole("button", { name: "准备磁盘", exact: true }).click();
-  assert.ok(await page.getByRole("dialog").isHidden());
-
-  await mount.fill("disk1");
   await page.getByRole("button", { name: "Docs", exact: true }).click();
   await page.getByText(".zxsignore", { exact: true }).waitFor();
   assert.equal(await page.getByLabel(".zxsignore 的处理方式", { exact: true }).count(), 0);
-  await page.getByRole("button", { name: "盘根", exact: true }).click();
+  await page.getByRole("button", { name: "库根", exact: true }).click();
   await page.getByLabel(".ZXSIGNORE 的处理方式", { exact: true }).selectOption("bundle");
   assert.ok(await page.getByRole("columnheader", { name: "大小" }).isVisible());
-  await page.getByRole("button", { name: "准备磁盘", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "准备磁盘" });
-  await dialog.getByText(/disk1.*ZIP 共 1 项/).waitFor();
-  await mount.evaluate(input => { input.value = "disk2"; });
+  await page.getByRole("button", { name: "转换文件", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "转换文件" });
+  await dialog.getByText(/ZIP 共 1 项/).waitFor();
   const prepared = page.waitForResponse(response => response.url().endsWith("/api") &&
     response.request().postDataJSON().action === "prepare");
   await dialog.getByRole("button", { name: "开始准备" }).click();
   const response = await prepared;
   assert.equal(response.status(), 200);
   const request = response.request().postDataJSON();
-  assert.equal(request.mount_name, "disk1");
+  assert.deepEqual(Object.keys(request).sort(), ["action", "bundle", "root"]);
   assert.deepEqual(request.bundle, [".ZXSIGNORE"]);
-  await page.getByRole("status").getByText(/磁盘已准备/).waitFor();
+  await page.getByRole("status").getByText(/文件库已准备/).waitFor();
   assert.equal(await readFile(join(disk, "Docs/.zxsignore/v000001/.zxsignore"), "utf8"), "manifest");
   assert.ok((await stat(join(disk, ".ZXSIGNORE.zip/v000001/.ZXSIGNORE.zip"))).isFile());
 });
@@ -1576,7 +1548,7 @@ test("a failed preparation keeps its directory and selection for retry", { timeo
   await writeFile(join(disk, "Photos/image.jpg"), "original");
   const page = await browser.newPage();
   await page.goto(entrance.href);
-  await page.getByLabel("磁盘目录").fill(disk);
+  await page.getByLabel("文件库目录").fill(disk);
   await page.getByRole("button", { name: "读取目录" }).click();
   await page.getByRole("button", { name: "Photos", exact: true }).click();
   const choice = page.getByLabel("image.jpg 的处理方式");
@@ -1587,7 +1559,7 @@ test("a failed preparation keeps its directory and selection for retry", { timeo
     writes++;
     return route.fulfill({ status: 400, json: { error: "未能准备，原件保留。" } });
   });
-  await page.getByRole("button", { name: "准备磁盘", exact: true }).click();
+  await page.getByRole("button", { name: "转换文件", exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: "开始准备" }).click();
   await page.getByRole("status").getByText("未能准备，原件保留。").waitFor();
   assert.equal(await choice.inputValue(), "bundle");

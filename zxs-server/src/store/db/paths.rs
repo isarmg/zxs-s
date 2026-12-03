@@ -11,10 +11,6 @@ const MOVE_CONTAINERS: &str = "UPDATE containers SET folder=?2||substr(folder,le
     WHERE path_key>=?3 AND path_key<?4";
 
 impl Db {
-    pub fn require_folder(&self, path: &FolderPath) -> Result<()> {
-        require_folder(&*self.read()?, path)
-    }
-
     pub fn require_parent(&self, parent: &FolderPath) -> Result<()> {
         require_parent(&*self.read()?, parent)
     }
@@ -39,6 +35,9 @@ impl Db {
         }
         let conn = self.read()?;
         require_folder(&conn, from)?;
+        if from == to {
+            return Ok(());
+        }
         folder_target(&conn, to, Some(from))?;
         let (old_len, new_len) = (from.as_str().len(), to.as_str().len());
         if new_len > old_len {

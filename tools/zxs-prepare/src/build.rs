@@ -19,11 +19,10 @@ pub struct Tree {
     pub containers: usize,
 }
 
-pub fn stage(root: &Path, output: &Path, mount: &str, selected: &[String]) -> Result<Tree> {
-    let prefix_bytes = mount.len() + 2;
+pub fn stage(root: &Path, output: &Path, selected: &[String]) -> Result<Tree> {
     let remaining = selected
         .iter()
-        .map(|path| selection(root, path, prefix_bytes))
+        .map(|path| selection(root, path))
         .collect::<Result<BTreeSet<_>>>()?;
     for path in &remaining {
         if path
@@ -41,7 +40,7 @@ pub fn stage(root: &Path, output: &Path, mount: &str, selected: &[String]) -> Re
         containers: 0,
     };
     let entries = paths::entries(root, true)?;
-    let published = builder.level(&entries, output, "", prefix_bytes)?;
+    let published = builder.level(&entries, output, "", 1)?;
     if let Some(missing) = builder.remaining.first() {
         return Err(invalid(format!("找不到所选项目 {missing}")));
     }
@@ -55,7 +54,8 @@ pub fn stage(root: &Path, output: &Path, mount: &str, selected: &[String]) -> Re
     })
 }
 
-fn selection(root: &Path, input: &str, mut prefix_bytes: usize) -> Result<String> {
+fn selection(root: &Path, input: &str) -> Result<String> {
+    let mut prefix_bytes = 1;
     let input = paths::relative_path(input);
     let path = paths::without_trailing_separator(&input);
     let mut parts = path.rsplit('/');
@@ -65,20 +65,14 @@ fn selection(root: &Path, input: &str, mut prefix_bytes: usize) -> Result<String
         prefix_bytes += paths::name(part)?.len() + 1;
         let entry = paths::exact_child(&source, part, path)?;
         let parent = entry.path();
-        let metadata = entry
-            .metadata()
-            .map_err(|error| paths::path_error(&parent, &error))?;
-        if paths::kind(&metadata) != EntryKind::Directory {
+        if paths::inspect(&parent)?.0 != EntryKind::Directory {
             return Err(invalid(format!("所选项目的上级不是普通目录 {path}")));
         }
         source = parent;
     }
     let name = paths::name(leaf)?;
     let entry = paths::exact_child(&source, leaf, path)?;
-    let metadata = entry
-        .metadata()
-        .map_err(|error| paths::path_error(&entry.path(), &error))?;
-    let kind = paths::kind(&metadata);
+    let (kind, _) = paths::inspect(&entry.path())?;
     if path.len() != input.len() && kind != EntryKind::Directory {
         return Err(invalid(format!("所选项目不是目录 {input}")));
     }

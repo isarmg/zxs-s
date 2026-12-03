@@ -11,61 +11,39 @@ use crate::{
     paths::{self, EntryKind},
 };
 
-use super::{Disk, DiskKind, Report};
-
-const BACKUP: &str = "originals";
+use super::{BACKUP, Disk, Report};
 
 impl Disk {
     fn backup(&self) -> PathBuf {
         self.system.join(BACKUP)
     }
 
-    pub(super) fn commit(&self, pending: Pending) -> Result<Report> {
+    #[cfg(feature = "full")]
+    pub(super) fn commit(&self, pending: &Pending) -> Result<Report> {
         paths::sync_dir(&self.root)?;
         paths::sync_dir(&self.system)?;
         let scratch = self.work.join("pending.tmp");
         if paths::exists(&scratch)? {
             fs::remove_file(&scratch)?;
         }
-        paths::write_json(&scratch, &pending)?;
+        paths::write_json(&scratch, pending)?;
         paths::rename_new(&scratch, &self.pending())?;
         self.finish(pending)
     }
 
-    pub(super) fn finish(&self, pending: Pending) -> Result<Report> {
+    pub(super) fn finish(&self, pending: &Pending) -> Result<Report> {
         pending.validate()?;
         let backup = self.backup();
         let stage = self.stage();
-        let marker = self.marker();
-        let identity = format!(
-            "kind = {:?}\ndisk_id = {:?}\n",
-            pending.kind.label(),
-            pending.disk_id
-        );
-        if !paths::exists(&marker)? {
-            paths::sync_dir(&self.work)?;
-            self.switch_tree(&pending, &backup, &stage)?;
-            let scratch = self.work.join("disk.tmp");
-            if paths::exists(&scratch)? {
-                fs::remove_file(&scratch)?;
-            }
-            paths::write_bytes(&scratch, identity.as_bytes())?;
-            paths::rename_new(&scratch, &marker)?;
-        } else if fs::read_to_string(&marker)? != identity {
-            return Err(invalid("盘身份与准备记录不一致"));
-        }
-        paths::sync_dir(&self.system)?;
-        if paths::exists(&stage)? {
-            fs::remove_dir(&stage)?;
-        }
+        // The journal remains authoritative until the originals and published tree are durable.
+        paths::sync_dir(&self.work)?;
+        self.switch_tree(pending, &backup, &stage)?;
         fs::remove_file(self.pending())?;
         paths::sync_dir(&self.work)?;
         Ok(Report {
             root: self.root.clone(),
-            kind: pending.kind,
-            disk_id: pending.disk_id,
             containers: pending.containers,
-            originals: (!pending.originals.is_empty()).then_some(backup),
+            originals: backup,
         })
     }
 
@@ -84,22 +62,18 @@ impl Disk {
             return Err(invalid("原件尚未全部备份，准备暂存缺少结果"));
         }
         super::check_root(&self.root, unsaved.clone(), installed)?;
-        if !pending.originals.is_empty() {
-            paths::mkdir(backup)?;
-            for name in unsaved {
-                paths::rename_new(&self.root.join(name), &backup.join(name))?;
-            }
-            // The backup must be durable before an original name is reused.
-            paths::sync_dir(backup)?;
-            paths::sync_dir(&self.system)?;
-            paths::sync_dir(&self.root)?;
+        paths::mkdir(backup)?;
+        for name in unsaved {
+            paths::rename_new(&self.root.join(name), &backup.join(name))?;
         }
+        // The backup must be durable before an original name is reused.
+        paths::sync_dir(backup)?;
+        paths::sync_dir(&self.system)?;
+        paths::sync_dir(&self.root)?;
         for name in staged {
             paths::rename_new(&stage.join(&name), &self.root.join(name))?;
         }
-        if !pending.published.is_empty() {
-            paths::sync_dir(&self.root)?;
-        }
+        paths::sync_dir(&self.root)?;
         if paths::exists(stage)? {
             paths::sync_dir(stage)?;
             fs::remove_dir(stage)?;
@@ -112,8 +86,6 @@ impl Disk {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Pending {
-    pub(super) kind: DiskKind,
-    pub(super) disk_id: String,
     pub(super) originals: Vec<String>,
     pub(super) published: Vec<String>,
     pub(super) containers: usize,
@@ -121,19 +93,8 @@ pub(super) struct Pending {
 
 impl Pending {
     fn validate(&self) -> Result<()> {
-        if self.disk_id.len() != 32
-            || !self
-                .disk_id
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
-            return Err(invalid("准备记录中的盘身份无效"));
-        }
-        if self.originals.len() != self.published.len()
-            || self.originals.is_empty() && self.containers != 0
-            || matches!(self.kind, DiskKind::Recycle) && !self.originals.is_empty()
-        {
-            return Err(invalid("准备记录与磁盘用途或项目数量不符"));
+        if self.originals.is_empty() || self.originals.len() != self.published.len() {
+            return Err(invalid("准备记录中的原件与输出项目数量不符"));
         }
         for (original, published) in self.originals.iter().zip(&self.published) {
             if published != original && published.strip_suffix(".zip") != Some(original.as_str()) {
@@ -162,7 +123,7 @@ fn recorded_entries(
     if !paths::exists(directory)? {
         return Ok(names);
     }
-    if paths::kind(&fs::symlink_metadata(directory)?) != EntryKind::Directory {
+    if paths::inspect(directory)?.0 != EntryKind::Directory {
         return Err(invalid(format!(
             "准备路径应为普通目录 {}",
             directory.display()

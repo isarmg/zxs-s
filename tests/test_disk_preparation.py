@@ -37,28 +37,24 @@ class DiskPreparation(TestCase):
         work = system / "prepare"
         stage = work / "tree"
         stage.mkdir()
-        marker = system / "disk.toml"
-        identity = marker.read_bytes()
         pending = work / "pending.json"
         # Reconstruct the on-disk state just after backing up the originals.
-        marker.unlink()
         for name in ("Album.zip", "notes.txt"):
             (disk / name).rename(stage / name)
         pending.write_text(json.dumps({
-            "kind": "data", "disk_id": report["disk_id"],
             "originals": ["Album", "notes.txt"], "published": ["Album.zip", "notes.txt"],
             "containers": 2,
         }))
         t.local(SERVER, ["--data-dir", disk, "init"], expected=1)
-        self.assertFalse(marker.exists())
+        self.assertFalse((system / "config.toml").exists())
         self.assertTrue(pending.is_file())
         self.assertEqual((system / "originals/notes.txt").read_bytes(), b"text")
 
         resumed = json.loads(t.local(PREPARE, ["resume", disk]))
-        self.assertEqual(resumed["disk_id"], report["disk_id"])
-        marker.chmod(0o444)
+        self.assertEqual(resumed, report)
+        self.assertEqual(set(report), {"containers", "root", "originals"})
         t.offline("init")
-        self.assertEqual(marker.read_bytes(), identity)
+        self.assertFalse(pending.exists())
         self.assertIn("Verified 2 versions", t.offline("verify"))
         t.start()
         t.login_session()
@@ -72,17 +68,65 @@ class DiskPreparation(TestCase):
             self.assertEqual(archive.read(".zxsignore"), manifest.encode("utf-8"))
             self.assertEqual(archive.read("photo.jpg"), b"photo")
 
+    def test_server_init_and_converter_use_the_same_offline_lock(self):
+        from fcntl import LOCK_EX, flock
+
+        t = self.zxs
+        disk = t.root / "shared-lock"
+        system = disk / ".zxs"
+        system.mkdir(parents=True)
+        (disk / "Album").mkdir()
+        with (system / ".lock").open("wb") as lock:
+            flock(lock, LOCK_EX)
+            for args, error in (
+                ([SERVER, "--data-dir", disk, "init"], "locked by another process"),
+                ([PREPARE, "prepare", disk], "另一个进程正在使用此文件库"),
+            ):
+                result = run(args, env=t.env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(error, result.stderr)
+            self.assertEqual([entry.name for entry in system.iterdir()], [".lock"])
+        self.assertEqual(json.loads(t.local(PREPARE, ["prepare", disk]))["containers"], 0)
+        t.local(SERVER, ["--data-dir", disk, "init"])
+        self.assertTrue((disk / "Album").is_dir())
+        self.assertIn("Verified 0 versions", t.local(SERVER, ["--data-dir", disk, "verify"]))
+
+    def test_init_can_retry_after_conversion_and_after_a_broken_version_record(self):
+        t = self.zxs
+        disk = t.root / "retry"
+        disk.mkdir()
+        raw = disk / "notes.txt"
+        raw.write_bytes(b"original")
+        init = ["--data-dir", disk, "init"]
+        t.local(SERVER, init, expected=1)
+        system = disk / ".zxs"
+        self.assertEqual([entry.name for entry in system.iterdir()], [".lock"])
+        t.local(PREPARE, ["prepare", disk])
+        metadata = raw / "v000001/.zxs"
+        intact = metadata.read_bytes()
+        metadata.write_bytes(b"{")
+        t.local(SERVER, init, expected=1)
+        self.assertFalse((system / "config.toml").exists())
+        self.assertTrue((system / "config.tmp").is_file())
+        self.assertEqual((system / "originals/notes.txt").read_bytes(), b"original")
+        self.assertEqual((raw / "v000001/notes.txt").read_bytes(), b"original")
+        metadata.write_bytes(intact)
+        t.local(SERVER, init)
+        self.assertTrue((system / "config.toml").is_file())
+        self.assertFalse((system / "config.tmp").exists())
+        self.assertIn("Verified 1 versions", t.local(SERVER, ["--data-dir", disk, "verify"]))
 
     def test_manifest_named_directory_can_be_searched_and_committed_from_its_parent(self):
         t = self.zxs
-        disk = t.data / "imported"
+        disk = t.root / "incoming"
         parent = "imported/Docs"
         folder = f"{parent}/.zxsignore"
-        source = t.data / folder
+        source = disk / "Docs/.zxsignore"
         source.mkdir(parents=True)
         (source / "original.txt").write_bytes(b"original")
         t.local(PREPARE, ["prepare", disk])
-        (disk / ".zxs").rename(t.root / "preparation-receipts")
+        (t.data / "imported").mkdir()
+        (disk / "Docs").rename(t.data / parent)
         t.offline("rebuild-index")
         t.start()
         t.login_session()
@@ -125,7 +169,7 @@ class DiskPreparation(TestCase):
             self.assertIn(str(source), result.stderr)
             self.assertIn("(os error 13)", result.stderr)
             self.assertTrue(source.is_file())
-            self.assertFalse((system / "disk.toml").exists())
+            self.assertFalse((system / "originals").exists())
             self.assertFalse((system / "prepare/tree").exists())
 
         source.chmod(0o600)
@@ -134,7 +178,7 @@ class DiskPreparation(TestCase):
         with ZipFile(disk / "Records.zip/v000001/Records.zip") as archive:
             self.assertEqual(archive.read("locked.pdf"), b"original")
 
-    def test_prepare_refuses_a_vacated_disk_path_without_writing_an_identity(self):
+    def test_prepare_refuses_a_vacated_disk_path_without_converting_its_replacement(self):
         t = self.zxs
         slot = t.root.resolve() / "原盘位"
         moved = slot.with_name("新盘位")
@@ -165,7 +209,7 @@ class DiskPreparation(TestCase):
 
     def test_disk_root_errors_name_the_selected_path(self):
         disk = self.zxs.root.resolve() / "unavailable-disk"
-        commands = [("scan", []), ("init", ["--kind", "recycle"]), ("prepare", [])]
+        commands = [("scan", []), ("prepare", [])]
 
         def rejects(command, options, code):
             result = run([PREPARE, command, disk, *options], capture_output=True, text=True, timeout=60)
@@ -188,7 +232,8 @@ class DiskPreparation(TestCase):
         finally:
             disk.chmod(0o700)
         self.assertFalse((disk / ".zxs").exists())
-        self.assertEqual(self.zxs.prepare_disk(disk, "recycle")["kind"], "recycle")
+        self.zxs.local(SERVER, ["--data-dir", disk, "init"])
+        self.assertTrue((disk / ".zxs/config.toml").is_file())
 
     def test_unreadable_directory_reports_its_path_and_can_be_retried(self):
         t = self.zxs
@@ -218,7 +263,7 @@ class DiskPreparation(TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(str(blocked), result.stderr)
                 self.assertIn("(os error 13)", result.stderr)
-                self.assertFalse((disk / ".zxs/disk.toml").exists())
+                self.assertFalse((disk / ".zxs/originals").exists())
                 self.assertFalse((disk / ".zxs/prepare/tree").exists())
 
         blocked.chmod(0o700)
@@ -254,7 +299,7 @@ class DiskPreparation(TestCase):
                              "prepare read the payload before rejecting the output name collision")
         self.assertEqual(raw.stat().st_size, size)
         self.assertEqual(existing.read_bytes(), original)
-        self.assertFalse((disk / ".zxs/disk.toml").exists())
+        self.assertFalse((disk / ".zxs/originals").exists())
         self.assertFalse((disk / ".zxs/prepare/tree").exists())
 
         t.local(PREPARE, ["prepare", disk])
@@ -273,8 +318,8 @@ class DiskPreparation(TestCase):
                              expected=0 if fail_at is None else 1)
             return output, trace.read_text().splitlines()
 
-        def invalid_mount_error(disk):
-            result = run([PREPARE, "prepare", disk, "--mount-name", "Cafe\u0301"],
+        def prepare_error(disk):
+            result = run([PREPARE, "prepare", disk],
                          capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 1, result.stdout)
             return result.stderr
@@ -294,41 +339,37 @@ class DiskPreparation(TestCase):
             directory.mkdir()
             (directory / "notes.txt").write_bytes(b"original")
 
-        self.assertIn("invalid_name", invalid_mount_error(disk))
         self.assertFalse((disk / ".zxs").exists())
         _, calls = traced("prepare", baseline)
         first_work_sync = verify_sync_order(baseline, calls)
-        self.assertIn("已准备", invalid_mount_error(baseline))
+        self.assertIn("已准备", prepare_error(baseline))
         _, calls = traced("prepare", disk, fail_at=first_work_sync)
         self.assertTrue(any("(INJECTED)" in call for call in calls))
         pending = disk / ".zxs/prepare/pending.json"
-        disk_id = json.loads(pending.read_text())["disk_id"]
+        self.assertEqual(json.loads(pending.read_text())["published"], ["notes.txt"])
         self.assertEqual((disk / "notes.txt").read_bytes(), b"original")
-        self.assertIn("请使用 resume", invalid_mount_error(disk))
+        self.assertIn("请使用 resume", prepare_error(disk))
 
         _, calls = traced("resume", disk, fail_at=1)
         self.assertTrue(any("(INJECTED)" in call for call in calls))
         self.assertEqual((disk / "notes.txt").read_bytes(), b"original")
         self.assertTrue(pending.exists())
-        self.assertFalse((disk / ".zxs/disk.toml").exists())
+        self.assertFalse((disk / ".zxs/originals").exists())
 
         output, calls = traced("resume", disk)
         verify_sync_order(disk, calls)
-        self.assertEqual(json.loads(output)["disk_id"], disk_id)
+        self.assertEqual(json.loads(output)["containers"], 1)
         self.assertEqual((disk / "notes.txt/v000001/notes.txt").read_bytes(), b"original")
         self.assertEqual((disk / ".zxs/originals/notes.txt").read_bytes(), b"original")
 
-    def test_path_limit_counts_the_final_mount_name_and_utf8_bytes(self):
+    def test_import_and_server_count_the_same_root_relative_utf8_bytes(self):
         t = self.zxs
-        mount = "projects"
         parent = "/".join(["文" * 80] * 4)
-        prefix = f"/{mount}/{parent}/"
-        (t.data / mount).mkdir()
-        t.offline("rebuild-index")
+        prefix = f"/{parent}/"
         t.start()
         t.login_session()
         t.cli(t.a, "login", t.endpoint)
-        t.make_folders(f"/{mount}/{parent}")
+        t.make_folders(f"/{parent}")
         for length in (1024, 1025):
             with self.subTest(length=length):
                 leaf = "p" * (length - len(prefix.encode()) - 4) + ".zip"
@@ -338,7 +379,7 @@ class DiskPreparation(TestCase):
                 directory = raw_disk / selected
                 directory.mkdir(parents=True)
                 valid = length == 1024
-                command = [PREPARE, "prepare", raw_disk, "--mount-name", mount, "--bundle", selected]
+                command = [PREPARE, "prepare", raw_disk, "--bundle", selected]
                 traced = not valid and tracing_available()
                 if traced:
                     raw = raw_disk / "A/large.raw"
@@ -352,12 +393,12 @@ class DiskPreparation(TestCase):
                 if traced:
                     self.assertFalse(any(f"<{raw}>" in call for call in trace.read_text().splitlines()),
                                      "prepare read an unrelated payload before rejecting the selected path")
-                self.assertEqual((raw_disk / ".zxs/disk.toml").exists(), valid)
+                self.assertEqual((raw_disk / ".zxs/originals").exists(), valid)
                 if valid:
                     self.assertTrue((raw_disk / relative / "v000001" / leaf).is_file())
                 else:
                     self.assertTrue(directory.is_dir())
-                folder = f"/{mount}/{relative}"
+                folder = f"/{relative}"
                 self.assertEqual(len(folder.encode()), length)
                 t.http("POST", "/folders", 201 if valid else 400, {"folder": folder})
                 t.cli(t.a, "mkdir", folder, expected=0 if valid else 2)

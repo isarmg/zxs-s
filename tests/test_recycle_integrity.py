@@ -11,6 +11,28 @@ class RecycleIntegrity(ServerCase):
         container = self.create("/disk1", name, name.encode(), tags=("original",))["container"]
         return self.zxs.http("DELETE", f"/containers/{container['container_id']}", 200)[0]
 
+    def test_failed_purge_keeps_the_detached_archive_until_the_index_recovers(self):
+        t = self.zxs
+        entry = self.archive("receipt.txt")
+        rid = entry["recycle"]["recycle_id"]
+        admin = t.data / ".zxs"
+        with open_database(admin / "index.sqlite") as db:
+            db.execute("CREATE TRIGGER refuse_purge BEFORE DELETE ON recycle_bin "
+                       "BEGIN SELECT RAISE(ABORT, 'injected index failure'); END")
+        t.http("DELETE", f"/recycle/{rid}", 500)
+        self.assertFalse(t.archived(entry).exists())
+        marker, = (admin / "inflight").glob("*.dirty")
+        retired = admin / "staging" / marker.stem
+        self.assertEqual((retired / "receipt.txt/v000001/receipt.txt").read_bytes(), b"receipt.txt")
+        t.stop()
+        with open_database(admin / "index.sqlite") as db:
+            db.execute("DROP TRIGGER refuse_purge")
+        t.start()
+        t.login_session()
+        self.assertFalse(retired.exists())
+        self.assertFalse(marker.exists())
+        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
+
     def test_archive_identity_comes_from_the_columns_for_listing_and_deletion(self):
         t = self.zxs
         a, b = self.archive("same.txt"), self.archive("same.txt")

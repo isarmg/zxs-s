@@ -61,7 +61,7 @@
 │   ├── vendor/                    # 服务端离线依赖（零压缩库、零 GUI 库）
 │   └── src/
 │       ├── main.rs                # 入口：serve | init | verify | rebuild-index | reset-password
-│       ├── domain/                # 强类型 ID、一级盘边界、UTF-8 路径与保留名校验、错误码（零 I/O）
+│       ├── domain/                # 强类型 ID、库内 UTF-8 路径与保留名校验、错误码（零 I/O）
 │       ├── store/                 # 路径布局、文件系统操作、事务恢复与 SQLite 索引
 │       ├── service/               # 上传发布、同盘移动、回收还原、认证与离线运维
 │       └── api/                   # axum HTTP/1.1 路由、鉴权与完整原件流
@@ -83,7 +83,7 @@
 
 | 子项目 | 核心直接依赖 | 关键限制 |
 | :--- | :--- | :--- |
-| **`zxs-server`** | `tokio`（`rt-multi-thread, macros, net, io-util, time, signal, sync`）、`axum`（`http1, json, query, tokio`）、`futures-core`、`rustix`（`fs`，`statvfs` 选盘）、`rusqlite`（`bundled`）、`blake3`（`rayon`）、`rayon`、`argon2`、`zeroize`、`base64`、`getrandom`、`serde`、`serde_json`、`serde_path_to_error`、`toml`、`thiserror`、`tracing`、`tracing-subscriber`（`fmt, ansi`）、`clap`（`derive, env`） | 禁止 `tokio/fs`、`tokio-util`、`futures-util`；所有磁盘流读写统一走 `spawn_blocking` + 同步 `std::fs::File`。 |
+| **`zxs-server`** | `tokio`（`rt-multi-thread, macros, net, io-util, time, signal, sync`）、`axum`（`http1, json, query, tokio`）、`futures-core`、`rustix`（`fs`，`openat2` 限制路径解析、`renameat2` 无覆盖改名）、`rusqlite`（`bundled`）、`blake3`（`rayon`）、`rayon`、`argon2`、`zeroize`、`base64`、`getrandom`、`serde`、`serde_json`、`serde_path_to_error`、`toml`、`thiserror`、`tracing`、`tracing-subscriber`（`fmt, ansi`）、`clap`（`derive, env`） | 禁止 `tokio/fs`、`tokio-util`、`futures-util`；所有磁盘流读写统一走 `spawn_blocking` + 同步 `std::fs::File`。 |
 | **`zxs-client`** | `ureq`（关闭默认 TLS）、`tiny_http`（仅 `zxs-cli ui` 本机回环）、`rustix`（Unix `fs`）+ `winsafe`（Windows `kernel`）、`rusqlite`（`bundled`）、`blake3`（`rayon`）、`rayon`、`zip`（关闭默认特性，启用 `deflate-flate2-zlib-rs`）、`ignore`、`base64`、`getrandom`、`serde`、`serde_json`、`thiserror`、`clap`（`derive, env`） | 零异步运行时、零 TLS 依赖；客户端对 `tiny_http 0.12.0` 保留一行连接调度修正（计算空闲线程时扣除已排队连接），由 `sync_vendor.py` 自动复写并计入客户端行数。 |
 
 **`sync_vendor.py` 统一剪裁规范**
@@ -103,7 +103,7 @@
 
 ### 3.2 并发与发布
 
-不同容器在不重叠的路径上独立处理。路径锁覆盖目标及相关子树，回收项按回收 ID 互斥。上传在暂存区接收并校验正文，发布时再核对预期路径和版本。SQLite 使用 WAL，索引写入各自的短事务。进程排他锁只用于协调服务与离线命令。
+不同容器在不重叠的路径上独立处理。路径锁覆盖目标及相关子树，回收项按回收 ID 互斥。上传在暂存区接收并校验正文，发布时再核对预期路径和版本。SQLite 使用 WAL，索引写入各自的短事务。服务、离线命令与原件转换共用库目录的进程排他锁。
 
 | 操作 | 文件系统处理 |
 | --- | --- |
@@ -111,7 +111,7 @@
 | 标签 | 校验预期标签后替换指针 |
 | 移动文件或目录 | 使用禁止覆盖的重命名；目录树移动后一次更新索引路径前缀 |
 | 回收、还原 | 校验全部保留版本的大小和 BLAKE3，再将原容器目录一次改名到归档或目标位置 |
-| 裁剪、彻底清除 | 先修改保留边界或移出正式回收区，提交索引后在资源锁外删除退役目录 |
+| 裁剪、彻底清除 | 先修改保留边界或移出正式回收区，提交索引后在资源锁外删除已移入 `.zxs/staging/` 的退役目录 |
 
 ### 3.3 启动与断电恢复
 
@@ -132,7 +132,7 @@
 | # | 接口 | 核心语义与状态码 |
 | :-: | :--- | :--- |
 | **1** | `POST /sessions`<br>`DELETE /sessions/current` | Argon2id 校验口令签发永不过期的 256-bit 内存 Bearer Token；主动登出销毁当前内存会话并清除本地保存的密码（重试遇 `401` 视为已登出）。 |
-| **2** | `POST /containers` | `Zxs-Params: { folder, name, tags? }` 要求指定库内的已有目录（含根目录）。接收正文前与发布前均核对父目录及目标空位。正文流式写入目标盘暂存，成功返回 `201` 和首版回执。 |
+| **2** | `POST /containers` | `Zxs-Params: { folder, name, tags? }` 要求指定库内的已有目录（含根目录）。接收正文前与发布前均核对父目录及目标空位。正文流式写入库内暂存，成功返回 `201` 和首版回执。 |
 | **3** | `POST /containers/{id}/versions` | 必填 `Zxs-Params: { expected_version, expected_path }`，流式发布 `latest_version + 1`。缺少任一字段返 `400`。完整原路径或预期版本不匹配返 `409`。 |
 | **4** | `PATCH /containers/{id}` | 路径修改传 `folder`、`name` 中的一项或两项，并携带 `expected_path`（含文件名的完整原路径）。标签修改同时传 `expected_tags`（编辑时的集合）和 `tags`（期望集合）。集合比较忽略顺序及重复值，已被修改时返回 `409 tags_changed`。缺少相应前置条件或混用标签和路径字段返回 `400`。无实际变化返回原摘要；移动和改名保留 ID 和更新时间。 |
 | **5** | `GET /containers`<br>`GET /containers/{id}` | • 列表分页：`?folder=&recursive=&tag=&q=&cursor=&limit=` 按 `(folder, name, id)` 升序返 `{ containers, next_cursor }`（`folder` 默认精确筛选，`/` 返回根目录下的容器；配 `recursive=true` 含子树；省略则跨全盘检索；名称查询按原始拼写区分大小写；摘要含 `latest_blake3` 不含 `size`；翻页改名重复 ID 时前端以新项替换旧行）。<br>• 批量核对：`?ids=<id1>,<id2>`（单独使用，最多 100 个，缺项省略，返回顺序未指定）。<br>• 详情：返回容器与升序 `versions`（含各版 `size` 与 `blake3`）。 |
@@ -228,7 +228,7 @@
 | **色彩与主题** | 桌面和磁盘准备工具采用统一的冷灰画布、钴蓝主色和原生深浅色适配。色值集中在主题中，分别定义实心主色 `--accent`、文字主色 `--accent-text`、主色弱底 `--accent-soft` 与状态色。桌面网页的操作按钮常态透明无边框，主要操作用钴蓝色加粗文字，危险操作用警示色。磁盘准备工具的实心主按钮使用白色前景。普通文件和磁盘用中性图标，目录和可识别的目录包用主色图标。 |
 | **排版与网格** | 系统无衬线 + 等宽字体栈；严格 **6 级字阶 × 3 字重（`400/500/600`）**；桌面主区域的路径、工具栏、表头和列表统一使用正文字号；**4px / 8px** 间距网格与同心圆角（`12 / 8 / 6 / 5px`）；版本、大小（`KiB/MiB/GiB`）、时间（`YYYY-MM-DD HH:mm`）启用 `tabular-nums`。 |
 | **图标与反馈** | 禁用 Unicode 杂项符（桌面用 `16×16` `1.5px` 内联 SVG）；禁用 `window.confirm`/`alert`；每视觉域最多 1 个主按钮；桌面传输进度位于左侧栏连接区上方，首行显示百分比与速率，次行显示已传输量与总量。强制颜色模式下沿用系统颜色。普通提示在连接区下方。 |
-| **列表与交互** | 列表零缩略图且仅展 `GET /containers` 字段（`size` 在历史版本显示）；文件行操作列提供移动/改名与回收（回收弹窗示完整路径）；目录浏览与全盘搜索解耦（根 `"/"` 展示一级磁盘图标并隐藏改名/删除，删非空目录弹窗提示进回收站）；已识别目录包使用完整 `.zip` 名；显式警示非法 `.zxsignore`、符号链接、`missing` 与 `404` 追踪项并提供一键处置；桌面支持 `/`, `↑/↓`, `Enter`, `Backspace`, `Esc` 键盘流。顶栏显示路径和操作，页面名称由导航标识并供读屏软件读取。文件详情栏显示历史和逐版恢复入口；两版起提供「裁剪历史」，支持按首保留版或保留版数计算，确认时列出永久删除及保留范围。详情栏与侧边导航等宽并占据第三列。 |
+| **列表与交互** | 列表零缩略图且仅展 `GET /containers` 字段（`size` 在历史版本显示）；文件行操作列提供移动/改名与回收（回收弹窗示完整路径）；目录浏览与全盘搜索解耦（根 `"/"` 展示库内文件与普通目录，顶层目录支持改名和删除，删非空目录弹窗提示进回收站）；已识别目录包使用完整 `.zip` 名；显式警示非法 `.zxsignore`、符号链接、`missing` 与 `404` 追踪项并提供一键处置；桌面支持 `/`, `↑/↓`, `Enter`, `Backspace`, `Esc` 键盘流。顶栏显示路径和操作，页面名称由导航标识并供读屏软件读取。文件详情栏显示历史和逐版恢复入口；两版起提供「裁剪历史」，支持按首保留版或保留版数计算，确认时列出永久删除及保留范围。详情栏与侧边导航等宽并占据第三列。 |
 
 ---
 
@@ -236,7 +236,7 @@
 
 ### 6.1 库管理
 
-`init`、`serve`、`reset-password`、`verify` 和 `rebuild-index` 均针对同一个库目录。`init` 可以直接初始化空库，原件准备工具是可选的。命令用法见 [运维与协议手册](docs/manual.md)。
+`init`、`serve`、`reset-password`、`verify` 和 `rebuild-index` 均针对同一个库目录。`init` 可直接创建空库，也可接入已转换的原件。初始化只枚举一次正式目录树，索引构建成功后才发布配置。修复有误的版本记录后可在原目录重试。命令用法见 [运维与协议手册](docs/manual.md)。
 
 ### 6.2 现有原件
 
@@ -261,7 +261,7 @@
 
 ### 7.3 强类型、静态门禁与资源边界
 
-* **强类型与严格反序列化**：入口立即解析为 `ContainerId`、`DiskName`、`FolderPath`、`FileName`、`VersionNum`、`Blake3Hash`；状态机用互斥 `enum`；所有 JSON/TOML 输入结构体标 `#[serde(deny_unknown_fields)]`。
+* **强类型与严格反序列化**：入口立即解析为 `ContainerId`、`FolderPath`、`FileName`、`VersionNum`、`Blake3Hash`；状态机用互斥 `enum`；所有 JSON/TOML 输入结构体标 `#[serde(deny_unknown_fields)]`。
 * **编译静态门禁**：根 `Cargo.toml` 固化 `unsafe_code = "forbid"`，`deny` 全部 `unwrap_used`、`expect_used`、`panic`、`todo`、`dbg_macro`；CI 开启 `-D clippy::pedantic -D warnings`；错误链统一用 `thiserror`。
 * **守卫与锁序**。临时目录由 `StageGuard`、`TempDir` 或 `DropGuard` 管理。追加上传按容器 ID 登记在途写入，裁剪在相同容器锁下检查登记。发布阶段一次取得所需资源，再进行磁盘切换和 SQLite 写事务。分页查询按当页已提交的索引读取。下载只在定位并打开原件期间持锁，版本主键与元数据一致时才打开对应原件，传输正文时沿用已打开的句柄。
 * **有界内存**。服务端正文按每块至多 **`2 MiB`** 流式读写，已知短文件按大小缩减缓冲。下载只复用下游已释放的缓冲。每份元数据文件（含单份 `<tx_id>.dirty`）的读写上限为 **`1 MiB`**。容器 `PATCH` 的 JSON 请求体上限为 **`2 MiB`**，可同时提交原标签和期望标签。

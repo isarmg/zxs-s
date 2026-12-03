@@ -89,12 +89,7 @@ impl Local {
         let action: Action = serde_json::from_slice(&body)?;
         match action {
             Action::Scan { root, within } => json(&disk::scan(&root, &within)?),
-            Action::Init { root, kind } => json(&disk::init(&root, kind)?),
-            Action::Prepare {
-                root,
-                mount_name,
-                bundle,
-            } => json(&disk::prepare(&root, mount_name.as_deref(), &bundle)?),
+            Action::Prepare { root, bundle } => json(&disk::prepare(&root, &bundle)?),
             Action::Resume { root } => json(&disk::resume(&root)?),
         }
     }
@@ -103,22 +98,9 @@ impl Local {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
-    Scan {
-        root: PathBuf,
-        within: String,
-    },
-    Init {
-        root: PathBuf,
-        kind: disk::DiskKind,
-    },
-    Prepare {
-        root: PathBuf,
-        mount_name: Option<String>,
-        bundle: Vec<String>,
-    },
-    Resume {
-        root: PathBuf,
-    },
+    Scan { root: PathBuf, within: String },
+    Prepare { root: PathBuf, bundle: Vec<String> },
+    Resume { root: PathBuf },
 }
 
 fn json(value: &impl Serialize) -> Result<Reply> {

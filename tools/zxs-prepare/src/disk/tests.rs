@@ -7,7 +7,7 @@ use std::{
 use serde_json::Value;
 use zip::{System, ZipArchive, read::HasZipMetadata};
 
-use super::{Disk, DiskKind, Pending, Status, init, prepare, resume, scan};
+use super::{Disk, Pending, Status, prepare, resume, scan};
 use crate::{Result, build, bundle, identifier, invalid, paths};
 
 struct Fixture(PathBuf);
@@ -23,24 +23,17 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         #[cfg(windows)]
-        let _ = super::remove_readonly(&self.0);
+        let _ = super::clean_stage(&self.0);
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
 #[test]
-fn empty_disks_get_distinct_identities_without_replacing_an_existing_marker() -> Result<()> {
-    let data = Fixture::new()?;
-    let recycle = Fixture::new()?;
-    assert!(matches!(scan(&data.0, "")?.status, Status::Empty));
-    let first = init(&data.0, DiskKind::Data)?;
-    let second = init(&recycle.0, DiskKind::Recycle)?;
-    assert_ne!(first.disk_id, second.disk_id);
-    let marker = recycle.0.join(".zxs/disk.toml");
-    let contents = fs::read_to_string(&marker)?;
-    assert!(contents.contains("kind = \"recycle\""));
-    assert!(init(&recycle.0, DiskKind::Data).is_err());
-    assert_eq!(contents, fs::read_to_string(&marker)?);
+fn empty_library_is_left_for_server_initialization() -> Result<()> {
+    let disk = Fixture::new()?;
+    assert!(matches!(scan(&disk.0, "")?.status, Status::Empty));
+    assert!(prepare(&disk.0, &[]).is_err());
+    assert!(!disk.0.join(paths::SYSTEM).exists());
     Ok(())
 }
 
@@ -52,16 +45,10 @@ fn disk_path_encoding_is_rejected_before_writing() -> Result<()> {
     let fixture = Fixture::new()?;
     let legacy = fixture.0.join(OsStr::from_bytes(b"legacy-\xe9"));
     let data = legacy.join("data");
-    let recycle = legacy.join("recycle");
     fs::create_dir_all(&data)?;
-    fs::create_dir(&recycle)?;
     fs::write(data.join("notes.txt"), b"original")?;
 
-    for result in [
-        scan(&data, "").map(|_| ()),
-        prepare(&data, None, &[]).map(|_| ()),
-        init(&recycle, DiskKind::Recycle).map(|_| ()),
-    ] {
+    for result in [scan(&data, "").map(|_| ()), prepare(&data, &[]).map(|_| ())] {
         let error = result
             .err()
             .ok_or_else(|| invalid("预期拒绝非 UTF-8 的磁盘挂载路径"))?;
@@ -69,16 +56,12 @@ fn disk_path_encoding_is_rejected_before_writing() -> Result<()> {
     }
     assert_eq!(fs::read(data.join("notes.txt"))?, b"original");
     assert!(!data.join(paths::SYSTEM).exists());
-    assert!(!recycle.join(paths::SYSTEM).exists());
 
     let usable = fixture.0.join("legacy");
     fs::rename(legacy, &usable)?;
     let data = usable.join("data");
-    let recycle = usable.join("recycle");
-    assert_eq!(prepare(&data, None, &[])?.containers, 1);
-    assert_eq!(init(&recycle, DiskKind::Recycle)?.containers, 0);
+    assert_eq!(prepare(&data, &[])?.containers, 1);
     assert!(matches!(scan(&data, "")?.status, Status::Prepared));
-    assert!(matches!(scan(&recycle, "")?.status, Status::Prepared));
     assert_eq!(
         fs::read(data.join(".zxs/originals/notes.txt"))?,
         b"original"
@@ -92,9 +75,9 @@ fn directories_inside_a_prepared_disk_cannot_be_new_disk_roots() -> Result<()> {
     let disk = fixture.0.join("disk1");
     fs::create_dir(fixture.0.join("lost+found"))?;
     fs::create_dir(&disk)?;
-    init(&disk, DiskKind::Data)?;
-    let marker = disk.join(".zxs/disk.toml");
-    let identity = fs::read(&marker)?;
+    fs::create_dir(disk.join(".zxs"))?;
+    let config = disk.join(".zxs/config.toml");
+    fs::write(&config, b"existing library")?;
 
     let folder = disk.join("Tax/2025");
     let container = disk.join("note.txt");
@@ -105,18 +88,17 @@ fn directories_inside_a_prepared_disk_cannot_be_new_disk_roots() -> Result<()> {
     for nested in [&folder, &version] {
         for result in [
             scan(nested, "").map(|_| ()),
-            init(nested, DiskKind::Data).map(|_| ()),
-            prepare(nested, None, &[]).map(|_| ()),
+            prepare(nested, &[]).map(|_| ()),
         ] {
             let error = result
                 .err()
                 .ok_or_else(|| invalid("预期拒绝磁盘内部目录"))?;
-            assert!(error.to_string().contains("所选目录位于已准备磁盘内"));
+            assert!(error.to_string().contains("所选目录位于已有文件库内"));
         }
         assert!(!nested.join(paths::SYSTEM).exists());
     }
     assert!(matches!(scan(&disk, "")?.status, Status::Prepared));
-    assert_eq!(fs::read(marker)?, identity);
+    assert_eq!(fs::read(config)?, b"existing library");
     Ok(())
 }
 
@@ -134,7 +116,7 @@ fn mixed_input_creates_v1_containers_and_client_readable_bundles() -> Result<()>
     fs::write(root.join("Docs/相册.ZIP/Cafe\u{301}.txt"), "also ignored")?;
     fs::write(root.join("Docs/相册.ZIP/照片.jpg"), b"photo")?;
     fs::write(root.join("single.zip"), b"original")?;
-    let result = prepare(root, None, &["Docs/相册.ZIP".into(), "single.zip".into()])?;
+    let result = prepare(root, &["Docs/相册.ZIP".into(), "single.zip".into()])?;
     assert_eq!(result.containers, 4);
     assert!(root.join("Docs/空/.zxsignore").is_dir());
     assert_eq!(
@@ -181,13 +163,8 @@ fn mixed_input_creates_v1_containers_and_client_readable_bundles() -> Result<()>
         "保留在备份"
     );
     assert!(matches!(scan(root, "")?.status, Status::Prepared));
-    let marker = root.join(".zxs/disk.toml");
-    let identity = fs::read(&marker)?;
-    let error = init(root, DiskKind::Data)
-        .err()
-        .ok_or_else(|| invalid("预期拒绝重新初始化已有数据的准备盘"))?;
-    assert!(error.to_string().contains("已准备"));
-    assert_eq!(fs::read(marker)?, identity);
+    assert!(prepare(root, &[]).is_err());
+    assert!(result.originals.is_dir());
     Ok(())
 }
 
@@ -208,12 +185,12 @@ fn bundle_skips_only_explicitly_ignored_non_utf8_names() -> Result<()> {
     let selected = ["Photos".into()];
 
     let rejects = |bundles: &[String]| -> Result<()> {
-        let error = prepare(root, None, bundles)
+        let error = prepare(root, bundles)
             .err()
             .ok_or_else(|| invalid("预期拒绝非 UTF-8 名称"))?;
         assert!(error.to_string().contains("非 UTF-8"));
         assert_eq!(fs::read(&temporary)?, b"local only");
-        assert!(!root.join(".zxs/disk.toml").exists());
+        assert!(!root.join(".zxs/originals").exists());
         assert!(!root.join(".zxs/prepare/tree").exists());
         Ok(())
     };
@@ -221,7 +198,7 @@ fn bundle_skips_only_explicitly_ignored_non_utf8_names() -> Result<()> {
     fs::write(photos.join(".zxsignore"), b"cache/*.tmp\n")?;
     rejects(&[])?;
 
-    assert_eq!(prepare(root, None, &selected)?.containers, 1);
+    assert_eq!(prepare(root, &selected)?.containers, 1);
     let mut archive = ZipArchive::new(File::open(root.join("Photos.zip/v000001/Photos.zip"))?)?;
     assert_eq!(archive.len(), 3);
     assert_eq!(archive.by_index(0)?.name(), ".zxsignore");
@@ -247,7 +224,7 @@ fn bundle_selection_distinguishes_case_sensitive_source_names() -> Result<()> {
         fs::create_dir_all(&source)?;
         fs::write(source.join("note.txt"), content)?;
     }
-    prepare(root, None, &[format!("{parent}/Album")])?;
+    prepare(root, &[format!("{parent}/Album")])?;
 
     let payload = root.join("が/Album.zip/v000001/Album.zip");
     let mut zip = ZipArchive::new(File::open(payload)?)?;
@@ -268,7 +245,7 @@ fn selected_path_spelling_is_checked_before_staging() -> Result<()> {
     fs::create_dir_all(disk.0.join("Photos/Trip"))?;
     fs::write(disk.0.join("ordinary.txt"), b"must not be staged")?;
     for selected in ["photos/Trip", "Photos/trip"] {
-        let error = crate::build::stage(&disk.0, &output.0, "disk1", &[selected.into()])
+        let error = crate::build::stage(&disk.0, &output.0, &[selected.into()])
             .err()
             .ok_or_else(|| crate::invalid("case alias was accepted"))?;
         assert!(error.to_string().contains(selected));
@@ -295,7 +272,7 @@ fn scan_does_not_list_bundle_paths_under_a_directory_alias() -> Result<()> {
         .map(|entry| entry.path)
         .collect::<Vec<_>>();
     assert_eq!(selected, ["Photos/Trip/notes.txt"]);
-    assert_eq!(prepare(root, None, &selected)?.containers, 1);
+    assert_eq!(prepare(root, &selected)?.containers, 1);
     Ok(())
 }
 
@@ -311,7 +288,7 @@ fn rejects_a_selected_symbolic_link_before_staging_other_files() -> Result<()> {
     fs::write(source.join("First/notes.txt"), b"original")?;
     std::os::unix::fs::symlink("../First/notes.txt", source.join("Last/link"))?;
 
-    let error = build::stage(&source, &stage, "disk1", &["Last/link".into()])
+    let error = build::stage(&source, &stage, &["Last/link".into()])
         .err()
         .ok_or_else(|| invalid("预期拒绝所选链接"))?;
     assert!(error.to_string().contains("Last/link"));
@@ -354,16 +331,12 @@ fn nested_scan_and_selection_accept_native_separators() -> Result<()> {
         "./Docs//Photos/",
     ] {
         assert!(scan(root, path).is_err(), "{path}");
-        assert!(prepare(root, None, &[path.into()]).is_err(), "{path}");
+        assert!(prepare(root, &[path.into()]).is_err(), "{path}");
     }
     assert!(scan(root, "Docs/Photos/image.jpg/").is_err());
-    assert!(prepare(root, None, &[".".into()]).is_err());
-    assert!(prepare(root, None, &["./note.txt/".into()]).is_err());
-    let report = prepare(
-        root,
-        None,
-        &[native, prefixed, format!(".{separator}note.txt")],
-    )?;
+    assert!(prepare(root, &[".".into()]).is_err());
+    assert!(prepare(root, &["./note.txt/".into()]).is_err());
+    let report = prepare(root, &[native, prefixed, format!(".{separator}note.txt")])?;
     assert_eq!(report.containers, 2);
     assert!(root.join("Docs/Photos.zip/v000001/Photos.zip").is_file());
     assert!(root.join("note.txt.zip/v000001/note.txt.zip").is_file());
@@ -391,11 +364,11 @@ fn name_whitelist_preserves_source_when_a_zip_member_is_rejected() -> Result<()>
     let invalid = archive.join("照片😀.txt");
     fs::write(&invalid, b"original")?;
     let selected = ["資料".into()];
-    assert!(prepare(&disk.0, Some("硬盘"), &selected).is_err());
+    assert!(prepare(&disk.0, &selected).is_err());
     assert_eq!(fs::read(&invalid)?, b"original");
-    assert!(!disk.0.join(".zxs/disk.toml").exists());
+    assert!(!disk.0.join(".zxs/originals").exists());
     fs::rename(invalid, archive.join("照片.txt"))?;
-    assert_eq!(prepare(&disk.0, Some("硬盘"), &selected)?.containers, 1);
+    assert_eq!(prepare(&disk.0, &selected)?.containers, 1);
     Ok(())
 }
 
@@ -405,13 +378,13 @@ fn output_collision_keeps_originals_in_their_locations() -> Result<()> {
     let file = disk.0.join("Album.zip");
     fs::create_dir(disk.0.join("Album"))?;
     fs::write(&file, b"existing ZIP")?;
-    let error = prepare(&disk.0, None, &["Album".into()])
+    let error = prepare(&disk.0, &["Album".into()])
         .err()
         .ok_or_else(|| invalid("预期名称冲突"))?;
     assert!(error.to_string().contains("输出名称冲突"));
     assert!(disk.0.join("Album").is_dir());
     assert_eq!(fs::read(file)?, b"existing ZIP");
-    assert!(!disk.0.join(".zxs/disk.toml").exists());
+    assert!(!disk.0.join(".zxs/originals").exists());
     assert!(!disk.0.join(".zxs/originals").exists());
     Ok(())
 }
@@ -439,13 +412,13 @@ fn invalid_bundle_selections_leave_staging_empty() -> Result<()> {
         (vec![".zxsignore".into()], "无法作为独立的 ZIP 成员"),
         (vec![long_name.clone()], oversized.as_str()),
     ] {
-        let error = build::stage(&source, &stage, "disk1", &selection)
+        let error = build::stage(&source, &stage, &selection)
             .err()
             .ok_or_else(|| invalid("预期拒绝所选路径"))?;
         assert!(error.to_string().contains(message));
         assert!(paths::entries(&stage, false)?.is_empty());
     }
-    build::stage(&source, &stage, "disk1", &[])?;
+    build::stage(&source, &stage, &[])?;
     assert_eq!(
         fs::read(stage.join(&long_name).join("v000001").join(long_name))?,
         b"normal long name"
@@ -466,7 +439,7 @@ fn only_the_exact_manifest_controls_bundle_members() -> Result<()> {
     fs::write(&alias, b"note.txt\n")?;
     fs::write(directory.join("note.txt"), b"keep")?;
     fs::write(directory.join("ignored.txt"), b"local")?;
-    prepare(&disk.0, None, &["Album".into()])?;
+    prepare(&disk.0, &["Album".into()])?;
     let mut zip = ZipArchive::new(File::open(disk.0.join("Album.zip/v000001/Album.zip"))?)?;
     assert_eq!(zip.by_index(0)?.name(), ".zxsignore");
     assert!(zip.by_name(".ZXSIGNORE").is_ok());
@@ -495,7 +468,7 @@ fn invalid_manifest_reports_its_source_path() -> Result<()> {
         (b"logs\\\n".as_slice(), "dangling"),
     ] {
         fs::write(&manifest, contents)?;
-        let error = prepare(root, None, &selected)
+        let error = prepare(root, &selected)
             .err()
             .ok_or_else(|| invalid("预期拒绝无效清单"))?
             .to_string();
@@ -507,7 +480,7 @@ fn invalid_manifest_reports_its_source_path() -> Result<()> {
     }
 
     fs::write(&manifest, b"")?;
-    assert_eq!(prepare(root, None, &selected)?.containers, 2);
+    assert_eq!(prepare(root, &selected)?.containers, 2);
     assert_eq!(
         fs::read(root.join(".zxs/originals/events/February/note.txt"))?,
         b"original"
@@ -525,17 +498,17 @@ fn manifest_limit_counts_bytes_before_decoding() -> Result<()> {
     contents.push('字');
     fs::write(&manifest, &contents)?;
     let selection = ["Album".into()];
-    let error = prepare(&disk.0, None, &selection)
+    let error = prepare(&disk.0, &selection)
         .err()
         .ok_or_else(|| invalid("预期拒绝超过 1 MiB 的清单"))?
         .to_string();
     assert!(error.contains(&manifest.canonicalize()?.display().to_string()));
     assert!(error.contains("超过 1 MiB"), "{error}");
-    assert!(!disk.0.join(".zxs/disk.toml").exists());
+    assert!(!disk.0.join(".zxs/originals").exists());
 
     contents.pop();
     fs::write(&manifest, &contents)?;
-    assert_eq!(prepare(&disk.0, None, &selection)?.containers, 1);
+    assert_eq!(prepare(&disk.0, &selection)?.containers, 1);
     let mut zip = ZipArchive::new(File::open(disk.0.join("Album.zip/v000001/Album.zip"))?)?;
     assert_eq!(zip.by_index(0)?.size(), 1024 * 1024);
     Ok(())
@@ -602,11 +575,9 @@ fn resume_finishes_a_partially_published_disk() -> Result<()> {
         let photos = root.join("Photos");
         fs::create_dir(&photos)?;
         fs::write(photos.join("b.txt"), b"beta")?;
-        fs::create_dir(disk.stage())?;
-        let tree = build::stage(root, &disk.stage(), "disk1", &[])?;
+        fs::create_dir_all(disk.stage())?;
+        let tree = build::stage(root, &disk.stage(), &[])?;
         let record = Pending {
-            kind: DiskKind::Data,
-            disk_id: identifier(None)?,
             originals: tree.originals,
             published: tree.published,
             containers: tree.containers,
@@ -614,12 +585,12 @@ fn resume_finishes_a_partially_published_disk() -> Result<()> {
         paths::write_json(&disk.pending(), &record)?;
         for attempt in [
             scan(&photos, "").map(|_| ()),
-            prepare(&photos, None, &["b.txt".into()]).map(|_| ()),
+            prepare(&photos, &["b.txt".into()]).map(|_| ()),
         ] {
             let error = attempt
                 .err()
                 .ok_or_else(|| invalid("预期待完成准备的磁盘拒绝嵌套准备"))?;
-            assert!(error.to_string().contains("位于待完成准备的磁盘内"));
+            assert!(error.to_string().contains("位于已有文件库内"));
         }
         assert!(!photos.join(paths::SYSTEM).exists());
         let originals = root.join(".zxs/originals");
@@ -635,13 +606,13 @@ fn resume_finishes_a_partially_published_disk() -> Result<()> {
         }
         drop(lock);
         assert!(matches!(scan(root, "")?.status, Status::Pending));
-        let error = init(root, DiskKind::Data)
+        let error = prepare(root, &[])
             .err()
             .ok_or_else(|| invalid("预期待完成准备不接受重新初始化"))?;
         assert!(error.to_string().contains("请使用 resume"));
         assert!(disk.pending().is_file());
         let result = resume(root)?;
-        assert_eq!(result.disk_id, record.disk_id);
+        assert_eq!(result.containers, record.containers);
         assert_eq!(fs::read(root.join("a.txt/v000001/a.txt"))?, b"alpha");
         assert_eq!(fs::read(photos.join("b.txt/v000001/b.txt"))?, b"beta");
         assert_eq!(fs::read(originals.join("a.txt"))?, b"alpha");
@@ -659,13 +630,11 @@ fn resume_checks_staged_output_before_relocating_sources() -> Result<()> {
     let lock = disk.lock()?;
     fs::write(root.join("note.txt"), b"original")?;
     fs::create_dir(root.join("Photos"))?;
-    fs::create_dir(disk.stage())?;
-    let tree = build::stage(root, &disk.stage(), "disk1", &[])?;
+    fs::create_dir_all(disk.stage())?;
+    let tree = build::stage(root, &disk.stage(), &[])?;
     paths::write_json(
         &disk.pending(),
         &Pending {
-            kind: DiskKind::Data,
-            disk_id: identifier(None)?,
             originals: tree.originals,
             published: tree.published,
             containers: tree.containers,
@@ -683,7 +652,6 @@ fn resume_checks_staged_output_before_relocating_sources() -> Result<()> {
     let unexpected = disk.stage().join("extra");
     fs::create_dir(&unexpected)?;
     assert!(resume(root).is_err());
-    assert!(!disk.marker().exists());
     assert!(!root.join(".zxs/originals").exists());
 
     fs::remove_dir(unexpected)?;
@@ -704,13 +672,11 @@ fn resume_checks_all_root_entries_before_relocating_sources() -> Result<()> {
     fs::create_dir(root.join("Album"))?;
     fs::write(root.join("Album/photo.txt"), b"photo")?;
     fs::write(root.join("note.txt"), b"note")?;
-    fs::create_dir(disk.stage())?;
-    let tree = build::stage(root, &disk.stage(), "disk1", &["Album".into()])?;
+    fs::create_dir_all(disk.stage())?;
+    let tree = build::stage(root, &disk.stage(), &["Album".into()])?;
     paths::write_json(
         &disk.pending(),
         &Pending {
-            kind: DiskKind::Data,
-            disk_id: identifier(None)?,
             originals: tree.originals,
             published: tree.published,
             containers: tree.containers,
@@ -729,7 +695,6 @@ fn resume_checks_all_root_entries_before_relocating_sources() -> Result<()> {
         assert_eq!(fs::read(root.join("Album/photo.txt"))?, b"photo");
         assert_eq!(fs::read(root.join("note.txt"))?, b"note");
         assert!(!root.join(".zxs/originals").exists());
-        assert!(!disk.marker().exists());
         assert!(disk.pending().is_file());
         assert!(disk.stage().join("Album.zip").is_dir());
         fs::remove_file(extra)?;
@@ -744,60 +709,28 @@ fn resume_checks_all_root_entries_before_relocating_sources() -> Result<()> {
 }
 
 #[test]
-fn empty_disk_resume_keeps_an_unexpected_stage_or_backup_and_withholds_identity() -> Result<()> {
-    let fixture = Fixture::new()?;
-    let disk = Disk::read(&fixture.0)?;
-    let lock = disk.lock()?;
-    let record = Pending {
-        kind: DiskKind::Recycle,
-        disk_id: identifier(None)?,
-        originals: vec![],
-        published: vec![],
-        containers: 0,
-    };
-    paths::write_json(&disk.pending(), &record)?;
-    drop(lock);
-    for directory in [disk.stage(), disk.system.join("originals")] {
-        fs::create_dir(&directory)?;
-        let extra = directory.join("notes.txt");
-        fs::write(&extra, b"keep these bytes")?;
-        assert!(resume(&disk.root).is_err());
-        assert!(!disk.marker().exists());
-        assert!(disk.pending().is_file());
-        assert_eq!(fs::read(&extra)?, b"keep these bytes");
-        fs::remove_file(extra)?;
-        fs::remove_dir(directory)?;
-    }
-    assert_eq!(resume(&disk.root)?.disk_id, record.disk_id);
-    Ok(())
-}
-
-#[test]
 fn invalid_prepare_plans_do_not_move_the_first_source() -> Result<()> {
     let fixture = Fixture::new()?;
     let disk = Disk::read(&fixture.0)?;
     let lock = disk.lock()?;
     let name = "notes.txt";
     fs::write(disk.root.join(name), b"original")?;
-    fs::create_dir(disk.stage())?;
+    fs::create_dir_all(disk.stage())?;
     fs::create_dir(disk.stage().join(name))?;
     drop(lock);
-    for (kind, sources, outputs) in [
-        (DiskKind::Data, vec![name], vec![]),
-        (DiskKind::Data, vec![name, name], vec![name, name]),
-        (DiskKind::Data, vec![name], vec!["other.txt"]),
-        (DiskKind::Recycle, vec![name], vec![name]),
+    for (sources, outputs) in [
+        (vec![name], vec![]),
+        (vec![name, name], vec![name, name]),
+        (vec![name], vec!["other.txt"]),
+        (vec![], vec![]),
     ] {
         let record = Pending {
-            kind,
-            disk_id: identifier(None)?,
             originals: sources.into_iter().map(str::to_owned).collect(),
             published: outputs.into_iter().map(str::to_owned).collect(),
             containers: 1,
         };
         paths::write_json(&disk.pending(), &record)?;
         assert!(resume(&disk.root).is_err());
-        assert!(!disk.marker().exists());
         assert!(!disk.system.join("originals").exists());
         assert_eq!(fs::read(disk.root.join(name))?, b"original");
         assert!(disk.stage().join(name).is_dir());
@@ -807,18 +740,16 @@ fn invalid_prepare_plans_do_not_move_the_first_source() -> Result<()> {
 }
 
 #[test]
-fn resume_cleans_a_published_disk_after_server_changes() -> Result<()> {
+fn resume_refuses_an_initialized_library() -> Result<()> {
     let fixture = Fixture::new()?;
     let root = &fixture.0;
     fs::write(root.join("notes.txt"), "original")?;
-    let report = prepare(root, None, &[])?;
+    prepare(root, &[])?;
     let disk = Disk::read(root)?;
-    fs::create_dir(disk.stage())?;
+    fs::create_dir_all(disk.stage())?;
     paths::write_json(
         &disk.pending(),
         &Pending {
-            kind: DiskKind::Data,
-            disk_id: report.disk_id.clone(),
             originals: vec!["notes.txt".into()],
             published: vec!["notes.txt".into()],
             containers: 1,
@@ -827,10 +758,9 @@ fn resume_cleans_a_published_disk_after_server_changes() -> Result<()> {
     fs::rename(root.join("notes.txt"), root.join("renamed.txt"))?;
     fs::create_dir(root.join("July"))?;
 
-    assert_eq!(resume(root)?.disk_id, report.disk_id);
-    assert!(matches!(scan(root, "")?.status, Status::Prepared));
-    assert!(!disk.stage().exists());
-    assert!(!disk.pending().exists());
+    fs::write(disk.system.join("config.toml"), b"initialized")?;
+    assert!(resume(root).is_err());
+    assert!(disk.pending().is_file());
     assert!(root.join("July").is_dir());
     assert_eq!(
         fs::read_to_string(root.join("renamed.txt/v000001/notes.txt"))?,
@@ -841,4 +771,12 @@ fn resume_cleans_a_published_disk_after_server_changes() -> Result<()> {
         "original"
     );
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn preparation_refuses_to_descend_into_another_mount() {
+    assert!(
+        matches!(paths::inspect(std::path::Path::new("/proc")), Err(error) if error.to_string().contains("嵌套挂载 /proc"))
+    );
 }
