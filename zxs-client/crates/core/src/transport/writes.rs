@@ -259,10 +259,18 @@ impl Remote {
     /// Returns an error if the history changed or the operation cannot be confirmed.
     pub fn prune(&self, id: &ContainerId, prune: &Prune) -> Result<()> {
         let path = format!("/containers/{id}/prune");
-        let receipt = self.send_change(Method::POST, &path, Some(prune))?;
+        let receipt = self.send_change_until_response(
+            Method::POST,
+            &path,
+            Some(prune),
+            Some(Duration::from_secs(60)),
+        )?;
         (receipt.status() == ureq::http::StatusCode::NO_CONTENT)
             .then_some(())
-            .ok_or_else(|| invalid("服务器未确认裁剪历史"))
+            .ok_or_else(|| Error::Remote {
+                status: 502,
+                message: "服务器未确认裁剪历史".into(),
+            })
     }
 
     pub(super) fn send_change<P: Serialize>(
@@ -271,12 +279,22 @@ impl Remote {
         path: &str,
         value: Option<&P>,
     ) -> Result<Response<Body>> {
+        self.send_change_until_response(method, path, value, None)
+    }
+
+    fn send_change_until_response<P: Serialize>(
+        &self,
+        method: Method,
+        path: &str,
+        value: Option<&P>,
+        timeout: Option<Duration>,
+    ) -> Result<Response<Body>> {
         let encoded = value.map(serde_json::to_vec).transpose()?;
         self.authorized(method, path, |mut request| {
             if encoded.is_some() {
                 request = request.header("content-type", "application/json");
             }
-            self.send_write(request, encoded.as_deref().unwrap_or_default(), None)
+            self.send_write(request, encoded.as_deref().unwrap_or_default(), timeout)
         })
         .and_then(checked)
     }

@@ -254,7 +254,7 @@ fn dirty_restart_rejects_a_gap_or_an_incomplete_version() -> Result<()> {
 }
 
 #[test]
-fn prune_intent_finishes_a_partial_detach_without_rewriting_container_metadata() -> Result<()> {
+fn restart_keeps_the_completed_prune_prefix_and_leaves_remaining_versions() -> Result<()> {
     let r = TestDir::create()?;
     let store = r.store()?;
     let mut c = c(5, "/disk1", "archive.zip")?;
@@ -285,9 +285,9 @@ fn prune_intent_finishes_a_partial_detach_without_rewriting_container_metadata()
     let d = state.detail(&c.id)?;
     assert_eq!(
         d.versions.iter().map(|v| v.number).collect::<Vec<_>>(),
-        [num(3)?]
+        [num(2)?, num(3)?]
     );
-    assert!(!retired.exists() && !Layout::version(&path, num(2)?).exists());
+    assert!(!retired.exists() && second.is_dir());
     assert!(!store.dirty_path(&op).exists());
     Ok(())
 }

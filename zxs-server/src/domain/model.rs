@@ -279,11 +279,6 @@ pub enum Change {
 #[serde(rename_all = "snake_case")]
 pub enum Pending {
     Path(FolderPath),
-    Prune {
-        path: FolderPath,
-        container_id: ContainerId,
-        retired: std::ops::Range<VersionNum>,
-    },
     Archive(RecycleId),
     Transfer(FolderPath, RecycleId),
 }
@@ -293,15 +288,11 @@ impl Change {
         let location = |c: &Container| c.folder.child(&c.name);
         Ok(match self {
             Self::Publish { commit } => Pending::Path(location(&commit.container)?),
-            Self::Patch { previous, .. } => Pending::Path(location(previous)?),
-            Self::Prune {
-                container,
-                retired_versions,
-            } => Pending::Prune {
-                path: location(container)?,
-                container_id: container.id.clone(),
-                retired: retired_versions.clone(),
-            },
+            Self::Patch { previous, .. }
+            | Self::Prune {
+                container: previous,
+                ..
+            } => Pending::Path(location(previous)?),
             Self::CreateFolder { folder }
             | Self::DeleteFolder { folder }
             | Self::MoveFolder { from: folder, .. } => Pending::Path(folder.clone()),

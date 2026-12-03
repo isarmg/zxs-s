@@ -6,7 +6,7 @@ digraph single_disk {
     edge [color="#536777", arrowsize=.7, fontname="Noto Sans CJK SC", fontsize=10];
     boot [shape=oval, label="启动服务"];
     pending [shape=diamond, label="有 .dirty 标记？"];
-    recovery [fillcolor="#fff1df", label="同步文件系统，完成待恢复的裁剪\n处理事务留下的空回收目录"];
+    recovery [fillcolor="#fff1df", label="同步文件系统\n处理事务留下的空回收目录"];
     scan [label="扫描正式目录和回收站\n建立内存 SQLite 索引并清理暂存"];
     start [shape=oval, label="开始监听并接收 HTTP 请求"];
     session [shape=diamond, label="登录请求？"];
@@ -25,8 +25,8 @@ digraph single_disk {
     locks [label="取得操作涉及的容器、路径或回收项锁"];
     check [shape=diamond, label="前置条件满足？\n请求的预期路径、版本或标签\n移动目标空位"];
     refused [shape=oval, label="返回错误并释放资源"];
-    marker [label="持久化本事务的 .dirty 标记\n裁剪记录容器 ID 与要移除的版本区间"];
-    disk [label="更新正式文件并刷盘\n上传、移动、回收、还原通过 rename 发布\n标签替换容器 .zxs，裁剪将旧版移入暂存"];
+    marker [label="持久化本事务的 .dirty 标记"];
+    disk [label="更新正式文件并刷盘\n上传、移动、回收、还原通过 rename 发布\n标签替换容器 .zxs，裁剪逐版移出并刷盘"];
     index [label="提交内存 SQLite 事务，移除 .dirty\n释放资源锁，从 staging 清理退役文件"];
     ok [shape=oval, label="返回操作回执"];
     boot -> pending;

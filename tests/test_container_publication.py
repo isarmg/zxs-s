@@ -123,11 +123,11 @@ class ContainerPublication(ServerCase):
         self.assertEqual(self.payload(cid, 2), (name + " v2").encode())
 
     @contextmanager
-    def crash_after_sync(self, directory, method, path, body=None):
+    def crash_after_sync(self, directory, method, path, body=None, status=200):
         t = self.zxs
         listener = self.watch_sync(directory)
         with ThreadPoolExecutor(1) as pool:
-            request = pool.submit(t.http, method, path, 200, body)
+            request = pool.submit(t.http, method, path, status, body)
             with self.at_sync(listener):
                 yield
                 t.stop(crash=True)
@@ -167,6 +167,26 @@ class ContainerPublication(ServerCase):
                 self.assertFalse(purge.done())
             self.assertEqual(restore.result(timeout=5)[0]["container_id"], cid)
             self.assertEqual(purge.result(timeout=5)[0]["code"], "not_found")
+
+    def test_interrupted_prune_leaves_a_contiguous_history_until_explicit_retry(self):
+        t = self.zxs
+        folder, name = "/disk1/history", "notes.txt"
+        cid, _ = self.history_file(folder, name)
+        third = self.append(cid, 2, b"v3")["version"]
+        container = t.data / "disk1/history" / name
+        route = f"/containers/{cid}/prune"
+        first = {"first_retained_version": 3, "expected_latest_version": 3, "expected_first_retained_version": 1}
+        with self.crash_after_sync(container, "POST", route, first, status=204):
+            self.assertFalse((container / "v000001").exists())
+            self.assertTrue((container / "v000002").is_dir())
+        self.assertEqual([version["version"] for version in self.detail(cid)["versions"]], [2, 3])
+        self.assertEqual(self.payload(cid, 2), b"notes.txt v2")
+        self.assertEqual(list((t.data / ".zxs/staging").iterdir()), [])
+        error, _ = t.http("POST", route, 409, first)
+        self.assertEqual(error["reason"], "version_changed")
+        t.http("POST", route, 204, first | {"expected_first_retained_version": 2})
+        self.assertEqual(self.detail(cid)["versions"], [third])
+        self.assertEqual(self.payload(cid, 3), b"v3")
 
     def test_interrupted_recycle_recovers_archived_history(self):
         t = self.zxs

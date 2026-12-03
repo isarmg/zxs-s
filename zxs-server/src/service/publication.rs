@@ -13,13 +13,7 @@ pub(super) fn recover(store: &Store) -> Result<Vec<Pending>> {
         sync(&store.paths.inflight())?;
         store.sync_filesystem()?;
     }
-    pending
-        .into_iter()
-        .map(|(tx, operation)| {
-            store.resume_prune(&tx, &operation)?;
-            Ok(operation)
-        })
-        .collect()
+    Ok(pending)
 }
 
 impl State {

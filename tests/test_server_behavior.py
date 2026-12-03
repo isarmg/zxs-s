@@ -1683,7 +1683,7 @@ class ServerBehavior(ServerCase):
         t.stop()
         self.assertIn("Verified 2 versions", t.offline("verify"))
 
-    def test_dirty_prune_finishes_removal_only_below_published_retention_boundary(self):
+    def test_restart_keeps_history_when_prune_stopped_before_first_rename(self):
         t = self.zxs
         first = self.create("/disk1/docs", "history.txt", b"older bytes")
         cid = first["container"]["container_id"]
@@ -1691,21 +1691,20 @@ class ServerBehavior(ServerCase):
         t.stop()
         container = t.path(first["container"])
         metadata = container / ".zxs"
-        dirty = t.mark_dirty()
-        # The prune intent is durable, but its first rename has not happened.
+        dirty = t.mark_dirty("/disk1/docs/history.txt")
+        # The marker is durable, but the first rename has not happened.
         previous = metadata.read_bytes()
-        dirty.write_text(json.dumps({"prune": {"path": "/disk1/docs/history.txt", "container_id": cid,
-                                               "retired": {"start": 1, "end": 2}}}))
         old = container / "v000001"
         self.assertEqual((old / "history.txt").read_bytes(), b"older bytes")
         t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
         self.assertTrue(dirty.exists() and old.exists())
         t.start()
         t.login_session()
-        self.assertFalse(dirty.exists() or old.exists())
+        self.assertFalse(dirty.exists())
+        self.assertTrue(old.exists())
         self.assertEqual(metadata.read_bytes(), previous)
-        self.assertEqual(self.detail(cid)["versions"], [last])
-        t.http("GET", f"/containers/{cid}/versions/1/payload", 404)
+        self.assertEqual(self.detail(cid)["versions"], [first["version"], last])
+        self.assertEqual(t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0], b"older bytes")
         self.assertEqual(t.http("GET", f"/containers/{cid}/versions/2/payload", 200)[0], b"keep these bytes")
 
     def test_restart_and_offline_commands_do_not_create_an_index_file(self):

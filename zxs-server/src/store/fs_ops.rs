@@ -379,7 +379,7 @@ pub(super) fn rename_into(from: &Path, to: &Path) -> Result<()> {
     sync_renamed(from, to)
 }
 
-pub(super) fn rename_noreplace(from: &Path, to: &Path) -> Result<()> {
+fn rename_noreplace(from: &Path, to: &Path) -> Result<()> {
     renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)
         .map_err(|error| target_io_error(error.into()))
 }

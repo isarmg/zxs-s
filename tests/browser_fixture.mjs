@@ -147,7 +147,9 @@ export async function startFixture(t, {
     list: path => JSON.parse(command(clientBin, ["ls", path])).containers,
     status: () => JSON.parse(command(clientBin, ["status"])),
     stopServer: () => stop(server),
-    async pruneHistory(id) {
+    async pruneHistory(id, selection = {
+      first_retained_version: 2, expected_first_retained_version: 1, expected_latest_version: 2,
+    }) {
       const login = await fetch(origin + "/sessions", {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ password: env.ZXS_PASSWORD }),
@@ -156,7 +158,7 @@ export async function startFixture(t, {
       const { token } = await login.json();
       assert.equal((await fetch(origin + `/containers/${id}/prune`, {
         method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-        body: JSON.stringify({ first_retained_version: 2, expected_first_retained_version: 1, expected_latest_version: 2 }),
+        body: JSON.stringify(selection),
       })).status, 204);
     },
     async updateOriginal(contents) {

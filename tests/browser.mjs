@@ -6715,6 +6715,60 @@ test("a busy prune retries its confirmed range while another view remains usable
   assert.deepEqual(versions.map(item => item.version), [2]);
 });
 
+test("an interrupted prune checks the retained range and waits for a new confirmation", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  await fixture.updateOriginal("another published version");
+  const page = await fixture.browser.newPage();
+  const { file, button, dialog } = await preparePruneDialog(fixture, page);
+  const requests = observeApi(page);
+  let interrupted = false, offline = true;
+  await page.route("**/api", async route => {
+    const { action } = route.request().postDataJSON();
+    if (action === "prune" && !interrupted) {
+      interrupted = true;
+      await fixture.pruneHistory(file.container_id, {
+        first_retained_version: 2, expected_first_retained_version: 1, expected_latest_version: 3,
+      });
+      return route.abort("connectionclosed");
+    }
+    if (action === "detail" && offline) return route.fulfill({ status: 503, json: { message: "服务器尚在启动" } });
+    return route.continue();
+  });
+  await button("永久删除").click();
+  await dialog.getByRole("heading", { name: "裁剪结果待核对" }).waitFor();
+  assert.deepEqual(requests("detail").map(({ id }) => id), [file.container_id]);
+  assert.equal(requests("prune").length, 1);
+  await fixture.restart();
+  offline = false;
+  await button("核对现状").click();
+  await dialog.getByText("服务器当前保留 v2–v3。", { exact: true }).waitFor();
+  await dialog.getByText("永久删除 v2–v2，保留 v3–v3。", { exact: true }).waitFor();
+  assert.equal(requests("prune").length, 1);
+  await button("永久删除").click();
+  await page.getByText("历史版本已裁剪，本地文件已保留。", { exact: true }).waitFor();
+  assert.deepEqual(requests("prune").map(({ prune }) => prune.expected_first_retained_version), [1, 2]);
+  const { versions } = await fixture.cliAsync(fixture.source, "detail", file.container_id);
+  assert.deepEqual(versions.map(item => item.version), [3]);
+});
+
+test("a lost prune response is resolved by checking history without resending the write", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const page = await fixture.browser.newPage();
+  const { file, button, dialog } = await preparePruneDialog(fixture, page);
+  const requests = observeApi(page);
+  await page.route("**/api", async route => {
+    if (route.request().postDataJSON().action !== "prune") return route.continue();
+    assert.equal((await route.fetch()).status(), 200);
+    return route.abort("connectionclosed");
+  });
+  await button("永久删除").click();
+  await page.getByText("服务器当前保留 v2–v2。所选范围已裁剪。", { exact: true }).waitFor();
+  await fileDetails(page, file.name).getByText("v1", { exact: true }).waitFor({ state: "hidden" });
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(requests("prune").length, 1);
+  assert.deepEqual(requests("detail").map(({ id }) => id), [file.container_id]);
+});
+
 test("a changed workspace stops a busy prune before another attempt", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const page = await fixture.browser.newPage();

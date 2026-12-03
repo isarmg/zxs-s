@@ -339,10 +339,68 @@ async function pruneWhenAvailable(id, prune, origin) {
   }
 }
 
+function refreshPruneDetail(app, id, observed) {
+  if (app.state.selectedFile?.container_id === id) {
+    void app.detail(id, false, false, null, { background: true, observed }).catch(() => {});
+  }
+}
+
+async function reviewPrune(app, file, button, boundary, origin, here) {
+  const id = file.container_id;
+  const path = remotePath(file.folder, file.name);
+  const data = await api("detail", { id }, origin, { recoverAfterCurrentDialog: true }).catch(error => {
+    if (target !== origin) return;
+    if (error.status === 404) {
+      refreshPruneDetail(app, id);
+      show("服务器上的文件已不可用，无法继续裁剪。", "error");
+    } else if (here()) {
+      dialog("裁剪结果待核对", [create("p", path)], {
+        warning: "暂时无法读取版本历史。服务器恢复后可再次核对。",
+        label: "核对现状",
+        submit: (_form, isOpen) => reviewPrune(app, file, button, boundary, origin, isOpen),
+      });
+    } else show("裁剪结果待核对 · " + path + "。请在服务器恢复后查看文件详情。", "partial");
+  });
+  if (!data || target !== origin) return;
+  const first = data.versions[0]?.version, latest = data.versions.at(-1)?.version;
+  if (first === undefined || latest === undefined) throw new Error("服务器未返回保留版本。");
+  const current = `服务器当前保留 v${first}–v${latest}。`;
+  refreshPruneDetail(app, id, data);
+  if (first >= boundary) show(current + "所选范围已裁剪。");
+  else if (boundary > latest) show(current + "原保留版本已不可用，请重新选择。", "partial");
+  else if (here()) confirmPrune(app, data.container, button, { first, boundary, latest }, current);
+  else show(current + "可以在文件详情重新确认裁剪范围。", "partial");
+}
+
+function confirmPrune(app, file, button, { first, boundary, latest }, current) {
+  const id = file.container_id, path = remotePath(file.folder, file.name);
+  const fields = [create("p", path, "meta")];
+  if (current) fields.push(create("p", current));
+  fields.push(create("p", `永久删除 v${first}–v${boundary - 1}，保留 v${boundary}–v${latest}。`));
+  dialog(current ? "核对裁剪结果" : "确认裁剪历史", fields, {
+    label: "永久删除", danger: true, submit: () => confirmedInBackground(app, button, "裁剪历史", path, async (here, origin) => {
+      try {
+        await pruneWhenAvailable(id, { first_retained_version: boundary,
+          expected_first_retained_version: first, expected_latest_version: latest }, origin);
+      } catch (error) {
+        if (origin !== target) return;
+        if (!error.status || error.status === 408 || error.status >= 500) {
+          return reviewPrune(app, file, button, boundary, origin, here);
+        }
+        if (error.status === 404 && app.state.view === "files" && showsFileFolders(app, file.folder)) await app.load(false, null);
+        if (error.reason === "version_changed") throw new Error("服务器上的历史已变化，请刷新后重新选择。");
+        throw error;
+      }
+      if (origin !== target) return;
+      show("历史版本已裁剪，本地文件已保留。");
+      refreshPruneDetail(app, id);
+    }),
+  });
+}
+
 export function pruneHistory(app, id, versions, button) {
   const file = app.state.selectedFile;
   if (file?.container_id !== id) return;
-  const path = remotePath(file.folder, file.name);
   const first = versions[0].version, latest = versions.at(-1).version;
   const choice = field("boundary", "版本号或保留版数", { type: "number", required: true, min: 1, value: latest });
   const count = field("count", "按保留版数计算", { type: "checkbox" });
@@ -350,19 +408,7 @@ export function pruneHistory(app, id, versions, button) {
     const value = Number(form.get("boundary"));
     const boundary = form.has("count") ? latest + 1 - value : value;
     if (!Number.isInteger(boundary) || boundary <= first || boundary > latest) throw new Error("请输入有效的保留范围。");
-    dialog("确认裁剪历史", [create("p", path, "meta"), create("p", `永久删除 v${first}–v${boundary - 1}，保留 v${boundary}–v${latest}。`)], {
-      label: "永久删除", danger: true, submit: () => confirmedInBackground(app, button, "裁剪历史", path, async (_here, origin) => {
-        await pruneWhenAvailable(id, { first_retained_version: boundary,
-          expected_first_retained_version: first, expected_latest_version: latest }, origin).catch(async error => {
-          if (origin === target && error.status === 404 && app.state.view === "files" && showsFileFolders(app, file.folder)) await app.load(false, null);
-          if (error.reason === "version_changed") throw new Error("服务器上的历史已变化，请刷新后重新选择。");
-          throw error;
-        });
-        if (origin !== target) return;
-        show("历史版本已裁剪，本地文件已保留。");
-        if (app.state.selectedFile?.container_id === id) await app.detail(id, false, false, null, { background: true }).catch(() => {});
-      }),
-    });
+    confirmPrune(app, file, button, { first, boundary, latest });
   } });
 }
 

@@ -14,8 +14,8 @@ use std::{
 use super::{
     Layout, Store,
     fs_ops::{
-        discard_temp, entries, mkdir, mkdir_new, remove_empty_folder, remove_tree_if_present,
-        rename, rename_into, rename_noreplace, sync, write_staged_json,
+        discard_temp, entries, mkdir_new, remove_empty_folder, remove_tree_if_present, rename,
+        rename_into, sync, write_staged_json,
     },
 };
 use crate::domain::{Change, Commit, Container, Error, Pending, Result, TxId, VersionNum, invalid};
@@ -25,7 +25,7 @@ impl Store {
         self.paths.inflight().join(format!("{tx}.dirty"))
     }
 
-    pub fn pending(&self) -> Result<Vec<(TxId, Pending)>> {
+    pub fn pending(&self) -> Result<Vec<Pending>> {
         let mut dirty = Vec::new();
         let inflight = self.paths.inflight();
         if !inflight.try_exists()? {
@@ -39,11 +39,13 @@ impl Store {
                 .file_name()
                 .and_then(OsStr::to_str)
                 .and_then(|name| name.strip_suffix(".dirty"));
-            let tx = tx.and_then(|id| TxId::parse(id).ok()).ok_or_else(|| invalid(format!(
-                "unexpected transaction file {} (expected <tx_id>.dirty). Preserve it and use the server version that created it for recovery",
-                path.display()
-            )))?;
-            dirty.push((tx, self.read_json(&path)?));
+            if tx.is_none_or(|id| TxId::parse(id).is_err()) {
+                return Err(invalid(format!(
+                    "unexpected transaction file {} (expected <tx_id>.dirty). Preserve it and use the server version that created it for recovery",
+                    path.display()
+                )));
+            }
+            dirty.push(self.read_json(&path)?);
         }
         Ok(dirty)
     }
@@ -108,25 +110,8 @@ impl Store {
             .map_err(|_| Error::IncompleteHistory(directory))
     }
 
-    pub fn resume_prune(&self, tx: &TxId, pending: &Pending) -> Result<()> {
-        if let Pending::Prune {
-            path,
-            container_id,
-            retired,
-        } = pending
-        {
-            let path = self.paths.folder(path);
-            if self.container_meta(&path)?.id != *container_id || retired.is_empty() {
-                return Err(Error::IncompleteHistory(path));
-            }
-            self.check_kept_version(&path, retired.end)?;
-            self.detach_versions(&path, retired, tx)?;
-        }
-        Ok(())
-    }
-
     pub fn clean_stages(&self) -> Result<()> {
-        // Keep detached prune versions until the storage scan succeeds and marker removal is durable.
+        // Remove staging after the published directories have been indexed.
         let inflight = self.paths.inflight();
         let markers = entries(&inflight)?;
         if !markers.is_empty() {
@@ -191,21 +176,13 @@ impl Store {
 
     fn detach_versions(&self, path: &Path, range: &Range<VersionNum>, tx: &TxId) -> Result<()> {
         let retired = self.paths.stage(tx);
-        mkdir(&retired)?;
+        mkdir_new(&retired)?;
+        // Durably remove the oldest version first, keeping the remaining history contiguous.
         for number in range.start.get()..range.end.get() {
             let n = VersionNum::new(number)?;
-            let source = Layout::version(path, n);
-            let target = Layout::version(&retired, n);
-            match rename_noreplace(&source, &target) {
-                Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-                    // A replay can find this version already detached by the same transaction.
-                    self.require_directory(&target)?;
-                }
-                result => result?,
-            }
+            rename_into(&Layout::version(path, n), &Layout::version(&retired, n))?;
         }
-        sync(&retired)?;
-        sync(path)
+        Ok(())
     }
 
     fn publish(&self, commit: &Commit, tx: &TxId) -> Result<()> {

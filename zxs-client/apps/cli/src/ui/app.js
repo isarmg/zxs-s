@@ -246,12 +246,12 @@ function loadView(view, folder, cursor, q, tag) {
   } });
 }
 
-async function detail(id, focus = false, fromList = false, version = getDialogVersion(), { background = false } = {}) {
+async function detail(id, focus = false, fromList = false, version = getDialogVersion(), { background = false, observed } = {}) {
   if (focus) ++state.selectionVersion;
   if (state.selectedFile && state.selectedFile.container_id !== id) closeDetail();
   const request = ++state.detailRequest;
   const currentLink = () => request === state.detailRequest && state.view === "files" ? rowLink(id) : undefined;
-  const data = await api("detail", { id }, getTarget(), { recoverAfterCurrentDialog: background }).catch(error => {
+  const data = observed ?? await api("detail", { id }, getTarget(), { recoverAfterCurrentDialog: background }).catch(error => {
     if (error.status !== 404 && currentLink()) throw error;
   });
   const title = currentLink()?.title;
