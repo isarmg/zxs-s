@@ -274,42 +274,22 @@ pub enum Change {
     Purge(Recycled),
 }
 
-/// Incomplete filesystem changes recorded before publication.
-#[derive(Serialize, Deserialize)]
+/// Marks a filesystem change that may have been interrupted before it was durable.
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Pending {
-    Path(FolderPath),
+    Sync,
     Archive(RecycleId),
-    Transfer(FolderPath, RecycleId),
 }
 
 impl Change {
-    pub fn pending(&self) -> super::Result<Pending> {
-        let location = |c: &Container| c.folder.child(&c.name);
-        Ok(match self {
-            Self::Publish { commit } => Pending::Path(location(&commit.container)?),
-            Self::Patch { previous, .. }
-            | Self::Prune {
-                container: previous,
-                ..
-            } => Pending::Path(location(previous)?),
-            Self::CreateFolder { folder }
-            | Self::DeleteFolder { folder }
-            | Self::MoveFolder { from: folder, .. } => Pending::Path(folder.clone()),
-            Self::Recycle { source, entry } => {
-                Pending::Transfer(source.clone(), entry.recycle.recycle_id.clone())
+    pub fn pending(&self) -> Pending {
+        match self {
+            Self::Recycle { entry, .. } | Self::Restore { entry, .. } => {
+                Pending::Archive(entry.recycle.recycle_id.clone())
             }
-            Self::Restore { container, entry } => {
-                Pending::Transfer(location(container)?, entry.recycle.recycle_id.clone())
-            }
-            Self::Purge(entry) => Pending::Archive(entry.recycle.recycle_id.clone()),
-        })
-    }
-}
-
-impl Pending {
-    pub fn covers_archive(&self, id: &RecycleId) -> bool {
-        matches!(self, Self::Archive(item) | Self::Transfer(_, item) if item == id)
+            _ => Pending::Sync,
+        }
     }
 }
 

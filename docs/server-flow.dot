@@ -25,7 +25,7 @@ digraph single_disk {
     locks [label="取得操作涉及的容器、路径或回收项锁"];
     check [shape=diamond, label="前置条件满足？\n请求的预期路径、版本或标签\n移动目标空位"];
     refused [shape=oval, label="返回错误并释放资源"];
-    marker [label="持久化本事务的 .dirty 标记"];
+    marker [label="持久化本事务的 .dirty 标记\n普通操作只记同步需求\n回收与还原记录回收 ID"];
     disk [label="更新正式文件并刷盘\n上传、移动、回收、还原通过 rename 发布\n标签替换容器 .zxs，裁剪逐版移出并刷盘"];
     index [label="提交内存 SQLite 事务，移除 .dirty\n释放资源锁，从 staging 清理退役文件"];
     ok [shape=oval, label="返回操作回执"];

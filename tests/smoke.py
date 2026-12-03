@@ -66,11 +66,11 @@ class Test:
     def offline(self, command, *args):
         return self.local(SERVER, ["--data-dir", self.data, command, *args])
 
-    def mark_dirty(self, path="/", archive=None):
+    def mark_dirty(self):
         assert self.process is None
         marker = self.data / ".zxs/inflight" / (os.urandom(16).hex() + ".dirty")
         with marker.open("x", encoding="utf-8") as record:
-            json.dump({"path": path} if archive is None else {"transfer": [path, archive]}, record)
+            json.dump("sync", record)
         return marker
 
     def login_session(self):

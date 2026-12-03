@@ -1691,7 +1691,7 @@ class ServerBehavior(ServerCase):
         t.stop()
         container = t.path(first["container"])
         metadata = container / ".zxs"
-        dirty = t.mark_dirty("/disk1/docs/history.txt")
+        dirty = t.mark_dirty()
         # The marker is durable, but the first rename has not happened.
         previous = metadata.read_bytes()
         old = container / "v000001"
@@ -1738,7 +1738,7 @@ class ServerBehavior(ServerCase):
         container = saved["container"]
         cid = container["container_id"]
         t.stop()
-        marker = t.mark_dirty("/disk2/pending")
+        marker = t.mark_dirty()
         broken = t.path(damaged) / "v000001/incomplete.txt"
         held = broken.rename(t.root / "held")
         with self.assertRaisesRegex(AssertionError, "incomplete.txt/v000001"):

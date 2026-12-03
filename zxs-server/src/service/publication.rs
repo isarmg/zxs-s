@@ -34,7 +34,7 @@ impl State {
                 tracing::error!(%tx_id, stage, %error, "entering recovery mode");
             }
         };
-        write_json_file(&temp, &change.pending()?).inspect_err(|error| {
+        write_json_file(&temp, &change.pending()).inspect_err(|error| {
             // No published marker or data change exists yet. A full disk can be retried.
             if !matches!(error, Error::Io(e) if e.kind() == io::ErrorKind::StorageFull) {
                 enter_recovery("stage_marker", error);

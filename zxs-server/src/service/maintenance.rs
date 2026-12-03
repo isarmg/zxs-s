@@ -124,7 +124,7 @@ mod tests {
         let tx = crate::service::new_tx_id()?;
         fs::write(
             store.dirty_path(&tx),
-            serde_json::to_vec(&change.pending()?)?,
+            serde_json::to_vec(&change.pending())?,
         )?;
         assert!(
             matches!(verify(&store), Err(Error::Invalid(message)) if message.contains("rebuild-index"))

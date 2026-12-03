@@ -75,14 +75,11 @@ fn atomic_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     rename(&temp, path)
 }
 fn start(store: &Store, tx: &TxId, change: &Change) -> Result<()> {
-    atomic_json(&store.dirty_path(tx), &change.pending()?)
+    atomic_json(&store.dirty_path(tx), &change.pending())
 }
 fn dirty(store: &Store) -> Result<PathBuf> {
     let op = tx(1)?;
-    atomic_json(
-        &store.dirty_path(&op),
-        &crate::domain::Pending::Path(FolderPath::root()),
-    )?;
+    atomic_json(&store.dirty_path(&op), &crate::domain::Pending::Sync)?;
     Ok(store.dirty_path(&op))
 }
 
@@ -576,10 +573,7 @@ fn restart_after_each_recycle_or_restore_rename_recovers_exactly_one_copy() -> R
         drop(state);
         atomic_json(
             &store.dirty_path(&tx(7)?),
-            &crate::domain::Pending::Transfer(
-                c.folder.child(&c.name)?,
-                entry.recycle.recycle_id.clone(),
-            ),
+            &crate::domain::Pending::Archive(entry.recycle.recycle_id.clone()),
         )?;
         if step < 2 {
             fs::create_dir(&batch)?;

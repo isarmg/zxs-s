@@ -1,7 +1,5 @@
 """Check the database and disk evidence for immutable recycle entries."""
 
-import json
-
 from behavior_support import ServerCase
 from smoke import SERVER
 
@@ -74,11 +72,9 @@ class RecycleIntegrity(ServerCase):
     def test_interrupted_purge_cleans_the_detached_archive_on_restart(self):
         t = self.zxs
         entry = self.archive("receipt.txt")
-        rid = entry["recycle"]["recycle_id"]
         admin = t.data / ".zxs"
         t.stop()
         marker = t.mark_dirty()
-        marker.write_text(json.dumps({"archive": rid}))
         retired = admin / "staging" / marker.stem
         t.archived(entry).rename(retired)
         self.assertEqual((retired / "receipt.txt/v000001/receipt.txt").read_bytes(), b"receipt.txt")

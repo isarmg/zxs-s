@@ -145,6 +145,8 @@ class ContainerPublication(ServerCase):
         live = t.data / source.lstrip("/") / name
         move = {"expected_path": f"{source}/{name}", "folder": target}
         with self.crash_after_sync(destination, "PATCH", f"/containers/{cid}", move):
+            marker, = (t.data / ".zxs/inflight").glob("*.dirty")
+            self.assertEqual(json.loads(marker.read_bytes()), "sync")
             self.assertFalse(live.exists())
             self.assertEqual(json.loads((destination / name / ".zxs").read_bytes())["container_id"], cid)
         self.assertEqual(self.listing(folder=source)["containers"], [])
@@ -157,11 +159,14 @@ class ContainerPublication(ServerCase):
         first = self.create("/disk1", "report.txt", b"archived content")
         cid = first["container"]["container_id"]
         entry = t.http("DELETE", f"/containers/{cid}", 200)[0]
-        item = f"/recycle/{entry['recycle']['recycle_id']}"
+        rid = entry["recycle"]["recycle_id"]
+        item = f"/recycle/{rid}"
         listener = self.watch_sync(t.data / "disk2")
         with ThreadPoolExecutor(max_workers=2) as pool:
             restore = pool.submit(t.http, "POST", item + "/restore", 200, {"folder": "/disk2"})
             with self.at_sync(listener):
+                marker, = (t.data / ".zxs/inflight").glob("*.dirty")
+                self.assertEqual(json.loads(marker.read_bytes()), {"archive": rid})
                 self.assertTrue((t.data / "disk2/report.txt").is_dir())
                 purge = pool.submit(t.http, "DELETE", item, 404)
                 self.assertFalse(purge.done())
@@ -195,6 +200,9 @@ class ContainerPublication(ServerCase):
         live = t.data / source.lstrip("/") / name
         with self.crash_after_sync(live.parent, "DELETE", f"/containers/{cid}?expected_version=2"):
             batch, = t.recycle.iterdir()
+            rid = batch.name.split("_", 1)[1]
+            marker, = (t.data / ".zxs/inflight").glob("*.dirty")
+            self.assertEqual(json.loads(marker.read_bytes()), {"archive": rid})
             self.assertFalse(live.exists())
             self.assertEqual(json.loads((batch / name / ".zxs").read_bytes())["container_id"], cid)
         entry, = t.http("GET", "/recycle", 200)[0]["entries"]

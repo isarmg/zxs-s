@@ -1,6 +1,6 @@
 use crate::domain::{
-    ArchivedContainer, ContainerId, Error, FileName, RecycleId, RecycleInfo, Recycled, Result,
-    Version, VersionNum,
+    ArchivedContainer, ContainerId, Error, FileName, Pending, RecycleId, RecycleInfo, Recycled,
+    Result, Version, VersionNum,
 };
 use crate::store::{
     Layout, Store,
@@ -29,14 +29,14 @@ fn archive_info(batch: &Path) -> Result<RecycleInfo> {
 }
 
 impl Store {
-    pub fn recycle_paths(&self, pending: &[crate::domain::Pending]) -> Result<Vec<PathBuf>> {
+    pub fn recycle_paths(&self, pending: &[Pending]) -> Result<Vec<PathBuf>> {
         self.require_directory(&self.paths.recycle())?;
         let mut archives = Vec::new();
         for batch in entries(&self.paths.recycle())? {
             self.require_directory(&batch)?;
             let info = archive_info(&batch)?;
             // A crash before recycle's rename or after restore's rename leaves only an empty wrapper.
-            if pending.iter().any(|p| p.covers_archive(&info.recycle_id))
+            if pending.contains(&Pending::Archive(info.recycle_id))
                 && fs::read_dir(&batch)?.next().is_none()
             {
                 remove_empty_folder(&batch)?;

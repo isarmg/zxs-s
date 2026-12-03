@@ -56,7 +56,7 @@ class LiveHistoryIntegrity(ServerCase):
         path = t.path(third["container"])
         middle = path / "v000002"
         backup = middle.rename(t.root / "backup")
-        marker = t.mark_dirty("/disk1/work/Notes.txt")
+        marker = t.mark_dirty()
         for command in ("verify", "rebuild-index"):
             t.local(SERVER, ["--data-dir", t.data, command], expected=1)
         self.assertTrue(marker.is_file())
