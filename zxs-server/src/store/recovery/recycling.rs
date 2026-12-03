@@ -1,7 +1,6 @@
-use super::entry_exists;
 use crate::domain::{
     ArchivedContainer, ContainerId, Error, FileName, RecycleId, RecycleInfo, Recycled, Result,
-    Version,
+    Version, VersionNum,
 };
 use crate::store::{
     Layout, Store,
@@ -79,29 +78,16 @@ impl Store {
         Ok((Recycled { recycle, container }, versions))
     }
 
-    pub fn checked_archive(&self, entry: &Recycled) -> Result<PathBuf> {
+    pub fn checked_archive(&self, entry: &Recycled) -> Result<VersionNum> {
         let batch = self.paths.recycled_entry(entry);
-        if self.archive_name(&batch)? != entry.container.name {
+        let name = self.archive_name(&batch)?;
+        let path = batch.join(name.as_str());
+        let meta = self.container_meta(&path)?;
+        let (first, last) = self.version_bounds(&path)?;
+        let head = self.validate_version(&Layout::version(&path, last), last)?;
+        if ArchivedContainer::at(name, meta, &head) != entry.container {
             return Err(Error::IncompleteHistory(batch));
         }
-        let path = batch.join(entry.container.name.as_str());
-        self.check_summary(&path, &entry.container)?;
-        Ok(path)
-    }
-
-    pub fn check_summary(&self, path: &Path, expected: &ArchivedContainer) -> Result<()> {
-        let meta = self.container_meta(path)?;
-        let head = Layout::version(path, expected.latest_version);
-        let version: Version = self
-            .read_json(&Layout::metadata(&head))
-            .map_err(|_| Error::IncompleteHistory(head))?;
-        let newer = match expected.latest_version.next() {
-            Ok(next) => entry_exists(&Layout::version(path, next))?,
-            Err(_) => false,
-        };
-        if newer || ArchivedContainer::at(expected.name.clone(), meta, &version) != *expected {
-            return Err(Error::IncompleteHistory(path.into()));
-        }
-        Ok(())
+        Ok(first)
     }
 }

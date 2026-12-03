@@ -85,12 +85,12 @@ impl Store {
             container,
         } = change
         {
-            self.checked_path(previous)?;
-            if previous.tags != container.tags {
-                let temp = self.pointer_temp(tx);
-                write_staged_json(&temp, &container.metadata())
-                    .inspect_err(|_| discard_temp(&temp))?;
+            if previous.tags == container.tags {
+                return self.require_directory(&self.paths.container(previous));
             }
+            self.checked_path(previous)?;
+            let temp = self.pointer_temp(tx);
+            write_staged_json(&temp, &container.metadata()).inspect_err(|_| discard_temp(&temp))?;
         } else if let Change::Prune {
             container,
             retired_versions,
@@ -157,20 +157,22 @@ impl Store {
                 }
             }
             Change::Recycle { source, entry } => {
-                let archive = self.paths.recycled_entry(entry);
-                mkdir_new(&archive)?;
+                mkdir_new(&self.paths.recycled_entry(entry))?;
                 rename_into(
                     &self.paths.folder(source),
-                    &archive.join(entry.container.name.as_str()),
+                    &self.paths.archived_container(entry),
                 )
             }
             Change::Restore { container, entry } => {
-                let archive = self.paths.recycled_entry(entry);
                 rename_into(
-                    &archive.join(entry.container.name.as_str()),
+                    &self.paths.archived_container(entry),
                     &self.paths.container(container),
                 )?;
-                remove_empty_folder(&archive)
+                // Only remove an empty parent. Other entries are outside the requested move.
+                match remove_empty_folder(&self.paths.recycled_entry(entry)) {
+                    Err(Error::Io(e)) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
+                    result => result,
+                }
             }
             Change::Purge(entry) => {
                 rename_into(&self.paths.recycled_entry(entry), &self.paths.stage(tx))

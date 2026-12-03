@@ -173,7 +173,7 @@ fn check_archive(store: &Store, row: &Row<'_>, audit: Audit<'_>) -> Result<()> {
             && rows::decode_json::<ArchivedContainer>(row, 3)? == expected.container;
         return ensure(matched, batch);
     }
-    store.checked_archive(&expected).map(drop)
+    store.checked_archive(&expected).map(|_| ())
 }
 
 fn ensure(present: bool, path: PathBuf) -> Result<()> {

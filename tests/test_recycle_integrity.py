@@ -35,6 +35,30 @@ class RecycleIntegrity(ServerCase):
         self.assertEqual([(t.path(restored) / part).stat().st_ino for part in paths], inodes)
         self.assertEqual([v["version"] for v in self.detail(cid)["versions"]], [1, 2])
 
+    def test_container_directory_moves_do_not_read_container_or_version_metadata(self):
+        t = self.zxs
+        item = self.create("/disk1", "opaque.txt", b"payload")["container"]
+        cid = item["container_id"]
+        path = t.path(item)
+        files = (".zxs", "v000001/.zxs")
+        originals = {part: (path / part).read_bytes() for part in files}
+        for part in files:
+            (path / part).write_bytes(b"unreadable JSON")
+        moved = t.http("PATCH", f"/containers/{cid}", 200,
+                       {"expected_path": "/disk1/opaque.txt", "name": "renamed.txt"})[0]
+        entry = t.http("DELETE", f"/containers/{cid}", 200)[0]
+        rid = entry["recycle"]["recycle_id"]
+        restored = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk2"})[0]
+        self.assertEqual(restored, moved | {"folder": "/disk2"})
+        target = t.path(restored)
+        for part in files:
+            self.assertEqual((target / part).read_bytes(), b"unreadable JSON")
+        t.stop()
+        t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
+        for part, original in originals.items():
+            (target / part).write_bytes(original)
+        self.assertIn("Verified 1 versions", t.offline("verify"))
+
     def test_dirty_archive_cannot_hide_a_lost_first_or_last_version(self):
         t = self.zxs
         item = self.create("/disk1", "notes.txt", b"one")["container"]
@@ -102,7 +126,7 @@ class RecycleIntegrity(ServerCase):
             name = entry["container"]["name"]
             self.assertEqual((t.archived(entry) / name / "v000001" / name).read_bytes(), name.encode())
 
-    def test_restore_verify_and_rebuild_preserve_a_disputed_archive(self):
+    def test_purge_verify_and_rebuild_preserve_a_disputed_archive(self):
         t = self.zxs
         entry = self.archive("note.txt")
         rid = entry["recycle"]["recycle_id"]
@@ -121,7 +145,6 @@ class RecycleIntegrity(ServerCase):
                     t.local(SERVER, ["--data-dir", t.data, command], expected=1)
                 t.start()
                 t.login_session()
-                t.http("POST", f"/recycle/{rid}/restore", 500, {"folder": "/disk2"})
                 t.http("DELETE", f"/recycle/{rid}", 500)
                 self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"][0]["container"], disputed)
                 self.assertEqual(pointer.read_bytes(), original)
@@ -152,16 +175,14 @@ class RecycleIntegrity(ServerCase):
             t.local(SERVER, ["--data-dir", t.data, command], expected=1)
         t.start()
         t.login_session()
-        t.http("POST", f"/recycle/{rid}/restore", 500, {"folder": "/disk2"})
         t.http("DELETE", f"/recycle/{rid}", 500)
         self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [entry])
-        self.assertEqual(original.read_bytes(), b"note.txt")
+        restored = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk2"})[0]
+        self.assertFalse(original.exists())
+        self.assertEqual((t.path(restored) / "v000001/note.txt").read_bytes(), b"note.txt")
         self.assertEqual(unclaimed.read_bytes(), b"keep this file")
-        self.assertFalse((t.data / "disk2/note.txt").exists())
+        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
         self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
-        unclaimed.unlink()
-        t.http("DELETE", f"/recycle/{rid}", 200)
-        self.assertFalse(batch.exists())
 
     def test_offline_audit_checks_the_time_in_the_archive_name(self):
         t = self.zxs

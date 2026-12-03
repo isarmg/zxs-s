@@ -698,22 +698,18 @@ fn recycle_publication_preserves_an_existing_empty_batch_and_the_source() -> Res
 }
 
 #[test]
-fn recycle_preparation_checks_all_tags_even_if_timestamps_match() -> Result<()> {
+fn purge_checks_archived_tags_even_if_timestamps_match() -> Result<()> {
     let dir = TestDir::create()?;
     let store = dir.store()?;
     let c = c(4, "/disk1", "A")?;
     fixture(&store, &c, 1)?;
     let state = boot(&store, false)?;
-    let mut expected = state.detail(&c.id)?;
-    let actually = expected.container.tags.clone();
-    expected.container.tags = vec![TagName::parse("stale tag")?];
+    let mut entry = state.recycle(&c.id, None, None)?;
+    entry.container.tags = vec![TagName::parse("stale tag")?];
     assert!(matches!(
-        store.check_summary(&store.paths.container(&c), &(&expected.container).into()),
+        store.checked_archive(&entry),
         Err(Error::IncompleteHistory(_))
     ));
-    assert_eq!(
-        store.snapshot(&store.paths.container(&c))?.container.tags,
-        actually
-    );
+    assert!(store.paths.archived_container(&entry).is_dir());
     Ok(())
 }

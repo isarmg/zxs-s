@@ -19,7 +19,7 @@ digraph single_disk {
     metadata [fillcolor="#e9f2ff", label="PATCH /containers/{id} · 改名、移动或修改标签\nPOST /containers/{id}/prune · 裁剪旧版本\nPOST / PATCH / DELETE /folders · 创建、移动、删除空目录"];
     recycle [fillcolor="#e9f2ff", label="DELETE /containers/{id} · 回收\nPOST /recycle/{id}/restore · 还原\nDELETE /recycle/{id} · 彻底清除"];
     locks [label="取得操作涉及的容器、路径或回收项锁"];
-    check [shape=diamond, label="前置条件满足？\n路径、版本、标签、目标空位\n回收或还原时核对容器身份与摘要"];
+    check [shape=diamond, label="前置条件满足？\n请求的预期路径、版本或标签\n移动目标空位"];
     refused [shape=oval, label="返回错误并释放资源"];
     marker [label="持久化本事务的 .dirty 标记\n裁剪记录容器 ID 与要移除的版本区间"];
     disk [label="更新正式文件并刷盘\n上传、移动、回收、还原通过 rename 发布\n标签替换容器 .zxs，裁剪将旧版移入暂存"];

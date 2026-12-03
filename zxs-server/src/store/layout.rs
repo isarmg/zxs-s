@@ -40,6 +40,11 @@ impl Layout {
         ))
     }
 
+    pub fn archived_container(&self, entry: &Recycled) -> PathBuf {
+        self.recycled_entry(entry)
+            .join(entry.container.name.as_str())
+    }
+
     pub fn folder(&self, folder: &FolderPath) -> PathBuf {
         self.data.join(folder.as_str().trim_start_matches('/'))
     }

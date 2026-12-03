@@ -472,9 +472,10 @@ def missing_history(t):
     t.login_session()
     archived_first.rename(hidden_archived)
     rid = entry["recycle"]["recycle_id"]
-    t.http("POST", f"/recycle/{rid}/restore", 500, {"folder": folder})
-    hidden_archived.rename(archived_first)
     restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": folder})
+    assert hidden_archived.is_dir()
+    hidden_archived.rename(t.path(restored) / "v000001")
+    archive.rmdir()
     new_id = restored["container_id"]
     assert new_id == cid
     assert t.http("GET", f"/containers/{new_id}/versions/1/payload", 200)[0] == b"first"

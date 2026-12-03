@@ -152,6 +152,22 @@ class ContainerPublication(ServerCase):
         self.assertEqual(row["container_id"], cid)
         self.assert_history(cid, name, versions)
 
+    def test_purge_waits_for_a_restore_of_the_same_archive(self):
+        t = self.zxs
+        first = self.create("/disk1", "report.txt", b"archived content")
+        cid = first["container"]["container_id"]
+        entry = t.http("DELETE", f"/containers/{cid}", 200)[0]
+        item = f"/recycle/{entry['recycle']['recycle_id']}"
+        listener = self.watch_sync(t.data / "disk2")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            restore = pool.submit(t.http, "POST", item + "/restore", 200, {"folder": "/disk2"})
+            with self.at_sync(listener):
+                self.assertTrue((t.data / "disk2/report.txt").is_dir())
+                purge = pool.submit(t.http, "DELETE", item, 404)
+                self.assertFalse(purge.done())
+            self.assertEqual(restore.result(timeout=5)[0]["container_id"], cid)
+            self.assertEqual(purge.result(timeout=5)[0]["code"], "not_found")
+
     def test_interrupted_recycle_recovers_archived_history(self):
         t = self.zxs
         source, name = "/disk1/original", "notes"

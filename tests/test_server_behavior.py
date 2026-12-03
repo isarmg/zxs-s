@@ -1136,41 +1136,6 @@ class ServerBehavior(ServerCase):
         self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
         self.assertEqual(self.append(new_id, 2, b"after restore")["version"]["version"], 3)
 
-    def test_purge_waits_for_a_restore_of_the_same_archive(self):
-        import fcntl
-        import os
-        import signal
-        from threading import Event
-
-        t = self.zxs
-        first = self.create("/disk1", "report.txt", b"archived content")
-        cid = first["container"]["container_id"]
-        archived, _ = t.http("DELETE", f"/containers/{cid}", 200)
-        item = f"/recycle/{archived['recycle']['recycle_id']}"
-        source = t.archived(archived) / "report.txt/.zxs"
-        ready = Event()
-        handler = signal.signal(signal.SIGIO, lambda *_: ready.set())
-        try:
-            with ThreadPoolExecutor(max_workers=2) as pool, source.open("rb") as metadata:
-                # Pause restore while it checks the identity of the archive.
-                fcntl.fcntl(metadata, fcntl.F_SETOWN, os.getpid())
-                try:
-                    fcntl.fcntl(metadata, fcntl.F_SETLEASE, fcntl.F_WRLCK)
-                except OSError as error:
-                    self.skipTest(f"test filesystem does not support file leases: {error}")
-                try:
-                    restore = pool.submit(t.http, "POST", item + "/restore", 200, {"folder": "/disk2"})
-                    self.assertTrue(ready.wait(timeout=5), "restore did not open the archive")
-                    purge = pool.submit(t.http, "DELETE", item, 404)
-                    self.assertFalse(purge.done())
-                finally:
-                    fcntl.fcntl(metadata, fcntl.F_SETLEASE, fcntl.F_UNLCK)
-                self.assertEqual(restore.result(timeout=5)[0]["container_id"], cid)
-                self.assertEqual(purge.result(timeout=5)[0]["code"], "not_found")
-        finally:
-            signal.signal(signal.SIGIO, handler)
-        self.assertEqual(self.detail(cid)["container"]["folder"], "/disk2")
-
     def test_empty_folder_delete_checks_disk_contents_without_probing_recycle_disks(self):
         t = self.zxs
         kept = self.create("/disk1", "kept.txt", b"original")["container"]
@@ -1216,7 +1181,7 @@ class ServerBehavior(ServerCase):
         self.assertFalse(batch.exists())
         self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
 
-    def test_restore_and_single_purge_preserve_a_mismatched_recycle_batch(self):
+    def test_single_purge_preserves_a_mismatched_recycle_batch(self):
         t = self.zxs
         cid = self.create("/disk1", "archived.txt", b"archive")["container"]["container_id"]
         entry = t.http("DELETE", f"/containers/{cid}", 200)[0]
@@ -1226,7 +1191,6 @@ class ServerBehavior(ServerCase):
         original = manifest.read_bytes()
         manifest.write_text(json.dumps({**json.loads(original), "container_id": "f" * 32}))
         try:
-            t.http("POST", url + "/restore", 500, {"folder": "/disk2"})
             t.http("DELETE", url, 500)
             self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [entry])
             self.assertEqual((batch / "archived.txt/v000001/archived.txt").read_bytes(), b"archive")
@@ -1236,7 +1200,7 @@ class ServerBehavior(ServerCase):
             manifest.write_bytes(original)
         t.http("POST", url + "/restore", 200, {"folder": "/disk2"})
 
-    def test_restore_preserves_archive_when_the_indexed_head_hash_differs(self):
+    def test_restore_moves_the_directory_and_offline_verify_checks_its_indexed_hash(self):
         t = self.zxs
         name = "note.txt"
         source = self.create("/disk1", name, b"saved")["container"]
@@ -1246,14 +1210,15 @@ class ServerBehavior(ServerCase):
         version = t.archived(entry) / name / "v000001"
         saved = version.rename(t.root / "saved-version")
         copytree(t.path(other) / "v000001", version)
-        t.http("POST", url, 500, {"folder": "/disk2"})
-        self.assertEqual((version / name).read_bytes(), b"other")
-        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [entry])
-        self.assertFalse((t.data / "disk2" / name).exists())
-        version.rename(t.root / "other-version")
-        saved.rename(version)
         restored = t.http("POST", url, 200, {"folder": "/disk2"})[0]
+        moved = t.path(restored) / "v000001"
+        self.assertEqual((moved / name).read_bytes(), b"other")
         self.assertEqual(restored["latest_blake3"], source["latest_blake3"])
+        t.stop()
+        t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
+        moved.rename(t.root / "other-version")
+        saved.rename(moved)
+        self.assertIn("Verified", t.offline("verify"))
 
     def test_blocked_single_purge_allows_unrelated_writes_and_recycling(self):
         import fcntl

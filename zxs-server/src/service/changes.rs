@@ -124,6 +124,8 @@ impl State {
         if let Some(expected) = expected {
             check_expected(container.latest_version, expected)?;
         }
+        self.store
+            .require_directory(&self.store.paths.container(&container))?;
         self.store.require_directory(&self.store.paths.recycle())?;
         let entry = Recycled {
             recycle: RecycleInfo {
@@ -132,8 +134,6 @@ impl State {
             },
             container: (&container).into(),
         };
-        self.store
-            .check_summary(&self.store.paths.container(&container), &entry.container)?;
         let change = Change::Recycle {
             source: path,
             entry: entry.clone(),
@@ -153,11 +153,9 @@ impl State {
             Resource::Path(&path),
         ])?;
         self.db.require_recycle(recycle_id)?;
-        if self.db.container(&container.id)?.is_some() {
-            return Err(Error::Conflict("container ID already active".into()));
-        }
         self.available((&container.folder, &container.name), None)?;
-        self.store.checked_archive(&entry)?;
+        self.store
+            .require_directory(&self.store.paths.archived_container(&entry))?;
         self.transact(
             &new_tx_id()?,
             &Change::Restore {
@@ -171,14 +169,10 @@ impl State {
     pub fn purge(&self, id: &RecycleId) -> Result<()> {
         let guard = self.lock_resources(&[Resource::Archive(id)])?;
         let entry = self.db.recycled(id)?;
-        let path = self.store.checked_archive(&entry)?;
-        if self.store.version_bounds(&path)?
-            != (
-                self.db.first_version(&entry.container.id)?,
-                entry.container.latest_version,
-            )
-        {
-            return Err(Error::IncompleteHistory(path));
+        if self.store.checked_archive(&entry)? != self.db.first_version(&entry.container.id)? {
+            return Err(Error::IncompleteHistory(
+                self.store.paths.recycled_entry(&entry),
+            ));
         }
         self.retire(guard, &Change::Purge(entry))
     }
