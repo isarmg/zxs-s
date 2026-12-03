@@ -261,7 +261,10 @@ test("unclassified deletion conflicts preserve the server message and do not req
   page.setDefaultTimeout(8_000);
   const button = name => page.getByRole("button", { name, exact: true });
   const dialog = page.getByRole("dialog");
+  const rootListing = page.waitForResponse(reply => reply.url().endsWith("/api") &&
+    reply.request().postDataJSON().action === "list");
   await page.goto(entrance.href);
+  await rootListing;
   await button("工作区").click();
   await button("disk0").click();
   await button("资料").click();

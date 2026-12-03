@@ -7877,10 +7877,12 @@ test("desktop workspace in Chromium", { timeout: 100_000 }, async t => {
     await writeFile(join(mirror, nested, "成员.txt"), "packed member");
     await writeFile(join(mirror, bundle, "node_modules", "仅本地.txt"), "ignored member");
     await button("工作区").click();
+    await row("disk0").waitFor();
+    assert.ok(await page.locator("#init-bundle").isHidden());
     await row("disk0").click();
     const createMarker = button("创建 .zxsignore");
     await row("目录包").waitFor();
-    assert.ok(await page.locator("#init-bundle").isHidden());
+    assert.ok(await createMarker.isVisible());
     await assert.rejects(stat(join(mirror, "disk0/.zxsignore")), { code: "ENOENT" });
 
     await row("目录包").click();
