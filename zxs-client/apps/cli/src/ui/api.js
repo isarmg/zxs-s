@@ -371,17 +371,18 @@ export function pruneHistory(app, id, versions, button) {
 }
 
 export function editTags(app, container) {
+  const expected = [...container.tags];
   dialog("编辑标签", [
     create("p", container.folder + "/" + container.name, "meta"),
-    field("tags", "标签，用逗号分隔", { value: container.tags.filter(Boolean).join(",") }),
-    ...(container.tags.includes("") ? [field("keep_empty", "空标签", { type: "checkbox", checked: true })] : []),
+    field("tags", "标签，用逗号分隔", { value: expected.filter(Boolean).join(",") }),
+    ...(expected.includes("") ? [field("keep_empty", "空标签", { type: "checkbox", checked: true })] : []),
   ], { label: "保存", submit: async form => {
     const tags = new Set(form.get("tags").split(/[,，]/).filter(Boolean));
     if (form.has("keep_empty")) tags.add("");
-    if (tags.size === container.tags.length && container.tags.every(tag => tags.has(tag))) return;
+    if (tags.size === expected.length && expected.every(tag => tags.has(tag))) return;
     const id = container.container_id, saves = target.tagSaves, save = Symbol();
     saves.set(id, save);
-    await update(app, "patch", { id, patch: { tags: [...tags] } }, ({ container: saved }) => {
+    await update(app, "patch", { id, patch: { tags: [...tags], expected_tags: expected } }, ({ container: saved }) => {
       if (app.state.view !== "files") return false;
       const tag = $("filters").elements.tag.value;
       if (saves.get(id) === save) app.updateFileTags(saved, !tag || saved.tags.includes(tag));

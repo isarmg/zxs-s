@@ -1,6 +1,6 @@
 use std::{sync::mpsc, thread, time::Duration};
 
-use rusqlite::{Connection, StatementStatus, params};
+use rusqlite::{Connection, StatementStatus, named_params};
 
 use crate::{
     domain::{
@@ -361,16 +361,16 @@ fn late_container_pages_seek_to_the_cursor() -> Result<()> {
     ] {
         let names = listing
             .query_map(
-                params![
-                    cursor_folder,
-                    cursor_name,
-                    cursor_name,
-                    folder,
-                    None::<String>,
-                    None::<String>,
-                    11,
-                    first,
-                    end
+                named_params![
+                    ":cursor_folder": cursor_folder,
+                    ":cursor_name": cursor_name,
+                    ":cursor_id": cursor_name,
+                    ":folder": folder,
+                    ":tag": None::<String>,
+                    ":keyword": None::<String>,
+                    ":page_limit": 11,
+                    ":desc_start": first,
+                    ":desc_end": end,
                 ],
                 |row| row.get::<_, String>(1),
             )?
@@ -396,16 +396,16 @@ fn recursive_pages_seek_past_siblings_between_parent_and_children() -> Result<()
     for (cursor, expected) in [("", ["z", "010000"]), ("z", ["010000", "010001"])] {
         let names = listing
             .query_map(
-                params![
-                    "/disk",
-                    cursor,
-                    "parent",
-                    "/disk",
-                    None::<String>,
-                    None::<String>,
-                    2,
-                    "/disk/",
-                    "/disk0"
+                named_params![
+                    ":cursor_folder": "/disk",
+                    ":cursor_name": cursor,
+                    ":cursor_id": "parent",
+                    ":folder": "/disk",
+                    ":tag": None::<String>,
+                    ":keyword": None::<String>,
+                    ":page_limit": 2,
+                    ":desc_start": "/disk/",
+                    ":desc_end": "/disk0",
                 ],
                 |row| row.get::<_, String>(1),
             )?
@@ -443,16 +443,16 @@ fn tagged_pages_use_the_tag_index_for_sparse_filters() -> Result<()> {
         let mut listing = connection.prepare(container_listing(&connection, &filter, 100)?)?;
         let names = listing
             .query_map(
-                params![
-                    folder,
-                    cursor,
-                    cursor,
-                    folder,
-                    tag,
-                    None::<String>,
-                    101,
-                    folder,
-                    scope.unwrap_or("0")
+                named_params![
+                    ":cursor_folder": folder,
+                    ":cursor_name": cursor,
+                    ":cursor_id": cursor,
+                    ":folder": folder,
+                    ":tag": tag,
+                    ":keyword": None::<String>,
+                    ":page_limit": 101,
+                    ":desc_start": folder,
+                    ":desc_end": scope.unwrap_or("0"),
                 ],
                 |row| row.get::<_, String>(1),
             )?

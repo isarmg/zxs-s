@@ -21,6 +21,9 @@ from smoke import context_connection, upload_headers
 # test to close its socket after the real Linux system call succeeds.
 PAUSE_FSYNC = r"""
 #include <errno.h>
+#include <fnmatch.h>
+#include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -30,6 +33,20 @@ PAUSE_FSYNC = r"""
 #include <unistd.h>
 
 int fsync(int fd) {
+    const char *pattern = getenv("ZXS_TEST_FULL_PATTERN");
+    const char *trigger = getenv("ZXS_TEST_FULL_TRIGGER");
+    if (pattern && trigger && access(trigger, F_OK) == 0) {
+        char link[64], path[PATH_MAX];
+        snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+        ssize_t size = readlink(link, path, sizeof(path) - 1);
+        if (size >= 0) {
+            path[size] = '\0';
+            if (fnmatch(pattern, path, FNM_PATHNAME) == 0 && unlink(trigger) == 0) {
+                errno = ENOSPC;
+                return -1;
+            }
+        }
+    }
     int result = syscall(SYS_fsync, fd);
     if (result != 0) return result;
     struct stat file, target;
@@ -165,10 +182,10 @@ class ContainerPublication(ServerCase):
             sleep(.01)
         return match
 
-    def send_patch(self, route, fields):
+    def send_edit(self, route, fields, method="PATCH"):
         t = self.zxs
         conn = self.enterContext(context_connection(t.port))
-        conn.request("PATCH", route, json.dumps(fields),
+        conn.request(method, route, json.dumps(fields),
                      {"Authorization": f"Bearer {t.token}", "Content-Type": "application/json"})
         return conn
 
@@ -217,7 +234,7 @@ class ContainerPublication(ServerCase):
             with self.at_sync(listener):
                 self.assertTrue((self.zxs.path(container) / "v000002/draft").is_file())
                 edit = {"expected_path": "/disk1/team/draft", "name": "final"}
-                rename = self.send_patch(f"/containers/{cid}", edit)
+                rename = self.send_edit(f"/containers/{cid}", edit)
                 indexed, = self.listing(ids=cid)["containers"]
                 self.assertEqual(indexed["latest_version"], 1)
                 self.assertFalse(select([rename.sock], [], [], .25)[0], "rename replied before publication")
@@ -240,6 +257,8 @@ class ContainerPublication(ServerCase):
         first = self.create(original + "/nested", "draft", b"original", tags=["before"])
         cid = first["container"]["container_id"]
         latest = self.append(cid, 1, b"revision")
+        history_id = self.create(original, "history", b"v1")["container"]["container_id"]
+        retained = self.append(history_id, 1, b"v2")["version"]
         t.http("POST", "/folders", 201, {"folder": "/disk1/archive"})
         listener = self.watch_sync(t.data / "disk1/archive")
         with ThreadPoolExecutor(1) as pool:
@@ -247,11 +266,13 @@ class ContainerPublication(ServerCase):
             with self.at_sync(listener):
                 self.assertTrue((t.data / "disk1/archive/team/nested/draft/v000002/draft").is_file())
                 route = f"/containers/{cid}"
-                tagging = self.send_patch(route, {"tags": ["after"]})
-                stale = self.send_patch(route, {"expected_path": original + "/nested/draft", "name": "other"})
+                tagging = self.send_edit(route, {"expected_tags": ["before"], "tags": ["after"]})
+                prune = self.send_edit(f"/containers/{history_id}/prune", {"first_retained_version": 2,
+                                       "expected_latest_version": 2, "expected_first_retained_version": 1}, "POST")
+                stale = self.send_edit(route, {"expected_path": original + "/nested/draft", "name": "other"})
                 indexed, = self.listing(ids=cid)["containers"]
                 self.assertEqual(indexed["folder"], original + "/nested")
-                self.assertFalse(select([tagging.sock, stale.sock], [], [], .25)[0])
+                self.assertFalse(select([tagging.sock, stale.sock, prune.sock], [], [], .25)[0])
             self.assertEqual(move.result()[0]["folder"], moved)
         response = tagging.getresponse()
         data = response.read()
@@ -262,10 +283,54 @@ class ContainerPublication(ServerCase):
         response = stale.getresponse()
         self.assertEqual(response.status, 409)
         self.assertEqual(json.loads(response.read())["reason"], "path_changed")
+        response = prune.getresponse()
+        self.assertEqual(response.status, 204, response.read())
+        self.assertEqual(self.detail(history_id)["versions"], [retained])
+        t.http("GET", f"/containers/{history_id}/versions/1/payload", 404)
+        self.assertEqual(self.payload(history_id, 2), b"v2")
         self.assertEqual(self.detail(cid),
                          {"container": updated, "versions": [first["version"], latest["version"]]})
         self.assertEqual(self.payload(cid, 1), b"original")
         self.assertEqual(self.payload(cid, 2), b"revision")
+
+    def test_marker_storage_full_before_and_after_rename(self):
+        t = self.zxs
+        item = self.create("/disk1", "original", b"original")["container"]
+        route = f"/containers/{item['container_id']}"
+        inflight = t.data / ".zxs/inflight"
+        trigger = t.root / "fail-one-sync"
+        edit = {"tags": ["new"], "expected_tags": []}
+        for pattern, published in [(inflight / "*.tmp", False), (inflight, True)]:
+            with self.subTest(published=published):
+                t.stop()
+                t.env.update(LD_PRELOAD=str(self.library), ZXS_TEST_FULL_PATTERN=str(pattern),
+                             ZXS_TEST_FULL_TRIGGER=str(trigger))
+                t.start()
+                t.login_session()
+                trigger.touch()
+                error, _ = t.http("PATCH", route, 507, edit)
+                self.assertEqual(error["code"], "storage_full")
+                self.assertFalse(trigger.exists())
+                self.assertEqual(json.loads((t.path(item) / ".zxs").read_bytes())["tags"], [])
+                if published:
+                    marker, = inflight.iterdir()
+                    self.assertEqual(marker.suffix, ".dirty")
+                    for _ in range(2):
+                        self.assertEqual(t.http("GET", "/folders?folder=/disk2", 503)[0]["code"], "recovery_required")
+                    log = (t.root / "server.log").read_text()
+                    self.assertEqual(log.count("entering recovery mode"), 1)
+                    self.assertIn(marker.stem, log)
+                    self.assertIn("publish_marker", log)
+                    self.assertIn("No space left on device", log)
+                else:
+                    self.assertEqual(list(inflight.iterdir()), [])
+                    self.assertEqual(list((t.data / "disk1/.zxs/staging").iterdir()), [])
+                    t.http("POST", "/folders", 201, {"folder": "/disk2/independent"})
+                    self.assertNotIn("entering recovery mode", (t.root / "server.log").read_text())
+        t.stop()
+        t.start()
+        t.login_session()
+        self.assertEqual(t.http("PATCH", route, 200, edit)[0]["tags"], ["new"])
 
     def test_crash_mid_publication_recovers_without_losing_acknowledged_sibling(self):
         t = self.zxs
@@ -326,9 +391,9 @@ class ContainerPublication(ServerCase):
                                  fields | {"expected_path": "/disk1/source/first"})
             with self.at_sync(listener):
                 self.assertTrue((target / "shared").is_dir())
-                other = self.send_patch(f"/containers/{second}",
+                other = self.send_edit(f"/containers/{second}",
                                         fields | {"expected_path": "/disk1/other/second"})
-                folder = self.send_patch("/folders", {"from": "/disk1/source", "to": "/disk1/moved"})
+                folder = self.send_edit("/folders", {"from": "/disk1/source", "to": "/disk1/moved"})
             self.assertEqual(rename.result()[0]["name"], "shared")
         reject = other.getresponse()
         self.assertEqual(reject.status, 409)

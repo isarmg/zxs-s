@@ -32,7 +32,7 @@ impl Access {
     }
 
     pub fn authorize(&self, request: &mut Request) -> Result<Reply> {
-        let key: Key = json_input(request)?;
+        let key: Key = json_input(request, super::METADATA_LIMIT)?;
         let mut entrance = self
             .entrance
             .lock()

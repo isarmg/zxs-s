@@ -13,7 +13,7 @@ use super::{
     Workspace, local_state, occupied_path,
 };
 use crate::{
-    domain::{ContentHashes, FileState, InterruptedCheckout, Revision, Version},
+    domain::{FileState, InterruptedCheckout, Revision, Version},
     store::layout::{TempDir, kind, mount_boundary, parent, preflight_creation},
     transport::DownloadVersion,
     zip_bundle::{self, Bundle, Checkout},
@@ -114,8 +114,8 @@ impl Workspace {
             && let Some(track) = &prior
         {
             let state = local_state(&self.layout, track)?;
-            let same_restoration = matches!(&track.hashes, ContentHashes::File(hash)
-                if track.restored_from == Some(version.number) && hash == &version.blake3);
+            let same_restoration = track.restored_from == Some(version.number)
+                && track.snapshot.file_hash() == Some(&version.blake3);
             if matches!(state, FileState::Modified) && !same_restoration {
                 return Err(Error::CheckoutConflict);
             }

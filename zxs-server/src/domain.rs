@@ -23,6 +23,8 @@ pub enum Error {
     PathChanged(String),
     #[error("{0}")]
     VersionChanged(String),
+    #[error("container tags changed")]
+    TagsChanged,
     #[error("{0}")]
     TargetOccupied(String),
     #[error("container has an in-flight write")]

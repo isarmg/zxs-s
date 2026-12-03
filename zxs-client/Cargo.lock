@@ -827,4 +827,13 @@ dependencies = [
  "ureq",
  "winsafe",
  "zip",
+ "zxs-fs",
+]
+
+[[package]]
+name = "zxs-fs"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "winsafe",
 ]

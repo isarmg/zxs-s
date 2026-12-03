@@ -6,8 +6,8 @@ use super::{Workspace, browse};
 
 use crate::{
     domain::{
-        Blake3Hash, ContentHashes, EntryKind, Error, FileState, InterruptedCheckout, LocalPath,
-        MemberHashes, Result, Snapshot, Stamp, Status, Track,
+        Blake3Hash, BundleSnapshot, EntryKind, Error, FileState, InterruptedCheckout, LocalPath,
+        Result, Snapshot, Stamp, Status, Track,
     },
     store::{
         digest,
@@ -105,27 +105,23 @@ fn inspect_track(
         }
         result => result?,
     };
-    match (&track.snapshot, &track.hashes, entry_metadata(&target)?) {
-        (_, _, None) => return Ok((FileState::Missing, None)),
+    match (&track.snapshot, entry_metadata(&target)?) {
+        (_, None) => return Ok((FileState::Missing, None)),
         _ if track.restored_from.is_some() => return Ok((FileState::Modified, None)),
-        (Snapshot::File(stamp), ContentHashes::File(hash), Some((EntryKind::File, metadata)))
-            if Stamp::from_metadata(&metadata)? == *stamp =>
+        (Snapshot::File(file), Some((EntryKind::File, metadata)))
+            if Stamp::from_metadata(&metadata)? == file.stamp =>
         {
             if let Some(actual) = verify_contents.then(|| digest::file(&target)).transpose()?
-                && &actual != hash
+                && actual != file.blake3
             {
-                return Ok((FileState::Modified, Some((stamp.clone(), actual))));
+                return Ok((FileState::Modified, Some((file.stamp.clone(), actual))));
             }
         }
-        (
-            Snapshot::Bundle(previous),
-            ContentHashes::Bundle(hashes),
-            Some((EntryKind::Directory, _)),
-        ) if let Some(manifest) = zip_bundle::manifest_path(&target)? => {
+        (Snapshot::Bundle(previous), Some((EntryKind::Directory, _)))
+            if let Some(manifest) = zip_bundle::manifest_path(&target)? =>
+        {
             let members = zip_bundle::collect(&target, &manifest)?;
-            if !members.iter().map(|(member, _)| member).eq(previous)
-                || verify_contents && !same_bundle_contents(&members, hashes)?
-            {
+            if !same_bundle_contents(&members, previous, verify_contents)? {
                 return Ok((FileState::Modified, None));
             }
         }
@@ -134,15 +130,26 @@ fn inspect_track(
     Ok((FileState::Clean, None))
 }
 
-fn same_bundle_contents(members: &[ScannedMember], hashes: &MemberHashes) -> Result<bool> {
-    for (member, hash) in hashes {
-        let Ok(index) = members.binary_search_by(|(entry, _)| entry.path.cmp(member)) else {
-            return Ok(false);
-        };
-        let source = &members[index].1;
-        zip_bundle::check_source(source, member.depth())?;
-        if digest::file(source)? != *hash {
-            return Ok(false);
+fn same_bundle_contents(
+    members: &[ScannedMember],
+    previous: &BundleSnapshot,
+    verify: bool,
+) -> Result<bool> {
+    let pairs = members.iter().zip(previous);
+    if members.len() != previous.len()
+        || !pairs.clone().all(|(member, (path, file))| {
+            member.path == *path && member.stamp.as_ref() == file.as_ref().map(|file| &file.stamp)
+        })
+    {
+        return Ok(false);
+    }
+    if verify {
+        for (member, (path, file)) in pairs {
+            let Some(file) = file else { continue };
+            zip_bundle::check_source(&member.source, path.depth())?;
+            if digest::file(&member.source)? != file.blake3 {
+                return Ok(false);
+            }
         }
     }
     Ok(true)

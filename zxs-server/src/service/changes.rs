@@ -58,7 +58,7 @@ impl State {
         Ok((revision, file))
     }
 
-    pub fn patch(&self, id: &ContainerId, patch: Patch) -> Result<Container> {
+    pub fn patch(&self, id: &ContainerId, mut patch: Patch) -> Result<Container> {
         let moving = patch.name.is_some() || patch.folder.is_some();
         if moving && patch.tags.is_some() {
             return Err(invalid("rename and tag changes are separate operations"));
@@ -66,16 +66,27 @@ impl State {
         if moving != patch.expected_path.is_some() {
             return Err(invalid("expected_path must accompany a path change"));
         }
+        if patch.tags.is_some() != patch.expected_tags.is_some() {
+            return Err(invalid("tags and expected_tags must be supplied together"));
+        }
+        patch.expected_tags = patch.expected_tags.map(sort_tags);
+        patch.tags = patch.tags.map(sort_tags);
         let (previous, movement, guard) = self.lock_patch(id, &patch)?;
+        if patch
+            .expected_tags
+            .is_some_and(|tags| tags != previous.tags)
+        {
+            return Err(Error::TagsChanged);
+        }
         let mut container = previous.clone();
         container.folder = patch.folder.unwrap_or(container.folder);
         container.name = patch.name.unwrap_or(container.name);
-        container.tags = patch.tags.map_or(container.tags, sort_tags);
+        container.tags = patch.tags.unwrap_or(container.tags);
         self.available((&container.folder, &container.name), Some(&previous))?;
-        let tx_id = new_tx_id()?;
         if previous == container {
             return Ok(previous);
         }
+        let tx_id = new_tx_id()?;
         if previous.tags != container.tags {
             container.updated_at = now();
         }

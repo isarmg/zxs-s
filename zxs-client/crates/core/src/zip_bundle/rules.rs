@@ -8,7 +8,7 @@ use std::{
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use crate::{
-    domain::{EntryKind, Error, LocalPath, Member, Result, Stamp, invalid},
+    domain::{EntryKind, Error, LocalPath, Result, Stamp, invalid},
     store::layout::{
         IGNORE_FILE, WORKSPACE_DIR, exact_entry, kind, move_new, read_small, sync_directory,
     },
@@ -44,9 +44,9 @@ impl Rules {
     pub(super) fn check_replacement(&self, root: &Path, next: &Self) -> Result<()> {
         if self.0.num_ignores() != 0
             && self.1 != next.1
-            && let Some((member, _)) = inventory(root, next)?
+            && let Some(member) = inventory(root, next)?
                 .into_iter()
-                .find(|(member, _)| self.ignores(&member.path, member.kind == EntryKind::Directory))
+                .find(|member| self.ignores(&member.path, member.stamp.is_none()))
         {
             return Err(Error::LocalConflict(format!(
                 "新忽略规则将纳入本地文件：{}",
@@ -97,7 +97,12 @@ pub fn manifest_path(root: &Path) -> Result<Option<PathBuf>> {
     Ok((exact_entry(&path)? && kind(&path)? == Some(EntryKind::File)).then_some(path))
 }
 
-pub type ScannedMember = (Member, PathBuf);
+#[derive(Clone, Debug)]
+pub struct ScannedMember {
+    pub path: LocalPath,
+    pub source: PathBuf,
+    pub stamp: Option<Stamp>,
+}
 
 pub(crate) fn check_source(source: &Path, depth: usize) -> Result<()> {
     for path in source.ancestors().take(depth) {
@@ -144,7 +149,7 @@ fn inventory_with_links(
         &mut members,
         &mut skipped_links,
     )?;
-    members.sort_unstable_by(|left, right| left.0.path.cmp(&right.0.path));
+    members.sort_unstable_by(|left, right| left.path.cmp(&right.path));
     Ok(members)
 }
 
@@ -188,27 +193,23 @@ fn scan(
             continue;
         }
         let source = entry.path();
-        let kind = if file_type.is_dir() {
+        let stamp = if file_type.is_dir() {
             check_source(&source, relative.depth())?;
             scan(&source, &relative, rules, members, skipped_links)?;
-            EntryKind::Directory
+            None
         } else if file_type.is_file() {
-            EntryKind::File
+            Some(Stamp::from_metadata(&entry.metadata()?)?)
         } else {
             return Err(invalid(format!(
                 "unsupported bundle entry {}",
                 source.display()
             )));
         };
-        let stamp = (kind == EntryKind::File)
-            .then(|| Stamp::from_metadata(&entry.metadata()?))
-            .transpose()?;
-        let member = Member {
+        members.push(ScannedMember {
             path: relative,
-            kind,
+            source,
             stamp,
-        };
-        members.push((member, source));
+        });
     }
     Ok(())
 }

@@ -112,15 +112,19 @@ pub struct NewVersion {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Patch {
-    #[serde(default, deserialize_with = "expected_path")]
+    #[serde(default, deserialize_with = "present")]
     pub expected_path: Option<FolderPath>,
     pub folder: Option<FolderPath>,
     pub name: Option<FileName>,
     pub tags: Option<Vec<TagName>>,
+    #[serde(default, deserialize_with = "present")]
+    pub expected_tags: Option<Vec<TagName>>,
 }
 
-fn expected_path<'de, D: Deserializer<'de>>(input: D) -> Result<Option<FolderPath>, D::Error> {
-    FolderPath::deserialize(input).map(Some)
+fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

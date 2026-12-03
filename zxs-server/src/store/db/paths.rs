@@ -69,6 +69,7 @@ impl Db {
 
 pub(super) fn descendants(key: &str) -> (String, String) {
     let trimmed = key.trim_end_matches('/');
+    // In SQLite's BINARY order, '0' immediately follows '/'. This excludes sibling prefixes.
     (format!("{trimmed}/"), format!("{trimmed}0"))
 }
 

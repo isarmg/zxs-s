@@ -14,7 +14,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
 };
 use serde_json::json;
 
@@ -68,7 +68,11 @@ pub fn router(state: Shared) -> Router {
         .route("/containers", get(list).post(writes::upload))
         .route(
             "/containers/{id}",
-            get(detail).patch(writes::patch).delete(writes::recycle),
+            // A tag edit carries both the observed and requested metadata.
+            patch(writes::patch)
+                .layer(DefaultBodyLimit::max(2 * METADATA_LIMIT))
+                .get(detail)
+                .delete(writes::recycle),
         )
         .route("/containers/{id}/prune", post(writes::prune))
         .route("/containers/{id}/versions", post(writes::upload))
@@ -157,6 +161,7 @@ impl Error {
         match self {
             Self::PathChanged(_) => conflict("path_changed"),
             Self::VersionChanged(_) => conflict("version_changed"),
+            Self::TagsChanged => conflict("tags_changed"),
             Self::ContainerBusy => conflict("container_busy"),
             Self::TargetOccupied(_) => conflict("target_occupied"),
             Self::FolderNotEmpty => conflict("folder_not_empty"),

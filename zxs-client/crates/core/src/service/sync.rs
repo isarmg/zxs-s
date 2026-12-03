@@ -318,7 +318,7 @@ impl Workspace {
     fn sync_folder(&self, local: &LocalPath, tracked: Option<&BTreeSet<String>>) -> Result<()> {
         let occupied = match tracked {
             Some(tracked) => std::iter::successors(Some(local.clone()), LocalPath::parent)
-                .any(|ancestor| tracked.contains(&ancestor.key())),
+                .any(|ancestor| tracked.contains(ancestor.as_str())),
             None => self
                 .db
                 .overlapping_path(local, None)?

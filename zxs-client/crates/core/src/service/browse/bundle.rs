@@ -13,8 +13,7 @@ impl Workspace {
         let ancestors: Vec<_> =
             std::iter::successors(Some(directory.clone()), LocalPath::parent).collect();
         for candidate in ancestors.into_iter().rev() {
-            let key = candidate.key();
-            if let Some(checkout) = checkouts.iter().find(|checkout| checkout.path.key() == key) {
+            if let Some(checkout) = checkouts.iter().find(|checkout| checkout.path == candidate) {
                 return Ok((checkout.kind == EntryKind::Directory)
                     .then(|| (checkout.path.clone(), Some(checkout.container_id.clone()))));
             }

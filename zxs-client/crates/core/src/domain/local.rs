@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{Blake3Hash, Container, ContainerId, Error, FileName, FolderPath, Result, VersionNum};
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(try_from = "String", into = "String")]
+#[serde(try_from = "String")]
 pub struct LocalPath(String);
 
 impl LocalPath {
@@ -28,9 +28,6 @@ impl LocalPath {
     }
     pub(crate) fn name(&self) -> &str {
         self.0.rsplit('/').next().unwrap_or_default()
-    }
-    pub(crate) fn key(&self) -> String {
-        self.0.clone()
     }
     #[must_use]
     pub fn is_root(&self) -> bool {
@@ -86,6 +83,12 @@ pub enum EntryKind {
     Directory,
 }
 
+impl EntryKind {
+    pub(crate) fn from_is_file(is_file: bool) -> Self {
+        if is_file { Self::File } else { Self::Directory }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stamp {
@@ -114,12 +117,16 @@ fn nanoseconds(duration: std::time::Duration) -> i128 {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Member {
-    pub path: LocalPath,
-    pub kind: EntryKind,
-    pub stamp: Option<Stamp>,
+pub struct FileSnapshot {
+    pub stamp: Stamp,
+    pub blake3: Blake3Hash,
 }
 
+/// Every included path has one entry. Directories have no file contents.
+pub type BundleSnapshot = BTreeMap<LocalPath, Option<FileSnapshot>>;
+pub type MemberHashes = BTreeMap<LocalPath, Blake3Hash>;
+
+/// A file being prepared for upload has a stamp. A persisted track also carries its verified hash.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -127,23 +134,22 @@ pub struct Member {
     rename_all = "snake_case",
     deny_unknown_fields
 )]
-pub enum Snapshot {
-    File(Stamp),
-    Bundle(Vec<Member>),
+pub enum Snapshot<F = FileSnapshot> {
+    File(F),
+    Bundle(BundleSnapshot),
 }
 
-pub type MemberHashes = BTreeMap<LocalPath, Blake3Hash>;
+impl Snapshot {
+    pub(crate) fn file(stamp: Stamp, blake3: Blake3Hash) -> Self {
+        Self::File(FileSnapshot { stamp, blake3 })
+    }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    content = "data",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
-pub enum ContentHashes {
-    File(Blake3Hash),
-    Bundle(MemberHashes),
+    pub(crate) fn file_hash(&self) -> Option<&Blake3Hash> {
+        match self {
+            Self::File(file) => Some(&file.blake3),
+            Self::Bundle(_) => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -212,7 +218,6 @@ pub struct Track {
     pub version: VersionNum,
     pub endpoint: String,
     pub snapshot: Snapshot,
-    pub hashes: ContentHashes,
     pub remote_missing: bool,
     pub mirrored: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,10 +228,10 @@ pub struct Track {
 
 impl Track {
     pub fn baseline_hash(&self) -> Option<&Blake3Hash> {
-        self.remote_blake3.as_ref().or(match &self.hashes {
-            ContentHashes::File(hash) if self.restored_from.is_none() => Some(hash),
-            _ => None,
-        })
+        match self.restored_from {
+            Some(_) => self.remote_blake3.as_ref(),
+            None => self.remote_blake3.as_ref().or(self.snapshot.file_hash()),
+        }
     }
 
     pub fn baseline(&self) -> Revision {

@@ -199,7 +199,7 @@ impl Workspace {
         let mut entries: BTreeMap<_, _> = parents
             .iter()
             .filter(|path| direct(path))
-            .map(|path| (path.key(), directory_entry(path.clone(), false)))
+            .map(|path| (path.clone(), directory_entry(path.clone(), false)))
             .collect();
         let tracks = self.db.child_tracks(directory)?;
         let (tracked_status, mut links, mut warnings) =
@@ -215,7 +215,7 @@ impl Workspace {
             let can_submit = child.depth() > 1
                 || read_directory(&self.layout.path(&child)?)?
                     .is_some_and(|mut children| children.next().is_some());
-            entries.insert(child.key(), directory_entry(child, can_submit));
+            entries.insert(child.clone(), directory_entry(child, can_submit));
         }
         for status in tracked_status
             .into_iter()
@@ -232,7 +232,7 @@ impl Workspace {
             };
             let can_submit = !status.remote_missing && !matches!(status.state, FileState::Clean);
             entries.insert(
-                status.path.key(),
+                status.path.clone(),
                 WorkspaceEntry {
                     status,
                     local_kind,

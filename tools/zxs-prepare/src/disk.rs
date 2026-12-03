@@ -3,7 +3,7 @@ mod publication;
 mod tests;
 
 use std::{
-    ffi::OsStr,
+    collections::BTreeMap,
     fs::{self, File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
 };
@@ -40,7 +40,7 @@ impl DiskKind {
     }
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Status {
     Empty,
@@ -78,17 +78,14 @@ pub struct Report {
 
 pub fn scan(path: &Path, within: &str) -> Result<Scan> {
     let disk = Disk::read(path)?;
-    let (status, entries) = if paths::exists(&disk.pending())? {
-        (Status::Pending, Vec::new())
-    } else if paths::exists(&disk.marker())? {
-        (Status::Prepared, Vec::new())
-    } else {
-        disk.check_system()?;
-        browse(&disk.root, within)?
+    let status = disk.state()?;
+    let entries = match status {
+        Status::Empty | Status::Data => browse(&disk.root, within)?,
+        Status::Pending | Status::Prepared => Vec::new(),
     };
     Ok(Scan {
         mount_name: default_mount_name(&disk.root)
-            .filter(|name| crate::name_policy::validate_component(name).is_ok())
+            .filter(|name| zxs_fs::names::validate_component(name).is_ok())
             .map(str::to_owned),
         root: disk.root,
         status,
@@ -96,18 +93,13 @@ pub fn scan(path: &Path, within: &str) -> Result<Scan> {
     })
 }
 
-fn browse(root: &Path, within: &str) -> Result<(Status, Vec<Listed>)> {
+fn browse(root: &Path, within: &str) -> Result<Vec<Listed>> {
     let within = if within == "." { "" } else { within };
     let within = paths::relative_path(within);
     let within = paths::without_trailing_separator(&within);
     let directory = paths::within(root, within)?;
     let entries = paths::entries(&directory, within.is_empty())?;
-    let status = if within.is_empty() && entries.is_empty() {
-        Status::Empty
-    } else {
-        Status::Data
-    };
-    let entries = entries
+    entries
         .iter()
         .map(|entry| {
             let name = entry.utf8_name()?;
@@ -123,22 +115,12 @@ fn browse(root: &Path, within: &str) -> Result<(Status, Vec<Listed>)> {
                     .map(|error| error.to_string()),
             })
         })
-        .collect::<Result<_>>()?;
-    Ok((status, entries))
+        .collect()
 }
 
 pub fn init(path: &Path, kind: DiskKind) -> Result<Report> {
     let disk = Disk::read(path)?;
-    if disk.has_data()? {
-        disk.require_fresh()?;
-        return Err(invalid("初始化空盘要求所选目录为空"));
-    }
-    let _lock = disk.lock()?;
-    disk.require_fresh()?;
-    if disk.has_data()? {
-        return Err(invalid("所选目录已有数据"));
-    }
-    clean_stage(&disk.stage())?;
+    let _lock = disk.begin(Status::Empty)?;
     disk.commit(Pending {
         kind,
         disk_id: identifier(None)?,
@@ -156,23 +138,17 @@ pub fn prepare(path: &Path, mount_name: Option<&str>, bundle: &[String]) -> Resu
         .ok_or_else(|| invalid("请指定服务端的一级挂载目录名"))
         .and_then(paths::name)
         .or_else(|error| {
-            disk.require_fresh()?;
+            disk.require(Status::Data)?;
             Err(error)
         })?;
-    if !disk.has_data()? {
-        disk.require_fresh()?;
-        return Err(disk.empty_prepare_error());
-    }
-    let _lock = disk.lock()?;
-    disk.require_fresh()?;
+    let _lock = disk.begin(Status::Data)?;
     let stage = disk.stage();
-    clean_stage(&stage)?;
     fs::create_dir(&stage)?;
     let tree = match build::stage(&disk.root, &stage, mount, bundle).and_then(|tree| {
         if tree.originals.is_empty() {
             return Err(disk.empty_prepare_error());
         }
-        check_names(&disk.root, &tree.originals)?;
+        check_root(&disk.root, tree.originals.iter(), std::iter::empty())?;
         Ok(tree)
     }) {
         Ok(tree) => tree,
@@ -267,7 +243,6 @@ impl Disk {
         Ok(false)
     }
 
-    #[cfg(feature = "full")]
     fn empty_prepare_error(&self) -> crate::Error {
         invalid(format!(
             "所选目录为空 {} · 请确认磁盘已挂载；准备空盘请使用 init",
@@ -302,12 +277,6 @@ impl Disk {
     }
 
     fn lock(&self) -> Result<File> {
-        if !paths::exists(&self.pending())? {
-            if paths::exists(&self.marker())? {
-                return Err(invalid("磁盘已准备，原盘身份已保留"));
-            }
-            self.check_system()?;
-        }
         paths::mkdir(&self.system)?;
         paths::mkdir(&self.work)?;
         let file = OpenOptions::new()
@@ -323,31 +292,65 @@ impl Disk {
         }
     }
 
-    fn require_fresh(&self) -> Result<()> {
+    fn state(&self) -> Result<Status> {
         if paths::exists(&self.pending())? {
-            Err(invalid("此盘已有准备记录，请使用 resume"))
-        } else if paths::exists(&self.marker())? {
-            Err(invalid("此盘已准备"))
-        } else {
-            self.check_system()
+            return Ok(Status::Pending);
         }
+        if paths::exists(&self.marker())? {
+            return Ok(Status::Prepared);
+        }
+        self.check_system()?;
+        Ok(if self.has_data()? {
+            Status::Data
+        } else {
+            Status::Empty
+        })
+    }
+
+    fn require(&self, expected: Status) -> Result<()> {
+        match self.state()? {
+            state if state == expected => Ok(()),
+            Status::Pending => Err(invalid("此盘已有准备记录，请使用 resume")),
+            Status::Prepared => Err(invalid("此盘已准备")),
+            Status::Empty => Err(self.empty_prepare_error()),
+            Status::Data => Err(invalid("初始化空盘要求所选目录为空")),
+        }
+    }
+
+    fn begin(&self, expected: Status) -> Result<File> {
+        self.require(expected)?;
+        let lock = self.lock()?;
+        self.require(expected)?;
+        clean_stage(&self.stage())?;
+        Ok(lock)
     }
 }
 
-fn check_names<'a>(root: &Path, expected: impl IntoIterator<Item = &'a String>) -> Result<()> {
-    let mut names = paths::spellings(root)?;
-    names.remove(OsStr::new(SYSTEM));
-    for name in expected {
-        if !names.remove(OsStr::new(name)) {
-            return Err(invalid(format!(
-                "准备期间根目录项目缺失或拼写已改变 {name}"
-            )));
+fn check_root<'a>(
+    root: &Path,
+    originals: impl Iterator<Item = &'a String>,
+    published: impl Iterator<Item = &'a String>,
+) -> Result<()> {
+    let mut expected: BTreeMap<_, _> = originals
+        .map(|name| (name.as_str(), false))
+        .chain(published.map(|name| (name.as_str(), true)))
+        .collect();
+    for entry in paths::entries(root, true)? {
+        let name = entry.utf8_name()?;
+        match expected.remove(name) {
+            Some(true) if entry.kind == EntryKind::Directory => {}
+            Some(false) if entry.kind != EntryKind::Unsupported => {}
+            _ => {
+                return Err(invalid(format!(
+                    "准备期间根目录出现计划外项目 {}",
+                    entry.path.display()
+                )));
+            }
         }
     }
-    if let Some(extra) = names.first() {
+    if let Some((name, _)) = expected.first_key_value() {
         return Err(invalid(format!(
-            "准备期间根目录出现计划外项目 {}",
-            root.join(extra).display()
+            "准备期间根目录项目缺失或拼写已改变 {name}"
         )));
     }
     Ok(())

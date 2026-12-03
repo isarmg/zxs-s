@@ -1,6 +1,6 @@
 use std::{
     fs::{File, OpenOptions},
-    io::{Cursor, Seek, Write},
+    io::{Cursor, Read, Seek, Write},
     path::Path,
     sync::LazyLock,
 };
@@ -14,7 +14,8 @@ use super::{
 };
 use crate::{
     domain::{
-        BUFFER, Blake3Hash, EntryKind, Error, METADATA_LIMIT, MemberHashes, Result, Stamp, invalid,
+        BUFFER, BundleSnapshot, EntryKind, Error, FileSnapshot, METADATA_LIMIT, Result, Stamp,
+        invalid,
     },
     store::{
         digest,
@@ -35,9 +36,9 @@ pub fn pack(
     members: &[ScannedMember],
     destination: &Path,
     manifest_hash: blake3::Hash,
-) -> Result<MemberHashes> {
+) -> Result<BundleSnapshot> {
     let mut budget = SizeBudget::new(members.len())?;
-    for (member, _) in members {
+    for member in members {
         if let Some(stamp) = &member.stamp {
             budget.include(stamp.size)?;
         }
@@ -45,21 +46,21 @@ pub fn pack(
     let missing_manifest = || invalid("a bundle requires a regular root file named .zxsignore");
     let manifest = members
         .iter()
-        .find(|(member, _)| member.path.as_str() == IGNORE_FILE && member.stamp.is_some())
+        .find(|member| member.path.as_str() == IGNORE_FILE && member.stamp.is_some())
         .ok_or_else(missing_manifest)?;
     if manifest
-        .0
         .stamp
         .as_ref()
         .is_some_and(|stamp| stamp.size > METADATA_LIMIT as u64)
     {
-        return Err(changed(&manifest.1));
+        return Err(changed(&manifest.source));
     }
     let mut source_paths = ExactPaths::default();
-    for (member, source) in members {
+    for member in members {
+        let source = &member.source;
         for ancestor in source.ancestors().take(member.path.depth()) {
             let expected = if ancestor == source {
-                member.kind
+                EntryKind::from_is_file(member.stamp.is_some())
             } else {
                 EntryKind::Directory
             };
@@ -73,40 +74,40 @@ pub fn pack(
         .write(true)
         .open(destination)?;
     let mut writer = ZipWriter::new(output);
-    let hash = write_member(&mut writer, manifest, 64 * 1024)?.ok_or_else(missing_manifest)?;
-    if hash.as_str() != manifest_hash.to_hex().as_str() {
-        return Err(changed(&manifest.1));
+    let first = write_member(&mut writer, manifest, 64 * 1024)?.ok_or_else(missing_manifest)?;
+    if first.blake3.as_str() != manifest_hash.to_hex().as_str() {
+        return Err(changed(&manifest.source));
     }
-    let mut hashes = MemberHashes::from([(manifest.0.path.clone(), hash)]);
+    let mut snapshots = BundleSnapshot::from([(manifest.path.clone(), Some(first))]);
     let mut batch = Vec::new();
     let mut bytes = 0;
     for member in members
         .iter()
-        .filter(|member| member.0.path.as_str() != IGNORE_FILE)
+        .filter(|member| member.path.as_str() != IGNORE_FILE)
     {
-        let size = member.0.stamp.as_ref().map_or(0, |stamp| stamp.size);
+        let size = member.stamp.as_ref().map_or(0, |stamp| stamp.size);
         if size > SMALL || bytes + size > WINDOW || batch.len() >= 512 {
-            write_batch(&batch, &mut writer, &mut hashes)?;
+            write_batch(&batch, &mut writer, &mut snapshots)?;
             batch.clear();
             bytes = 0;
         }
         if size > SMALL {
-            let hash = write_member(&mut writer, member, BUFFER)?;
-            hashes.extend(hash.map(|hash| (member.0.path.clone(), hash)));
+            let snapshot = write_member(&mut writer, member, BUFFER)?;
+            snapshots.insert(member.path.clone(), snapshot);
         } else {
             batch.push(member);
             bytes += size;
         }
     }
-    write_batch(&batch, &mut writer, &mut hashes)?;
+    write_batch(&batch, &mut writer, &mut snapshots)?;
     writer.finish()?.sync_all()?;
-    Ok(hashes)
+    Ok(snapshots)
 }
 
 fn write_batch(
     members: &[&ScannedMember],
     writer: &mut ZipWriter<File>,
-    hashes: &mut MemberHashes,
+    snapshots: &mut BundleSnapshot,
 ) -> Result<()> {
     if members.is_empty() {
         return Ok(());
@@ -118,28 +119,28 @@ fn write_batch(
         members
             .par_iter()
             .map(|member| {
-                let size = usize::try_from(member.0.stamp.as_ref().map_or(0, |stamp| stamp.size))
+                let size = usize::try_from(member.stamp.as_ref().map_or(0, |stamp| stamp.size))
                     .map_err(|_| invalid("bundle member exceeds addressable memory"))?;
                 let capacity = size + size / 32 + 16 * 1024;
                 let mut writer = ZipWriter::new(Cursor::new(Vec::with_capacity(capacity)));
-                let hash = write_member(&mut writer, member, 64 * 1024)?;
-                Ok((writer.finish()?, hash))
+                let snapshot = write_member(&mut writer, member, 64 * 1024)?;
+                Ok((writer.finish()?, snapshot))
             })
             .collect::<Result<Vec<_>>>()
     })?;
-    for (member, (mini, hash)) in members.iter().zip(chunks) {
+    for (member, (mini, snapshot)) in members.iter().zip(chunks) {
         writer.merge_archive(ZipArchive::new(mini)?)?;
-        hashes.extend(hash.map(|hash| (member.0.path.clone(), hash)));
+        snapshots.insert(member.path.clone(), snapshot);
     }
     Ok(())
 }
 
 fn write_member<W: Write + Seek>(
     writer: &mut ZipWriter<W>,
-    source: &ScannedMember,
+    member: &ScannedMember,
     buffer: usize,
-) -> Result<Option<Blake3Hash>> {
-    let (member, path) = source;
+) -> Result<Option<FileSnapshot>> {
+    let path = &member.source;
     let mut options = SimpleFileOptions::default()
         .system(zip::System::Unix)
         .last_modified_time(DateTime::default());
@@ -167,11 +168,15 @@ fn write_member<W: Write + Seek>(
         return Err(changed(path));
     }
     writer.start_file(member.path.as_str(), options)?;
-    let (written, hash) = digest::copy(file, writer, buffer.min(digest::buffer_size(stamp.size)))?;
+    let input = file.take(stamp.size);
+    let (written, hash) = digest::copy(input, writer, buffer.min(digest::buffer_size(stamp.size)))?;
     if written != stamp.size || crate::store::layout::stamp(path)? != current {
         return Err(changed(path));
     }
-    Ok(Some(hash))
+    Ok(Some(FileSnapshot {
+        stamp: current,
+        blake3: hash,
+    }))
 }
 
 fn changed(path: &Path) -> Error {

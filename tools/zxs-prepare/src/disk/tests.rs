@@ -558,8 +558,42 @@ fn bundle_limit_is_checked_before_opening_an_oversized_member() -> Result<()> {
 }
 
 #[test]
+fn copying_a_growing_source_stops_at_the_planned_size() -> Result<()> {
+    use std::io::{self, Write};
+    struct AppendDuringCopy {
+        source: File,
+        copied: Vec<u8>,
+    }
+    impl Write for AppendDuringCopy {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if self.copied.is_empty() {
+                self.source.write_all(b" appended")?;
+            }
+            self.copied.write(data)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let fixture = Fixture::new()?;
+    let path = fixture.0.join("export");
+    fs::write(&path, b"original")?;
+    let source = paths::entries(&fixture.0, false)?
+        .pop()
+        .ok_or_else(|| invalid("missing input"))?;
+    let mut output = AppendDuringCopy {
+        source: File::options().append(true).open(&path)?,
+        copied: Vec::new(),
+    };
+    assert!(paths::copy_file(&source, &mut output).is_err());
+    assert_eq!(output.copied, b"original");
+    assert_eq!(fs::read(path)?, b"original appended");
+    Ok(())
+}
+
+#[test]
 fn resume_finishes_a_partially_published_disk() -> Result<()> {
-    for publish_first in [false, true] {
+    for published in 0..=2 {
         let fixture = Fixture::new()?;
         let root = &fixture.0;
         let disk = Disk::read(root)?;
@@ -591,9 +625,13 @@ fn resume_finishes_a_partially_published_disk() -> Result<()> {
         let originals = root.join(".zxs/originals");
         fs::create_dir(&originals)?;
         paths::rename_new(&root.join("a.txt"), &originals.join("a.txt"))?;
-        if publish_first {
+        if published >= 1 {
             paths::rename_new(&photos, &originals.join("Photos"))?;
             paths::rename_new(&disk.stage().join("a.txt"), &root.join("a.txt"))?;
+        }
+        if published == 2 {
+            paths::rename_new(&disk.stage().join("Photos"), &photos)?;
+            fs::remove_dir(disk.stage())?;
         }
         drop(lock);
         assert!(matches!(scan(root, "")?.status, Status::Pending));
@@ -702,6 +740,69 @@ fn resume_checks_all_root_entries_before_relocating_sources() -> Result<()> {
         b"photo"
     );
     assert_eq!(fs::read(root.join("note.txt/v000001/note.txt"))?, b"note");
+    Ok(())
+}
+
+#[test]
+fn empty_disk_resume_keeps_an_unexpected_stage_or_backup_and_withholds_identity() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let disk = Disk::read(&fixture.0)?;
+    let lock = disk.lock()?;
+    let record = Pending {
+        kind: DiskKind::Recycle,
+        disk_id: identifier(None)?,
+        originals: vec![],
+        published: vec![],
+        containers: 0,
+    };
+    paths::write_json(&disk.pending(), &record)?;
+    drop(lock);
+    for directory in [disk.stage(), disk.system.join("originals")] {
+        fs::create_dir(&directory)?;
+        let extra = directory.join("notes.txt");
+        fs::write(&extra, b"keep these bytes")?;
+        assert!(resume(&disk.root).is_err());
+        assert!(!disk.marker().exists());
+        assert!(disk.pending().is_file());
+        assert_eq!(fs::read(&extra)?, b"keep these bytes");
+        fs::remove_file(extra)?;
+        fs::remove_dir(directory)?;
+    }
+    assert_eq!(resume(&disk.root)?.disk_id, record.disk_id);
+    Ok(())
+}
+
+#[test]
+fn invalid_prepare_plans_do_not_move_the_first_source() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let disk = Disk::read(&fixture.0)?;
+    let lock = disk.lock()?;
+    let name = "notes.txt";
+    fs::write(disk.root.join(name), b"original")?;
+    fs::create_dir(disk.stage())?;
+    fs::create_dir(disk.stage().join(name))?;
+    drop(lock);
+    for (kind, sources, outputs) in [
+        (DiskKind::Data, vec![name], vec![]),
+        (DiskKind::Data, vec![name, name], vec![name, name]),
+        (DiskKind::Data, vec![name], vec!["other.txt"]),
+        (DiskKind::Recycle, vec![name], vec![name]),
+    ] {
+        let record = Pending {
+            kind,
+            disk_id: identifier(None)?,
+            originals: sources.into_iter().map(str::to_owned).collect(),
+            published: outputs.into_iter().map(str::to_owned).collect(),
+            containers: 1,
+        };
+        paths::write_json(&disk.pending(), &record)?;
+        assert!(resume(&disk.root).is_err());
+        assert!(!disk.marker().exists());
+        assert!(!disk.system.join("originals").exists());
+        assert_eq!(fs::read(disk.root.join(name))?, b"original");
+        assert!(disk.stage().join(name).is_dir());
+        fs::remove_file(disk.pending())?;
+    }
     Ok(())
 }
 

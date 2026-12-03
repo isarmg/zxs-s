@@ -2,7 +2,6 @@
 compile_error!("zxs-client requires x86_64 or aarch64");
 
 mod domain;
-mod name_policy;
 mod service;
 mod store;
 mod transport;

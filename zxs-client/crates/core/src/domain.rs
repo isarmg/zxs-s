@@ -16,6 +16,8 @@ pub enum ConflictReason {
     PathChanged,
     #[error("版本已改变，请刷新版本信息后重新确认")]
     VersionChanged,
+    #[error("标签再次发生变化，请核对后重新保存")]
+    TagsChanged,
     #[error("此文件正在写入，结束后可以重试")]
     ContainerBusy,
     #[error("目标路径已被占用，请选择其他位置或名称")]

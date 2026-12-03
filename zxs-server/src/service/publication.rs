@@ -1,8 +1,8 @@
-use std::{fs::File, io, path::PathBuf};
+use std::{fs::File, io, path::PathBuf, sync::atomic::Ordering};
 
 use crate::{
-    domain::invalid,
-    store::{remove_file, remove_tree_if_present, sync},
+    domain::{Error, invalid},
+    store::{discard_temp, remove_file, remove_tree_if_present, rename, sync, write_json_file},
 };
 
 use super::{Change, Db, Resource, Result, StageGuard, State, Store, TxId, db};
@@ -59,14 +59,33 @@ impl State {
 
     pub(super) fn transact(&self, tx_id: &TxId, change: &Change) -> Result<Option<PathBuf>> {
         let disks = self.store.publication_disks(change)?;
-        self.store.prepare_publication(tx_id, change)?;
-        self.mark_on_error((|| {
-            self.store.mark_dirty(tx_id, &disks)?;
-            let cleanup = self.store.apply(tx_id, change)?;
-            self.db.write(|tx| db::apply_change(tx, change))?;
-            remove_file(&self.store.dirty_path(tx_id))?;
-            Ok(cleanup)
-        })())
+        let dirty = self.store.dirty_path(tx_id);
+        let temp = dirty.with_extension("tmp");
+        let enter_recovery = |stage: &str, error: &Error| {
+            if !self.needs_recovery.swap(true, Ordering::AcqRel) {
+                tracing::error!(%tx_id, stage, %error, "entering recovery mode");
+            }
+        };
+        write_json_file(&temp, &disks).inspect_err(|error| {
+            // No published marker or data change exists yet. A full disk can be retried.
+            if !matches!(error, Error::Io(e) if e.kind() == io::ErrorKind::StorageFull) {
+                enter_recovery("stage_marker", error);
+            }
+            discard_temp(&temp);
+        })?;
+        self.store
+            .prepare_publication(tx_id, change)
+            .inspect_err(|_| discard_temp(&temp))?;
+        rename(&temp, &dirty).inspect_err(|error| enter_recovery("publish_marker", error))?;
+        let retired = self
+            .store
+            .apply(tx_id, change)
+            .inspect_err(|error| enter_recovery("apply_files", error))?;
+        self.db
+            .write(|tx| db::apply_change(tx, change))
+            .inspect_err(|error| enter_recovery("update_index", error))?;
+        remove_file(&dirty).inspect_err(|error| enter_recovery("clear_marker", error))?;
+        Ok(retired)
     }
 }
 

@@ -45,6 +45,38 @@ class CrossDiskClient(ServerCase):
         self.assertEqual((t.path(moved) / "v000001/plan.txt").read_bytes(), b"draft")
         self.assertFalse(t.path(original["container"]).exists())
 
+    def test_clear_tags_merges_concurrent_additions_and_stops_on_a_second_conflict(self):
+        t = self.zxs
+        for race_twice in (False, True):
+            with self.subTest(race_twice=race_twice):
+                item = self.create("/disk1", f"shared-{race_twice}", tags=["original"])["container"]
+                cid = item["container_id"]
+                path = f"/containers/{cid}"
+                snapshots, writes = [], []
+
+                def edit_after_snapshot(request, response, content):
+                    url = urlsplit(request.path)
+                    if url.path == "/containers" and parse_qs(url.query).get("ids") == [cid]:
+                        latest = json.loads(content)["containers"][0]["tags"]
+                        snapshots.append(latest)
+                        if len(snapshots) == 1 or (race_twice and len(snapshots) == 2):
+                            t.http("PATCH", path, 200, {"expected_tags": latest,
+                                   "tags": [*latest, f"other-{len(snapshots)}"]})
+                    if request.command == "PATCH" and url.path == path:
+                        writes.append(response.status)
+                    return True
+
+                with proxy_requests(t.port, edit_after_snapshot) as endpoint:
+                    t.cli(t.b, "login", endpoint)
+                    saved, message = self.patch(cid, "--clear-tags", expected=3 if race_twice else 0)
+                self.assertEqual(len(snapshots), 2)
+                self.assertEqual(writes, [409, 409 if race_twice else 200])
+                if race_twice:
+                    self.assertIn("标签再次发生变化", message)
+                    self.assertEqual(self.detail(cid)["container"]["tags"], ["original", "other-1", "other-2"])
+                else:
+                    self.assertEqual(saved["tags"], ["other-1"])
+
     def test_move_uses_new_id_only_in_the_issuing_workspace(self):
         t = self.zxs
         original, old, local = self.check_out(t.b, "report.txt", b"first version")

@@ -1,10 +1,14 @@
 use std::fs;
 
 use super::{
-    Blake3Hash, Checkout, ContainerId, ContentHashes, DownloadVersion, EntryKind, Error, Install,
-    Publication, Remote, Result, Snapshot, TempDir, Track, Workspace, digest, parent, stamp,
+    Blake3Hash, Checkout, ContainerId, DownloadVersion, EntryKind, Error, Install, Publication,
+    Remote, Result, Snapshot, TempDir, Track, Workspace, digest, parent, stamp,
 };
 use crate::VersionNum;
+
+fn recorded_file(path: &std::path::Path) -> Result<Snapshot> {
+    Ok(Snapshot::file(stamp(path)?, digest::file(path)?))
+}
 
 #[test]
 fn an_unowned_bundle_destination_is_reserved_before_recording_checkout() -> Result<()> {
@@ -76,8 +80,7 @@ fn a_tracked_zip_file_does_not_own_a_directory_that_appears_during_checkout() ->
         endpoint: "http://127.0.0.1".into(),
         container_id: ContainerId::parse("a".repeat(32))?,
         version: VersionNum::new(1)?,
-        snapshot: Snapshot::File(stamp(&path)?),
-        hashes: ContentHashes::File(digest::file(&path)?),
+        snapshot: recorded_file(&path)?,
         remote_missing: false,
         mirrored: true,
         remote_blake3: None,
@@ -151,8 +154,7 @@ fn check_retirement_rollback(name: &str, occupied: bool) -> Result<()> {
         endpoint: remote.endpoint().into(),
         container_id: id.clone(),
         version: VersionNum::new(1)?,
-        snapshot: Snapshot::File(stamp(&path)?),
-        hashes: ContentHashes::File(digest::file(&path)?),
+        snapshot: recorded_file(&path)?,
         remote_missing: false,
         mirrored: true,
         remote_blake3: None,
@@ -257,8 +259,7 @@ fn a_bundle_on_another_mount_keeps_update_and_retry_backups_beside_it() -> Resul
                 endpoint: remote.endpoint().into(),
                 container_id: id.clone(),
                 version: VersionNum::new(1)?,
-                snapshot: Snapshot::File(stamp(&backup)?),
-                hashes: ContentHashes::File(digest::file(&backup)?),
+                snapshot: recorded_file(&backup)?,
                 remote_missing: false,
                 mirrored: true,
                 remote_blake3: None,

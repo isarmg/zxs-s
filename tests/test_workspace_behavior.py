@@ -1130,6 +1130,29 @@ class WorkspaceBehavior(ServerCase):
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM tracks").fetchone(), (0,))
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM interrupted_checkout").fetchone(), (0,))
 
+    def test_incomplete_bundle_snapshot_preserves_local_edits_during_sync(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        first = self.create("/disk1", "notes.zip", bundle_bytes("", {"note.txt": "first"}))
+        cid = first["container"]["container_id"]
+        result = self.checkout(cid)
+        file = Path(result["path"]) / "note.txt"
+        before = file.stat()
+        file.write_bytes(b"draft")
+        os.utime(file, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.append(cid, 1, bundle_bytes("", {"note.txt": "newer"}))
+        with open_database(t.b / ".zxs/workspace.sqlite") as db:
+            data, = db.execute("SELECT data FROM tracks WHERE key=?", (result["local"],)).fetchone()
+            record = json.loads(data)
+            del record["snapshot"]["entries"]["note.txt"]["blake3"]
+            db.execute("UPDATE tracks SET data=? WHERE key=?", (json.dumps(record), result["local"]))
+        sync = subprocess.run([CLIENT, "--workspace", t.b, "sync"], env=t.env, text=True,
+                              capture_output=True, timeout=20)
+        self.assertEqual(sync.returncode, 1, sync.stdout)
+        self.assertIn("blake3", sync.stderr)
+        self.assertEqual(file.read_bytes(), b"draft")
+        self.assertEqual(self.detail(cid)["container"]["latest_version"], 2)
+
     def test_first_bundle_checkout_preserves_a_late_occupant_and_installs_the_tree_on_retry(self):
         t = self.zxs
         members = {f"docs/part-{index // 8:02}/note-{index:02}.txt": f"member {index}".encode()

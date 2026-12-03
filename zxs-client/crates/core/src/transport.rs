@@ -238,27 +238,19 @@ fn response_failure(response: Response<Body>) -> (u16, String, Option<ConflictRe
         reason: Option<String>,
     }
     let status = response.status();
-    let fallback = status.canonical_reason().unwrap_or("request failed");
-    let mut bytes = Vec::new();
-    let failure = response
+    let body = response
         .into_body()
-        .into_reader()
-        .take(METADATA_LIMIT as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()
-        .filter(|&length| length <= METADATA_LIMIT)
-        .and_then(|_| serde_json::from_slice::<RemoteMessage>(&bytes).ok());
-    let (message, reason) = failure.map_or_else(
-        || (fallback.to_owned(), None),
-        |body| {
-            (
-                body.message,
-                body.reason
-                    .and_then(|reason| serde_json::from_value(reason.into()).ok()),
-            )
-        },
-    );
-    (status.as_u16(), message, reason)
+        .into_with_config()
+        .limit(METADATA_LIMIT as u64);
+    let Ok(failure) = serde_json::from_reader::<_, RemoteMessage>(BufReader::new(body.reader()))
+    else {
+        let fallback = status.canonical_reason().unwrap_or("request failed");
+        return (status.as_u16(), fallback.to_owned(), None);
+    };
+    let reason = failure
+        .reason
+        .and_then(|reason| serde_json::from_value(reason.into()).ok());
+    (status.as_u16(), failure.message, reason)
 }
 
 fn decode<T: DeserializeOwned>(response: Response<Body>) -> Result<T> {
@@ -298,10 +290,29 @@ mod tests {
     use super::{Body, ConflictReason, Error, Response, remote_error};
 
     #[test]
+    fn tag_edits_retry_only_on_a_complete_bounded_conflict_response() -> crate::Result<()> {
+        let limit = super::METADATA_LIMIT;
+        for (size, expected) in [
+            (limit, Some(ConflictReason::TagsChanged)),
+            (limit + 1, None),
+        ] {
+            let mut bytes = br#"{"message":"changed","reason":"tags_changed"}"#.to_vec();
+            bytes.resize(size, b' ');
+            let response = Response::builder()
+                .status(409)
+                .body(Body::builder().data(bytes))
+                .map_err(|error| crate::invalid(error.to_string()))?;
+            assert_eq!(remote_error(response).conflict_reason(), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn remote_conflict_reasons_preserve_the_server_message_and_status() -> crate::Result<()> {
         for (status, wire, expected) in [
             (409, "path_changed", Some(ConflictReason::PathChanged)),
             (409, "version_changed", Some(ConflictReason::VersionChanged)),
+            (409, "tags_changed", Some(ConflictReason::TagsChanged)),
             (409, "container_busy", Some(ConflictReason::ContainerBusy)),
             (409, "target_occupied", Some(ConflictReason::TargetOccupied)),
             (

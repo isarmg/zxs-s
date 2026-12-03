@@ -9,7 +9,7 @@
 ### 1. 工作区与本机配置位置
 
 - **工作区默认路径**：Windows 默认使用系统桌面下的 `zxs-s-workspace`；macOS 和 Linux 默认使用启动时的当前目录。
-- **切换与搬移**：可在 `zxs-cli ui` 的「工作区 → 选择工作区」中选定任意已有目录并持久保存。命令行显式传入 `--workspace <目录>` 优先级最高；尚未保存工作区位置时可用环境变量 `ZXS_WORKSPACE` 指定默认值。搬移工作区时先关闭客户端与编辑器，用系统文件管理器移动含 `.zxs/` 在内的整个目录，再重新选择新位置。旧版工作区索引不迁移：升级后如提示索引版本不受支持，请选择一个新的空工作区并重新检出。原工作区的文件和备份会保留。
+- **切换与搬移**：可在 `zxs-cli ui` 的「工作区 → 选择工作区」中选定任意已有目录并持久保存。命令行显式传入 `--workspace <目录>` 优先级最高；尚未保存工作区位置时可用环境变量 `ZXS_WORKSPACE` 指定默认值。搬移工作区时先关闭客户端与编辑器，用系统文件管理器移动含 `.zxs/` 在内的整个目录，再重新选择新位置。每次检出或提交成功后，工作区索引都会保存这一版的文件摘要。遇到索引损坏或格式无法读取时，可在新的空工作区检出，再从原目录核对、拷贝未提交的修改。
 - **桌面本机配置目录**：Linux `~/.config/zxs/`（或 `$XDG_CONFIG_HOME/zxs`）· macOS `~/Library/Application Support/ZXS/` · Windows `%APPDATA%\ZXS\`（可用 `ZXS_CONFIG_DIR` 覆盖），存放 `profile.json` 与 `workspace-location.json`。服务器口令以明文保存于 `profile.json`；Linux 和 macOS 使用 `0600`，Windows 沿用用户配置目录权限。
 
 文件名、目录名、盘名、ZIP 成员名及标签支持 ASCII 英文字母、数字、普通空格、`- _ . ( )`、基本汉字、平假名、片假名及 `々 ー ・`。例如 `資料 (1).txt`、`カレー.txt` 可用。每个文件名或目录段最长 255 个 UTF-8 字节，首尾空格、末尾句点、Windows 设备名和项目保留名 `.zxs` 会被拒绝。标签使用相同字符范围，保留原有空格。
@@ -101,7 +101,7 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 
 服务端使用明文 HTTP，只部署在可信局域网内，或通过 VPN 访问。除 `POST /sessions` 外，所有请求均通过 `Authorization: Bearer <token>` 鉴权（禁止 URL 传参）。服务端仅在进程内存中保存令牌摘要；重启后客户端收到 `401` 会使用本机保存的口令自动重登续接，仅在执行 `reset-password` 或主动登出后需重新输入口令。
 
-流式上传请求体为 `application/octet-stream`，必带 `Content-Length`（支持 `0` 字节空文件）与 `Zxs-Params`（无填充 Base64URL 编码的 UTF-8 JSON），可选附带 `Zxs-Blake3` 声明正文哈希，支持 `Expect: 100-continue` 预检。`Zxs-Params` 编码后最多 120 KiB，超过上限返回 `400 invalid_request`。请求头过大时，HTTP 层可在路由前直接返回 `431`。桌面客户端发送完正文后，最多等 5 分钟接收发布回执的响应头。上传成功但响应丢失时，客户端重试核对远端最新 `latest_blake3`，内容一致直接认领。
+流式上传请求体为 `application/octet-stream`，必带 `Content-Length`（支持 `0` 字节空文件）与 `Zxs-Params`（无填充 Base64URL 编码的 UTF-8 JSON），可选附带 `Zxs-Blake3` 声明正文哈希，支持 `Expect: 100-continue` 预检。`Zxs-Params` 编码后最多 120 KiB，超过上限返回 `400 invalid_request`。请求头过大时，HTTP 层可在路由前直接返回 `431`。经反向代理部署时，上传能接受的参数还取决于代理对单个请求头和全部请求头的大小限制。桌面客户端发送完正文后，最多等 5 分钟接收发布回执的响应头。上传成功但响应丢失时，客户端重试核对远端最新 `latest_blake3`，内容一致直接认领。
 
 容器列表和回收站列表的默认页长是 100 条。`limit=0` 返回 `400 invalid_request`，超过 256 时按 256 条返回。响应中的 `next_cursor` 非空时，将它作为下一次请求的 `cursor` 即可继续翻页。
 
@@ -111,7 +111,7 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 | `DELETE /sessions/current` | 销毁当前内存会话 → `204`。 |
 | `POST /containers` | 上传首版。`Zxs-Params` 包含 `folder`、`name` 和可选的 `tags`。服务端在接收正文前和发布前都核对目标目录与名称。成功返回 `201` 和 `{container, version}`。 |
 | `POST /containers/{id}/versions` | 追加新版。`Zxs-Params` 须带 `expected_version` 与 `expected_path`（已确认的完整原路径，含文件名）。任一字段缺失返回 `400`。路径或版本已变化返回 `409`。成功返回 `201` 和 `{container, version}`。 |
-| `PATCH /containers/{id}` | 移动或改名时传 `folder`、`name` 中的一项或两项，并必填 `expected_path`（已确认的完整原路径，含文件名）。修改标签时只传 `tags`，空数组清空标签。路径修改缺少原路径、标签请求携带原路径或混用两类修改，均返回 `400`。成功返回容器摘要，同盘保留原 ID，跨盘返回新 ID。 |
+| `PATCH /containers/{id}` | 移动或改名时传 `folder`、`name` 中的一项或两项，并必填 `expected_path`（已确认的完整原路径，含文件名）。修改标签时同时传 `expected_tags`（编辑时看到的标签）和 `tags`（期望标签），空数组可用于清空。服务端按集合比较，标签已变返回 `409 tags_changed`。缺少相应前置条件或混用两类修改会返回 `400`。成功返回容器摘要，同盘保留原 ID，跨盘返回新 ID。 |
 | `POST /containers/{id}/prune` | JSON 必填 `first_retained_version`、`expected_latest_version`、`expected_first_retained_version`，均为正整数。只删除首保留版之前的版本，必留最新版。同一容器有在途追加、跨盘移动或回收时立即返 `409`，当前历史与预期不符也返 `409`。请求边界无效返 `400`，容器不存在返 `404`。成功或最新版未变且已到同一边界返 `204`。 |
 | `GET /containers` | 支持 `folder`、`recursive`、`tag`、`q`、`cursor`、`limit` 分页查询（含 `latest_blake3`）。也可单独传逗号分隔的 `ids` 查询最多 100 项，返回匹配的摘要，顺序未指定。普通最新版检出用 `?ids=<id>` 取得单个摘要，按 `latest_version` 下载并核对 `latest_blake3`。 |
 | `GET /containers/{id}` | 返回 `container` 与升序排列的 `versions` 列表（含每版 `size` 与 `blake3`）。查看历史、指定版本检出和恢复中断检出使用此接口选取并核对版本。 |
@@ -124,7 +124,7 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 
 创建首版、移动文件或目录、还原回收项和新建目录，都要求目标的直接父目录已存在且拼写一致。自建客户端如需创建 `/disk1/资料/草稿`，先向 `POST /folders` 提交 `{"folder":"/disk1/资料"}`，收到 `200` 或 `201` 后再提交 `{"folder":"/disk1/资料/草稿"}`。每一级创建成功后会独立保留。父目录缺失返回 `404 not_found`，路径被其他对象占用或与实盘已有拼写冲突返回 `409`。首版发布时若目标目录已被移走或删除，先确认目标位置，再决定是否重新提交。目录按路径识别，发布前已在同一路径按相同拼写重建目录时，可向该目录发布。旧客户端若仍发送 `require_folder` 会收到 `400`，适配时应移除此字段。
 
-直接访问启动时在线的磁盘时，如果该盘未通过身份检查，服务端返回 HTTP `503` 和 `disk_unavailable`。纯索引查询仍返回已提交的元数据。涉及挂载变更时须先停服。
+直接访问启动时在线的磁盘时，如果该盘未通过身份检查，服务端返回 HTTP `503` 和 `disk_unavailable`。纯索引查询仍返回已提交的元数据。涉及挂载变更时须先停服。事务临时标记写满时返回 `507 storage_full`，释放空间后可以重试。若随后请求持续返回 `503 recovery_required`，请查看服务端首次记录的 `entering recovery mode` 日志，按事务 ID、失败阶段和原始错误定位原因。
 
 照片、视频和音频请完整检出后，通过系统文件管理器或桌面端「打开」使用本地默认应用。HTTP 下载地址提供完整文件，适合先下载再播放。
 
@@ -136,7 +136,9 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs reset-passwor
 {"name":"定稿.txt","expected_path":"/disk1/资料/初稿.txt"}
 ```
 
-命令行可执行 `zxs-cli patch <id> --name 定稿.txt --expected-path /disk1/资料/初稿.txt`。省略 `--expected-path` 时，CLI 在本次路径修改前按 ID 读取摘要，自动填入当时的完整原路径。桌面网页使用打开编辑对话框时所选行的路径。如果其他客户端随后移动了文件，刷新列表并核对新位置后再提交。仅改标签时直接发送标签集合。
+命令行可执行 `zxs-cli patch <id> --name 定稿.txt --expected-path /disk1/资料/初稿.txt`。省略 `--expected-path` 时，CLI 在本次路径修改前按 ID 读取摘要，自动填入当时的完整原路径。桌面网页使用打开编辑对话框时所选行的路径。如果其他客户端随后移动了文件，刷新列表并核对新位置后再提交。
+
+标签更新的 JSON 请求体上限为 2 MiB，可同时容纳原集合和期望集合。每份落盘的容器元数据上限为 1 MiB。桌面网页从打开标签编辑器时的集合计算改动，CLI 从本次命令读到的集合计算改动。例如两台机器分别新增「财务」和「归档」，客户端自动合并后会保留两个标签。
 
 HTTP `409` 的 JSON 响应包含 `code` 与 `message`，部分冲突另含 `reason`。客户端可以按下表处理。缺少 `reason` 或遇到未知值时，按通用冲突显示 `message`。
 
@@ -144,6 +146,7 @@ HTTP `409` 的 JSON 响应包含 `code` 与 `message`，部分冲突另含 `reas
 | --- | --- |
 | `path_changed` | 重新读取容器位置并请用户确认新位置，再决定是否提交修改。 |
 | `version_changed` | 重新读取最新版号或历史范围，让用户核对追加、回收或裁剪的依据。 |
+| `tags_changed` | 读取最新标签，保留另一端的改动，重新应用本次增加和移除的标签。客户端自动重试一次，再次冲突时提示用户核对。 |
 | `container_busy` | 裁剪尚未开始。可以在写入结束后按原确认范围重试，服务端会重新核对历史。 |
 | `target_occupied` | 刷新目标目录，提示另选位置或名称。 |
 | `folder_not_empty` | 刷新目录内容。用户确认后，可列出子树并逐个回收容器，再删除空目录。 |

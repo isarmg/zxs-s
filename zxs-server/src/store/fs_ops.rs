@@ -266,14 +266,20 @@ fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    atomic_bytes_limited(path, &serde_json::to_vec(value)?, METADATA_LIMIT)
+pub(crate) fn write_json_file(path: &Path, value: &impl Serialize) -> Result<()> {
+    write_metadata(path, &serde_json::to_vec(value)?, METADATA_LIMIT)
 }
 
 pub(super) fn write_staged_json(path: &Path, value: &impl Serialize) -> Result<()> {
     // The prepared directory is published as a unit. A temporary name could collide with an original.
-    write_metadata(path, &serde_json::to_vec(value)?, METADATA_LIMIT)?;
+    write_json_file(path, value)?;
     sync_parent(path)
+}
+
+pub(crate) fn discard_temp(path: &Path) {
+    if let Err(error) = remove_file(path) {
+        tracing::warn!(path = %path.display(), %error, "temporary file cleanup deferred");
+    }
 }
 
 pub(super) fn atomic_bytes_limited(path: &Path, value: &[u8], limit: usize) -> Result<()> {

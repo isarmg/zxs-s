@@ -525,7 +525,7 @@ def requested_page_sizes_and_tags(t):
         selected[f"{folder}/{container['name']}"] = container["container_id"]
         if index == 0:
             assert container["tags"] == sorted(set(tags))
-            changed = t.http("PATCH", f"/containers/{container['container_id']}", 200, {"tags": tags})[0]
+            changed = t.http("PATCH", f"/containers/{container['container_id']}", 200, {"expected_tags": container["tags"], "tags": tags})[0]
             assert changed["tags"] == sorted(set(tags))
     page = t.cli(t.a, "ls", folder, "--limit", 202)
     assert len(page["containers"]) == 202 and page["next_cursor"]

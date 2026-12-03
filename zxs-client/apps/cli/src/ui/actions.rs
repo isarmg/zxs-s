@@ -97,7 +97,7 @@ enum Action {
 }
 
 pub fn api(state: &Ui, request: &mut Request, observer: Option<TransferObserver>) -> Result<Reply> {
-    let action: Action = json_input(request)?;
+    let action: Action = json_input(request, 2 * super::METADATA_LIMIT)?;
     let target = read_header(request, "x-zxs-target");
     if let Action::SelectWorkspace { path } = action {
         let mut root = state.lock_root_mut()?;
@@ -107,10 +107,10 @@ pub fn api(state: &Ui, request: &mut Request, observer: Option<TransferObserver>
             *root = selected;
             state.retire_target();
         }
-        return Ok(json_response(&info(state, &root, profile.as_ref())));
+        return serialize(info(state, &root, profile.as_ref()));
     }
     if let Action::Login { server, password } = action {
-        return Ok(json_response(&login(state, target, &server, &password)?));
+        return serialize(login(state, target, &server, &password)?);
     }
     if matches!(action, Action::Logout) {
         let workspace_root = state.lock_root_mut()?;
@@ -118,15 +118,11 @@ pub fn api(state: &Ui, request: &mut Request, observer: Option<TransferObserver>
         let (session, retired) = logout(state, &workspace_root, profile.as_ref())?;
         drop(workspace_root);
         revoke(retired);
-        return Ok(json_response(&session));
+        return serialize(session);
     }
     let workspace_root = state.lock_root()?;
     if matches!(action, Action::Session) {
-        return Ok(json_response(&info(
-            state,
-            &workspace_root,
-            Profile::load()?.as_ref(),
-        )));
+        return serialize(info(state, &workspace_root, Profile::load()?.as_ref()));
     }
     let profile = state.targeted_profile(&workspace_root, target)?;
     // An admitted action keeps its original root even if another tab switches workspaces.
@@ -204,7 +200,7 @@ fn with_remote(remote: &Remote, root: &Path, action: Action) -> Result<Reply> {
     match action {
         Action::InitBundle { path } => {
             let path = Workspace::open(root)?.init_bundle(&path, remote)?;
-            Ok(json_response(&json!({ "path": path })))
+            serialize(json!({ "path": path }))
         }
         Action::Sync(args) => serialize(args.run(root, remote)?),
         Action::SyncDelete(args) => serialize(args.run(root, remote)?),
@@ -216,13 +212,11 @@ fn with_remote(remote: &Remote, root: &Path, action: Action) -> Result<Reply> {
         Action::MoveFolder { from, folder, name } => {
             let to = folder.child(&name)?;
             let (folder, report) = Workspace::move_folder(root, remote, &FolderMove { from, to })?;
-            Ok(json_response(&crate::folder_receipt(&folder, &report)))
+            serialize(crate::folder_receipt(&folder, &report))
         }
         Action::Patch { id, patch } => {
             let (container, report) = Workspace::patch_file(root, remote, &id, &patch)?;
-            Ok(json_response(
-                &json!({ "container": container, "issues": report.issues }),
-            ))
+            serialize(json!({ "container": container, "issues": report.issues }))
         }
         Action::Recycle {
             id,
@@ -236,7 +230,7 @@ fn with_remote(remote: &Remote, root: &Path, action: Action) -> Result<Reply> {
             if !recursive {
                 return serialize(folder);
             }
-            Ok(json_response(&crate::folder_receipt(&folder, &report)))
+            serialize(crate::folder_receipt(&folder, &report))
         }
         Action::Restore { id, patch } => Ok(json_response(
             &json!({ "container": remote.restore(&id, &patch)?, "issues": [] }),

@@ -1,8 +1,9 @@
 use std::{fs, path::Path};
 
 use crate::{
-    domain::{Blake3Hash, ContentHashes, InterruptedCheckout, MemberHashes},
+    domain::{Blake3Hash, FileSnapshot, InterruptedCheckout, Stamp},
     store::layout::{TempDir, stamp},
+    zip_bundle::tests::required_snapshot,
 };
 
 use super::{
@@ -29,7 +30,7 @@ fn workspace_listing_follows_the_current_directory() -> Result<()> {
 
     let workspace = Workspace::open(&root)?;
     workspace.db.save_track(
-        &fixture_track("tracked", Snapshot::Bundle(required_members(&bundle)?))?,
+        &fixture_track("tracked", required_snapshot(&bundle)?)?,
         None,
     )?;
 
@@ -83,7 +84,7 @@ fn workspace_listing_keeps_missing_tracked_paths_reachable() -> Result<()> {
     fs::write(&path, b"draft")?;
     let workspace = Workspace::open(&root)?;
     workspace.db.save_track(
-        &fixture_track("removed/draft.txt", Snapshot::File(stamp(&path)?))?,
+        &fixture_track("removed/draft.txt", fixture_file(stamp(&path)?)?)?,
         None,
     )?;
     fs::remove_dir_all(root.join("removed"))?;
@@ -109,7 +110,7 @@ fn workspace_listing_retains_the_directory_type_for_a_root_record() -> Result<()
     let workspace = Workspace::open(&root)?;
     workspace
         .db
-        .save_track(&fixture_track(".", Snapshot::File(stamp(&root)?))?, None)?;
+        .save_track(&fixture_track(".", fixture_file(stamp(&root)?)?)?, None)?;
     let rows = change_rows(&workspace, ".")?;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].status.path.as_str(), ".");
@@ -166,7 +167,7 @@ fn workspace_search_matches_only_exact_substrings() -> Result<()> {
 
     let workspace = Workspace::open(&root)?;
     workspace.db.save_track(
-        &fixture_track("docs/Project.TXT", Snapshot::File(stamp(&clean)?))?,
+        &fixture_track("docs/Project.TXT", fixture_file(stamp(&clean)?)?)?,
         None,
     )?;
     let matches = Workspace::search_files(&root, "Project")?;
@@ -270,7 +271,7 @@ fn bundle_navigation_lists_local_members_without_creating_changes() -> Result<()
     workspace.db.save_track(
         &fixture_track(
             "disk0/project/nested/report.txt",
-            Snapshot::File(stamp(&report)?),
+            fixture_file(stamp(&report)?)?,
         )?,
         None,
     )?;
@@ -390,7 +391,7 @@ fn untracking_either_path_of_an_interrupted_move_releases_both_records() -> Resu
     fs::write(root.join(old), b"original")?;
     fs::write(root.join(new), b"partial")?;
     let workspace = Workspace::open(&root)?;
-    let track = fixture_track(old, Snapshot::File(stamp(&root.join(old))?))?;
+    let track = fixture_track(old, fixture_file(stamp(&root.join(old))?)?)?;
     for selected in [new, old] {
         workspace.db.save_track(&track, None)?;
         workspace.db.start_checkout(&InterruptedCheckout {
@@ -456,7 +457,7 @@ fn recorded_snapshot_keeps_new_local_edits_dirty() -> Result<()> {
         let workspace = Workspace::open(&root)?;
         let path = root.join("draft.txt");
         fs::write(&path, b"first")?;
-        let tracked = fixture_track("draft.txt", Snapshot::File(stamp(&path)?))?;
+        let tracked = fixture_track("draft.txt", fixture_file(stamp(&path)?)?)?;
         if edit_after_send {
             fs::write(&path, b"new changes after request")?;
         }
@@ -512,7 +513,7 @@ fn tracked_paths_reserve_only_exact_spellings() -> Result<()> {
     let file = folder.join("tracked.txt");
     fs::write(&file, b"first")?;
     let workspace = Workspace::open(&root)?;
-    let track = fixture_track("disk1/Docs/tracked.txt", Snapshot::File(stamp(&file)?))?;
+    let track = fixture_track("disk1/Docs/tracked.txt", fixture_file(stamp(&file)?)?)?;
     workspace.db.save_track(&track, None)?;
     assert!(
         workspace
@@ -546,20 +547,7 @@ fn ignored_bundle_files_do_not_prevent_moving_the_directory() -> Result<()> {
     fs::write(&member, b"tracked")?;
     let modified = fs::metadata(&member)?.modified()?;
     let workspace = Workspace::open(&root)?;
-    let mut track = fixture_track(
-        "disk1/project.zip",
-        Snapshot::Bundle(required_members(&bundle)?),
-    )?;
-    track.hashes = ContentHashes::Bundle(MemberHashes::from([
-        (
-            LocalPath::parse(".zxsignore")?,
-            crate::store::digest::file(&bundle.join(".zxsignore"))?,
-        ),
-        (
-            LocalPath::parse(filename)?,
-            crate::store::digest::file(&member)?,
-        ),
-    ]));
+    let mut track = fixture_track("disk1/project.zip", required_snapshot(&bundle)?)?;
     workspace.db.save_track(&track, None)?;
     fs::write(bundle.join("draft.local"), b"local data")?;
     let target = LocalPath::parse("disk1/renamed.zip")?;
@@ -588,20 +576,12 @@ fn ignored_bundle_files_do_not_prevent_moving_the_directory() -> Result<()> {
 }
 
 fn fixture_track(path: &str, snapshot: Snapshot) -> Result<Track> {
-    let hashes = if matches!(snapshot, Snapshot::Bundle(_)) {
-        ContentHashes::Bundle(MemberHashes::new())
-    } else {
-        ContentHashes::File(Blake3Hash::parse(
-            blake3::hash(b"first").to_hex().to_string(),
-        )?)
-    };
     Ok(Track {
         path: LocalPath::parse(path)?,
         container_id: ContainerId::parse("b".repeat(32))?,
         version: VersionNum::new(1)?,
         endpoint: "http://127.0.0.1".into(),
         snapshot,
-        hashes,
         mirrored: true,
         remote_missing: false,
         remote_blake3: None,
@@ -609,9 +589,9 @@ fn fixture_track(path: &str, snapshot: Snapshot) -> Result<Track> {
     })
 }
 
-fn required_members(path: &std::path::Path) -> Result<Vec<crate::domain::Member>> {
-    let manifest = crate::zip_bundle::manifest_path(path)?
-        .ok_or_else(|| invalid("test bundle missing manifest"))?;
-    let entries = crate::zip_bundle::collect(path, &manifest)?;
-    Ok(entries.into_iter().map(|(member, _)| member).collect())
+fn fixture_file(stamp: Stamp) -> Result<Snapshot> {
+    Ok(Snapshot::File(FileSnapshot {
+        stamp,
+        blake3: Blake3Hash::parse(blake3::hash(b"first").to_hex().to_string())?,
+    }))
 }

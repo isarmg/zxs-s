@@ -2,13 +2,13 @@ use super::{Layout, Store, copy_tree, mkdir};
 use crate::{
     domain::{
         Blake3Hash, Change, Commit, Container, ContainerId, Error, FileName, FolderPath,
-        NewContainer, NewVersion, Patch, Prune, RecycleFilter, Restore, Result, TagName, TxId,
-        Version, VersionNum,
+        METADATA_LIMIT, NewContainer, NewVersion, Patch, Prune, RecycleFilter, Restore, Result,
+        TagName, TxId, Version, VersionNum,
     },
     service::{State, UploadHeaders, UploadIntent, verify},
     store::{
         Config, DiskKind,
-        fs_ops::{atomic_json, container_meta},
+        fs_ops::{atomic_bytes_limited, container_meta},
     },
     test_support::{TestDir, prepare_disk},
 };
@@ -71,12 +71,18 @@ fn config(store: &Store) -> Config {
 fn boot(store: &Store, rebuild: bool) -> Result<State> {
     State::open(store.clone(), config(store), store.lock()?, rebuild)
 }
+fn atomic_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
+    atomic_bytes_limited(path, &serde_json::to_vec(value)?, METADATA_LIMIT)
+}
 fn start(store: &Store, tx: &TxId, change: &Change) -> Result<()> {
-    store.mark_dirty(tx, &store.publication_disks(change)?)
+    atomic_json(&store.dirty_path(tx), &store.publication_disks(change)?)
 }
 fn dirty(store: &Store) -> Result<PathBuf> {
     let op = tx(1)?;
-    store.mark_dirty(&op, &[store.paths.data_disks[0].disk_id.clone()].into())?;
+    atomic_json(
+        &store.dirty_path(&op),
+        &[&store.paths.data_disks[0].disk_id],
+    )?;
     Ok(store.dirty_path(&op))
 }
 
@@ -713,6 +719,7 @@ fn path_only_tags_only_and_compare_and_prune_are_distinct_changes() -> Result<()
         folder: None,
         name: Some(FileName::parse("new")?),
         tags: Some(vec![TagName::parse("tag")?]),
+        expected_tags: Some(vec![]),
     };
     assert!(matches!(state.patch(&c.id, mixed), Err(Error::Invalid(_))));
     let renamed = state.patch(
@@ -721,7 +728,7 @@ fn path_only_tags_only_and_compare_and_prune_are_distinct_changes() -> Result<()
             expected_path: Some(c.folder.child(&c.name)?),
             folder: None,
             name: Some(FileName::parse("renamed")?),
-            tags: None,
+            ..Patch::default()
         },
     )?;
     assert_eq!(renamed.updated_at, c.updated_at);

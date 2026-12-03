@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs::File,
     io::{self, BufReader, Read, Seek},
     path::Path,
@@ -14,7 +15,7 @@ use super::{
     checked, decode, invalid,
 };
 use crate::{
-    domain::{FileName, FolderPath, Prune, validate_tags},
+    domain::{ConflictReason, FileName, FolderPath, Prune, validate_tags},
     store::digest,
 };
 
@@ -163,17 +164,34 @@ impl Remote {
         if path_edit != patch.expected_path.is_some() || (path_edit && patch.tags.is_some()) {
             return Err(invalid("移动或改名须提供原完整路径，标签须单独更新"));
         }
-        validate_tags(patch.tags.iter().flatten())?;
+        if patch.tags.is_some() != patch.expected_tags.is_some() {
+            return Err(invalid("修改标签须提供编辑时的标签"));
+        }
+        validate_tags(patch.tags.iter().chain(&patch.expected_tags).flatten())?;
         if let (Some(from), Some(folder)) = (&patch.expected_path, &patch.folder) {
             self.prepare_move_parent(from, folder)?;
         }
-        self.patch_existing(id, patch)
+        let result = self.patch_existing(id, patch);
+        if let (Some(seen), Some(wanted), Err(error)) = (&patch.expected_tags, &patch.tags, &result)
+            && error.conflict_reason() == Some(ConflictReason::TagsChanged)
+        {
+            let latest: BTreeSet<_> = self.summary(id)?.tags.into_iter().collect();
+            let removed = seen - wanted;
+            let mut merged = &latest - &removed;
+            merged.extend(wanted.difference(seen).cloned());
+            let retry = Patch {
+                tags: Some(merged),
+                expected_tags: Some(latest),
+                ..Patch::default()
+            };
+            return self.patch_existing(id, &retry);
+        }
+        result
     }
 
     pub(crate) fn patch_existing(&self, id: &ContainerId, patch: &Patch) -> Result<Container> {
-        let container: Container = self
-            .send_change(Method::PATCH, &format!("/containers/{id}"), Some(patch))
-            .and_then(decode)?;
+        let route = format!("/containers/{id}");
+        let container: Container = decode(self.send_change(Method::PATCH, &route, Some(patch))?)?;
         if let Some(from) = &patch.expected_path {
             let parent = from.parent();
             let folder = patch.folder.as_ref().or(parent.as_ref());

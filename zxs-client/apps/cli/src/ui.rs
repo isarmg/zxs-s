@@ -277,7 +277,7 @@ fn header(name: &str, value: &str) -> Result<Header> {
         .map_err(|()| invalid("invalid response header"))
 }
 
-fn json_input<T: serde::de::DeserializeOwned>(request: &mut Request) -> Result<T> {
+fn json_input<T: serde::de::DeserializeOwned>(request: &mut Request, limit: usize) -> Result<T> {
     use std::io::Read;
     if read_header(request, "content-type") != Some("application/json") {
         return Err(invalid("application/json required"));
@@ -285,10 +285,10 @@ fn json_input<T: serde::de::DeserializeOwned>(request: &mut Request) -> Result<T
     let mut bytes = Vec::new();
     request
         .as_reader()
-        .take(METADATA_LIMIT as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > METADATA_LIMIT {
-        return Err(invalid("request body exceeds 1 MiB"));
+    if bytes.len() > limit {
+        return Err(invalid(format!("request body exceeds {limit} bytes")));
     }
     serde_json::from_slice(&bytes).map_err(|error| invalid(error.to_string()))
 }

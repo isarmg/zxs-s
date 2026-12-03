@@ -4,7 +4,7 @@ mod header;
 mod pack;
 mod rules;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod worktree;
 
 use crate::domain::{Error, FileName, Result, invalid};

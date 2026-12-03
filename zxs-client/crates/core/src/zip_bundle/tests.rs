@@ -7,7 +7,7 @@ use std::{
 use zip::{ZipArchive, ZipWriter, read::HasZipMetadata as _, write::SimpleFileOptions};
 
 use crate::{
-    domain::{ContentHashes, EntryKind, Error, LocalPath, Result, Snapshot, invalid},
+    domain::{EntryKind, Error, FileSnapshot, LocalPath, Result, Snapshot, invalid},
     store::{
         digest,
         layout::{Layout, TempDir, publish_staged_file},
@@ -34,10 +34,7 @@ fn bundle_skips_explicitly_ignored_non_utf8_names() -> Result<()> {
     fs::write(&temporary, b"local only")?;
     fs::write(root.join("photo.txt"), b"include")?;
     let members = required_members(&root)?;
-    let names: Vec<_> = members
-        .iter()
-        .map(|(member, _)| member.path.as_str())
-        .collect();
+    let names: Vec<_> = members.iter().map(|member| member.path.as_str()).collect();
     assert_eq!(names, [".zxsignore", "photo.txt"]);
     assert_eq!(fs::read(&temporary)?, b"local only");
     fs::write(manifest, b"")?;
@@ -85,10 +82,7 @@ fn bundle_is_deterministic_and_honors_only_the_manifest() -> Result<()> {
     fs::write(root.join("keep.tmp"), "include")?;
     fs::write(root.join("visible.txt"), "include")?;
     let members = required_members(&root)?;
-    let names: Vec<_> = members
-        .iter()
-        .map(|(member, _)| member.path.as_str())
-        .collect();
+    let names: Vec<_> = members.iter().map(|member| member.path.as_str()).collect();
     assert_eq!(
         names,
         [
@@ -101,7 +95,8 @@ fn bundle_is_deterministic_and_honors_only_the_manifest() -> Result<()> {
     );
     let first = stage.child("first.zip");
     let second = stage.child("second.zip");
-    pack(&members, &first, blake3::hash(rules))?;
+    let packed = pack(&members, &first, blake3::hash(rules))?;
+    assert_eq!(Snapshot::Bundle(packed), required_snapshot(&root)?);
     pack(&members, &second, blake3::hash(rules))?;
     assert_eq!(fs::read(&first)?, fs::read(second)?);
     let mut archive = ZipArchive::new(File::open(first)?)?;
@@ -130,9 +125,8 @@ fn pack_requires_a_regular_manifest_with_the_canonical_name() -> Result<()> {
     let mut members = required_members(&root)?;
     let mut manifest = members.remove(0);
     let mut wrong_case = manifest.clone();
-    wrong_case.0.path = LocalPath::parse(".ZXSIGNORE")?;
-    manifest.0.kind = EntryKind::Directory;
-    manifest.0.stamp = None;
+    wrong_case.path = LocalPath::parse(".ZXSIGNORE")?;
+    manifest.stamp = None;
 
     for (archive, entry) in [
         ("missing.zip", None),
@@ -159,7 +153,6 @@ fn pack_rejects_over_budget_before_writing_an_archive() -> Result<()> {
     fs::write(stage.child("payload"), [])?;
     let mut members = required_members(&stage.child("."))?;
     members[1]
-        .0
         .stamp
         .as_mut()
         .ok_or_else(|| invalid("expected regular test file"))?
@@ -292,7 +285,7 @@ fn backup_without_manifest_skips_workspace_metadata() -> Result<()> {
     assert!(manifest_path(&root)?.is_none());
     let members = inventory(&root, &Rules::from_file(&root)?)?;
     assert_eq!(members.len(), 1);
-    assert_eq!(members[0].0.path.as_str(), "new.txt");
+    assert_eq!(members[0].path.as_str(), "new.txt");
     Ok(())
 }
 
@@ -364,8 +357,16 @@ fn bundle_retirement_rejects_an_edit_after_the_hash_was_verified() -> Result<()>
     fs::create_dir(&root)?;
     let file = root.join("notes.txt");
     fs::write(&file, b"original")?;
-    let verified =
-        ContentHashes::Bundle([(LocalPath::parse("notes.txt")?, digest::file(&file)?)].into());
+    let verified = Snapshot::Bundle(
+        [(
+            LocalPath::parse("notes.txt")?,
+            Some(FileSnapshot {
+                stamp: crate::store::layout::stamp(&file)?,
+                blake3: digest::file(&file)?,
+            }),
+        )]
+        .into(),
+    );
     let plan = plan_retirement(&root, Some(&verified), false, None)?;
     let edited = stage.child("editor-save.tmp");
     fs::write(&edited, b"new edit")?;
@@ -487,12 +488,12 @@ fn backup_refuses_a_real_alias_and_preserves_a_distinct_spelling() -> Result<()>
     assert!(
         names
             .iter()
-            .any(|(entry, _)| entry.path.as_str() == "report.txt")
+            .any(|entry| entry.path.as_str() == "report.txt")
     );
     assert!(
         !names
             .iter()
-            .any(|(entry, _)| entry.path.as_str() == "Report.txt")
+            .any(|entry| entry.path.as_str() == "Report.txt")
     );
     Ok(())
 }
@@ -715,9 +716,17 @@ fn required_members(root: &Path) -> Result<Vec<ScannedMember>> {
     collect(root, &manifest)
 }
 
-fn required_snapshot(root: &Path) -> Result<Snapshot> {
-    let entries = required_members(root)?;
-    Ok(Snapshot::Bundle(
-        entries.into_iter().map(|(member, _)| member).collect(),
-    ))
+pub(crate) fn required_snapshot(root: &Path) -> Result<Snapshot> {
+    let mut entries = crate::domain::BundleSnapshot::new();
+    for member in required_members(root)? {
+        let file = match member.stamp {
+            Some(stamp) => Some(FileSnapshot {
+                stamp,
+                blake3: digest::file(&member.source)?,
+            }),
+            None => None,
+        };
+        entries.insert(member.path, file);
+    }
+    Ok(Snapshot::Bundle(entries))
 }

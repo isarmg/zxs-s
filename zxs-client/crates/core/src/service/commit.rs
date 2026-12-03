@@ -4,8 +4,7 @@ use serde::Serialize;
 
 use crate::{
     domain::{
-        Blake3Hash, CommitTarget, ConflictReason, ContainerId, ContentHashes, InterruptedCheckout,
-        MemberHashes, NewVersion, Stamp, Status,
+        CommitTarget, ConflictReason, ContainerId, InterruptedCheckout, NewVersion, Stamp, Status,
     },
     store::layout::{TempDir, stamp},
     transport::{KnownFolders, UploadFile},
@@ -54,38 +53,25 @@ enum Target<'a> {
 }
 
 struct Contents {
-    path: PathBuf,
-    snapshot: Snapshot,
-    members: MemberHashes,
+    file: UploadFile,
+    snapshot: Snapshot<Stamp>,
     symlink_warnings: Vec<String>,
     _stage: Option<TempDir>,
-}
-
-impl Contents {
-    fn upload(&self, checked: Option<(Stamp, Blake3Hash)>) -> Result<UploadFile> {
-        let mut file = UploadFile::open(&self.path)?;
-        if let (Some((verified, hash)), Snapshot::File(snapshot)) = (checked, &self.snapshot)
-            && verified == *snapshot
-        {
-            file.hash = Some(hash);
-        }
-        Ok(file)
-    }
 }
 
 struct CommitJob<'a> {
     remote: &'a Remote,
     checkouts: &'a [InterruptedCheckout],
-    contents: &'a Contents,
+    contents: Contents,
+    source: &'a Path,
     local: &'a LocalPath,
     prior: Option<&'a Track>,
-    file: UploadFile,
 }
 
 impl CommitJob<'_> {
     fn check_source(&self) -> Result<()> {
         if let Snapshot::File(previous) = &self.contents.snapshot
-            && (self.file.size != previous.size || stamp(&self.contents.path)? != *previous)
+            && (self.contents.file.size != previous.size || stamp(self.source)? != *previous)
         {
             return Err(Error::LocalConflict(
                 "local file changed while preparing upload".into(),
@@ -133,19 +119,7 @@ impl Workspace {
         }
         let existing = tracked.as_ref().filter(|_| !save_as);
         let conflict = if let Some((track, container)) = existing {
-            let path = container.folder.child(&container.name)?;
-            if let Some(CommitTarget::At { path: expected, .. }) = &request.expected_container
-                && matches!(choice, ConflictChoice::Append)
-                && &path != expected
-            {
-                return Err(conflict::moved_error(track, path));
-            }
-            let moved = track.mirrored && track.path.as_str() != &path.as_str()[1..];
-            let error = moved
-                .then(|| conflict::moved_error(track, path))
-                .or_else(|| conflict::revision_error(track, container));
-            match (choice, error) {
-                (ConflictChoice::Stop, Some(error)) if moved => return Err(error),
+            match (choice, conflict::preflight(track, container, request)?) {
                 (ConflictChoice::Pull, Some(_)) => {
                     return self.pull(remote, track.container_id.clone(), None);
                 }
@@ -158,26 +132,34 @@ impl Workspace {
             None
         };
         let prior = tracked.as_ref().map(|(track, _)| track);
-        let contents = self.prepare(&path, &local, scanned.is_none().then_some(remote), prior)?;
+        let mut contents =
+            self.prepare(&path, &local, scanned.is_none().then_some(remote), prior)?;
+        if let (Snapshot::File(stamp), Some((seen, hash))) = (
+            &contents.snapshot,
+            scanned.and_then(|entry| entry.file_digest.as_ref()),
+        ) && seen == stamp
+        {
+            contents.file.hash = Some(hash.clone());
+        }
         let mut job = CommitJob {
             remote,
             checkouts,
-            contents: &contents,
+            contents,
+            source: &path,
             local: &local,
             prior,
-            file: contents.upload(scanned.and_then(|entry| entry.file_digest.clone()))?,
         };
         let target = match existing {
             Some((_, container)) => Target::Existing(container),
             _ => Target::New(new_container(
                 request,
                 &local,
-                &contents.snapshot,
+                &job.contents.snapshot,
                 tracked.as_ref().map(|(_, container)| container),
             )?),
         };
         if let Some(error) = conflict {
-            return self.handle_conflict(&mut job, request, &target, Some(error), true);
+            return self.handle_conflict(job, request, &target, Some(error), true);
         }
         if !save_as
             && matches!(
@@ -185,7 +167,7 @@ impl Workspace {
                 Some(CommitTarget::SameName { .. })
             )
         {
-            return self.handle_conflict(&mut job, request, &target, None, false);
+            return self.handle_conflict(job, request, &target, None, false);
         }
         if let Target::New(new) = &target {
             crate::domain::validate_tags(&new.tags)?;
@@ -206,9 +188,10 @@ impl Workspace {
                         )
                 ) =>
             {
-                self.handle_conflict(&mut job, request, &target, Some(error), false)
+                self.handle_conflict(job, request, &target, Some(error), false)
             }
-            result => result,
+            Ok(commit) => self.record_commit(job, commit),
+            Err(error) => Err(error),
         }
     }
 
@@ -274,9 +257,8 @@ impl Workspace {
                     ));
                 }
                 Ok(Contents {
-                    path: path.into(),
                     snapshot: Snapshot::File(stamp(path)?),
-                    members: MemberHashes::new(),
+                    file: UploadFile::open(path)?,
                     symlink_warnings: Vec::new(),
                     _stage: None,
                 })
@@ -292,16 +274,10 @@ impl Workspace {
                 let scanned = zip_bundle::collect_for_commit(path, &manifest)?;
                 let stage = self.layout.staged()?;
                 let archive = stage.child("bundle.zip");
-                let hashes = zip_bundle::pack(&scanned.members, &archive, scanned.manifest_hash)?;
-                let members = scanned
-                    .members
-                    .into_iter()
-                    .map(|(member, _)| member)
-                    .collect();
+                let members = zip_bundle::pack(&scanned.members, &archive, scanned.manifest_hash)?;
                 Ok(Contents {
-                    path: archive,
+                    file: UploadFile::open(&archive)?,
                     snapshot: Snapshot::Bundle(members),
-                    members: hashes,
                     symlink_warnings: self.display_paths(&scanned.links),
                     _stage: Some(stage),
                 })
@@ -310,7 +286,7 @@ impl Workspace {
         }
     }
 
-    fn send(&self, job: &mut CommitJob<'_>, target: &Target<'_>) -> Result<CommitOutcome> {
+    fn send(&self, job: &mut CommitJob<'_>, target: &Target<'_>) -> Result<Commit> {
         if let Target::Existing(container) = target
             && matches!(job.contents.snapshot, Snapshot::Bundle(_))
             && zip_bundle::zip_stem(container.name.as_str()).is_none()
@@ -318,10 +294,10 @@ impl Workspace {
             return Err(invalid("目录包名称须以 .zip 结尾"));
         }
         if matches!(job.contents.snapshot, Snapshot::File(_)) {
-            job.file.ensure_digest()?;
+            job.contents.file.ensure_digest()?;
             job.check_source()?;
         }
-        let commit = match target {
+        match target {
             Target::Existing(container) => {
                 let id = &container.container_id;
                 let result = job.remote.append(
@@ -330,13 +306,12 @@ impl Workspace {
                         expected_version: container.latest_version,
                         expected_path: container.folder.child(&container.name)?,
                     },
-                    &mut job.file,
+                    &mut job.contents.file,
                 );
-                self.record_unavailable(job, id, result)?
+                self.record_unavailable(job, id, result)
             }
-            Target::New(new) => job.remote.create(new, &mut job.file)?,
-        };
-        self.record_commit(job, commit)
+            Target::New(new) => job.remote.create(new, &mut job.contents.file),
+        }
     }
 
     fn record_unavailable<T>(
@@ -355,7 +330,7 @@ impl Workspace {
         }
     }
 
-    fn record_commit(&self, job: &CommitJob<'_>, commit: Commit) -> Result<CommitOutcome> {
+    fn record_commit(&self, job: CommitJob<'_>, commit: Commit) -> Result<CommitOutcome> {
         let bundle = matches!(job.contents.snapshot, Snapshot::Bundle(_));
         let mirror = self.destination(&commit.container)?;
         let mirrored = job
@@ -371,17 +346,15 @@ impl Workspace {
             mirrored,
             remote_blake3: bundle.then(|| commit.version.blake3.clone()),
             restored_from: None,
-            snapshot: job.contents.snapshot.clone(),
-            hashes: if bundle {
-                ContentHashes::Bundle(job.contents.members.clone())
-            } else {
-                ContentHashes::File(commit.version.blake3.clone())
+            snapshot: match job.contents.snapshot {
+                Snapshot::File(stamp) => Snapshot::file(stamp, commit.version.blake3.clone()),
+                Snapshot::Bundle(members) => Snapshot::Bundle(members),
             },
         };
         self.db.save_track(&track, None)?;
         Ok(CommitOutcome::Committed {
             commit: Box::new(commit),
-            symlink_warnings: job.contents.symlink_warnings.clone(),
+            symlink_warnings: job.contents.symlink_warnings,
         })
     }
 }
@@ -389,7 +362,7 @@ impl Workspace {
 fn new_container(
     request: &CommitRequest,
     local: &LocalPath,
-    snapshot: &Snapshot,
+    snapshot: &Snapshot<Stamp>,
     original: Option<&Container>,
 ) -> Result<NewContainer> {
     let folder = match request

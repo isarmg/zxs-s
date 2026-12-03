@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+zxs-fs = { path = "../fs" }
 base64 = "0.22"
 blake3 = { version = "1.8", features = ["rayon"] }
 getrandom = "0.3"

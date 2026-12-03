@@ -238,7 +238,7 @@ impl Remote {
             folder: Some(folder),
             name: Some(item.name.clone()),
             expected_path: Some(path.clone()),
-            tags: None,
+            ..Patch::default()
         };
         let id = &item.container_id;
         let moved = self.patch_existing(id, &change)?;

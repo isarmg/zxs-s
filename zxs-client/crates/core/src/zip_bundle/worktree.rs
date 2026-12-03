@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, fs, io::ErrorKind, path::Path};
 
 use crate::{
     domain::{
-        BundlePlan, CheckoutFile, ContentHashes, EntryKind, Error, LocalPath, Member, MemberHashes,
+        BundlePlan, BundleSnapshot, CheckoutFile, EntryKind, Error, FileSnapshot, LocalPath,
         Result, Snapshot,
     },
     store::{
@@ -18,7 +18,7 @@ pub fn finish_bundle(
     root: &Path,
     plan: &BundlePlan,
     install: Option<(&TempDir, Option<&Path>)>,
-) -> Result<(Snapshot, ContentHashes)> {
+) -> Result<Snapshot> {
     let source = if let Some((stage, backup)) = install {
         retain_members(root, plan, backup)?;
         fs::create_dir_all(root)?;
@@ -29,8 +29,7 @@ pub fn finish_bundle(
         sync_directory(root)?;
         None
     };
-    let mut members = Vec::new();
-    let mut hashes = MemberHashes::new();
+    let mut members = BundleSnapshot::new();
     let mut paths = ExactPaths::default();
     let mut directories = BTreeSet::new();
     for (member, entry) in &plan.members {
@@ -39,7 +38,7 @@ pub fn finish_bundle(
         } else {
             root.join(member.as_str())
         };
-        let stamp = match entry {
+        let file = match entry {
             EntryKind::Directory => {
                 if source.is_some() {
                     fs::create_dir_all(&target)?;
@@ -68,20 +67,18 @@ pub fn finish_bundle(
                         Some(_) => return Err(edited(&target)),
                     }
                 }
-                hashes.insert(member.clone(), next.clone());
-                Some(stamp(&target)?)
+                Some(FileSnapshot {
+                    stamp: stamp(&target)?,
+                    blake3: next.clone(),
+                })
             }
         };
-        members.push(Member {
-            path: member.clone(),
-            kind: *entry,
-            stamp,
-        });
+        members.insert(member.clone(), file);
     }
     for directory in directories {
         sync_directory(&root.join(directory))?;
     }
-    Ok((Snapshot::Bundle(members), ContentHashes::Bundle(hashes)))
+    Ok(Snapshot::Bundle(members))
 }
 
 pub fn retain_members(root: &Path, plan: &BundlePlan, backup: Option<&Path>) -> Result<()> {

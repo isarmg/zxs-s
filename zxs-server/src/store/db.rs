@@ -58,22 +58,22 @@ macro_rules! container_listing_sql {
     ($from:literal, $tag:literal) => {
         concat!(
             "WITH hits AS NOT MATERIALIZED (SELECT c.folder,c.name,c.latest_blake3,c.data,c.id FROM ",
-            $from, " WHERE ", $tag, " AND (?6 IS NULL OR instr(c.name,?6)>0))",
-            " SELECT * FROM hits WHERE folder=?4 AND ?1=?4 AND (name,id)>(?2,?3)",
-            " UNION ALL SELECT * FROM hits WHERE (folder,name,id)>(max(?1,?8),?2,?3)",
-            " AND folder<?9 AND folder<>?4 ORDER BY folder,name,id LIMIT ?7"
+            $from, " WHERE ", $tag, " AND (:keyword IS NULL OR instr(c.name,:keyword)>0))",
+            " SELECT * FROM hits WHERE folder=:folder AND :cursor_folder=:folder AND (name,id)>(:cursor_name,:cursor_id)",
+            " UNION ALL SELECT * FROM hits WHERE (folder,name,id)>(max(:cursor_folder,:desc_start),:cursor_name,:cursor_id)",
+            " AND folder<:desc_end AND folder<>:folder ORDER BY folder,name,id LIMIT :page_limit"
         )
     };
 }
 // Seek independently to the direct folder and to its descendants, skipping adjacent siblings.
 const LIST_CONTAINERS: &str = container_listing_sql!(
     "containers AS c",
-    "(?5 IS NULL OR EXISTS(SELECT 1 FROM tags WHERE id=c.id AND tag=?5))"
+    "(:tag IS NULL OR EXISTS(SELECT 1 FROM tags WHERE id=c.id AND tag=:tag))"
 );
 // Keep sparse tag matches in the outer loop even for a directory with many unrelated files.
 const LIST_TAGGED_CONTAINERS: &str = container_listing_sql!(
     "tags AS t CROSS JOIN containers AS c ON c.id=t.id",
-    "t.tag=?5"
+    "t.tag=:tag"
 );
 const LIST_FOLDERS: &str = "SELECT path FROM folders WHERE parent_key=?1 ORDER BY path";
 const LIST_DESCENDANTS: &str = "SELECT path FROM folders WHERE path>?1 AND path<?2 ORDER BY path";

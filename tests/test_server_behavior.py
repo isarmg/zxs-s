@@ -392,7 +392,7 @@ class ServerBehavior(ServerCase):
         self.assertEqual(json.loads((version / ".zxs").read_bytes()), commit["version"])
         self.assertEqual((version / name).read_bytes(), contents)
 
-        updated = self.zxs.http("PATCH", f"/containers/{cid}", 200, {"tags": ["kept"]})[0]
+        updated = self.zxs.http("PATCH", f"/containers/{cid}", 200, {"expected_tags": [], "tags": ["kept"]})[0]
         expected = metadata | {"tags": ["kept"], "updated_at": updated["updated_at"]}
         self.assertEqual(json.loads((container / ".zxs").read_bytes()), expected)
 
@@ -439,12 +439,13 @@ class ServerBehavior(ServerCase):
         before = metadata.read_bytes(), metadata.stat().st_ino
         self.wait_for(lambda: int(time()) > container["updated_at"], "timestamp did not advance")
         for patch in ({}, {"expected_path": "/disk1/Docs/note.txt", "folder": container["folder"], "name": container["name"]},
-                      {"tags": ["beta", "alpha", "alpha"]}):
+                      {"expected_tags": ["beta", "alpha", "alpha"], "tags": ["beta", "alpha", "alpha"]}):
             updated, _ = t.http("PATCH", path, 200, patch)
             self.assertEqual(updated, container)
             self.assertEqual((metadata.read_bytes(), metadata.stat().st_ino), before)
         for patch in ({"name": "another.txt", "tags": ["changed"]},
-                      {"folder": "/disk2", "tags": []}):
+                      {"folder": "/disk2", "tags": []}, {"tags": []}, {"expected_tags": []},
+                      {"expected_tags": None, "tags": []}):
             with self.subTest(patch=patch):
                 refused, _ = t.http("PATCH", path, 400, patch)
                 self.assertEqual(refused["code"], "invalid_request")
@@ -455,6 +456,21 @@ class ServerBehavior(ServerCase):
         self.assertEqual(renamed, container | {"name": "NOTE.txt"})
         self.assertEqual(self.detail(container["container_id"])["versions"], [first["version"]])
 
+    def test_stale_tag_edit_preserves_the_other_sessions_changes(self):
+        t = self.zxs
+        item = self.create("/disk1", "shared", b"original")["container"]
+        path = f"/containers/{item['container_id']}"
+        first_session = {"Authorization": f"Bearer {t.token}"}
+        t.login_session()
+        second_view = t.http("GET", path, 200)[0]["container"]
+        t.http("PATCH", path, 200, {"expected_tags": item["tags"], "tags": ["财务"]},
+               headers=first_session, authenticated=False)
+        rejected, _ = t.http("PATCH", path, 409, {"expected_tags": second_view["tags"], "tags": ["归档"]})
+        self.assertEqual(rejected["reason"], "tags_changed")
+        self.assertEqual(t.http("GET", path, 200)[0]["container"]["tags"], ["财务"])
+        saved, _ = t.http("PATCH", path, 200, {"expected_tags": ["财务", "财务"], "tags": ["归档", "财务"]})
+        self.assertEqual(saved["tags"], ["归档", "财务"])
+
     def test_large_container_metadata_can_be_renamed_recycled_and_restored(self):
         t = self.zxs
         contents = b"original payload"
@@ -462,11 +478,15 @@ class ServerBehavior(ServerCase):
         cid = commit["container"]["container_id"]
         path = f"/containers/{cid}"
         limit = 1024 * 1024
-        oversized, _ = t.http("PATCH", path, 400, {"tags": ["x" * (limit - 80)]})
+        oversized, _ = t.http("PATCH", path, 400, {"expected_tags": [], "tags": ["x" * (limit - 80)]})
         self.assertTrue(oversized["message"].startswith("metadata exceeds"))
         tags = [f"tag-{number:05d}-" + "x" * 96 for number in range(6000)]
-        updated, _ = t.http("PATCH", path, 200, {"tags": tags})
+        updated, _ = t.http("PATCH", path, 200, {"expected_tags": [], "tags": tags})
         self.assertLess((t.path(updated) / ".zxs").stat().st_size, limit)
+        previous = tags
+        tags = [*previous, "zz-last"]
+        updated, _ = t.http("PATCH", path, 200, {"expected_tags": previous, "tags": tags})
+        self.assertEqual(updated["tags"], tags)
         renamed, _ = t.http("PATCH", path, 200, {"expected_path": "/disk1/note.txt", "name": "renamed.txt"})
         self.assertEqual(renamed["tags"], tags)
         archived, _ = t.http("DELETE", path, 200)
@@ -1352,7 +1372,7 @@ class ServerBehavior(ServerCase):
             self.assertEqual(rejected["code"], "internal")
             self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
             self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [entry])
-            tagged, _ = t.http("PATCH", f"/containers/{live}", 200, {"tags": ["still-writable"]})
+            tagged, _ = t.http("PATCH", f"/containers/{live}", 200, {"expected_tags": [], "tags": ["still-writable"]})
             self.assertEqual(tagged["tags"], ["still-writable"])
         finally:
             displaced.rename(batch)
@@ -1825,14 +1845,14 @@ class ServerBehavior(ServerCase):
         limit = resource.prlimit(t.process.pid, resource.RLIMIT_FSIZE)
         resource.prlimit(t.process.pid, resource.RLIMIT_FSIZE, (4096, limit[1]))
         try:
-            t.http("PATCH", route, 500, {"tags": ["x" * 16000]})
+            t.http("PATCH", route, 500, {"expected_tags": [], "tags": ["x" * 16000]})
         finally:
             if t.process.poll() is None:
                 resource.prlimit(t.process.pid, resource.RLIMIT_FSIZE, limit)
         self.assertEqual(formal.read_bytes(), original)
         self.assertEqual(list((t.data / "disk1/.zxs/staging").iterdir()), [])
         self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
-        changed, _ = t.http("PATCH", route, 200, {"tags": ["kept"]})
+        changed, _ = t.http("PATCH", route, 200, {"expected_tags": [], "tags": ["kept"]})
         self.assertEqual(changed["tags"], ["kept"])
 
     def test_marker_write_failure_still_requires_global_recovery(self):

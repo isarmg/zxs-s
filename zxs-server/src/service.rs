@@ -122,13 +122,6 @@ impl State {
         compare_snapshot(previous, &self.container(&previous.id)?, message)
     }
 
-    fn mark_on_error<T>(&self, result: Result<T>) -> Result<T> {
-        if result.is_err() {
-            self.needs_recovery.store(true, Ordering::Release);
-        }
-        result
-    }
-
     fn lock_resources(&self, resources: &[Resource<'_>]) -> Result<ResourceGuard<'_>> {
         let guard = self.writes.lock(resources.iter().copied())?;
         self.healthy()?;
@@ -331,7 +324,7 @@ mod tests {
                 expected_path: Some(original.folder.child(&original.name)?),
                 name: Some(FileName::parse("after.txt")?),
                 folder: None,
-                tags: None,
+                ..Patch::default()
             },
         )?;
         assert!(matches!(

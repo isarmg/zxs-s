@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::{
-    domain::{Blake3Hash, BundlePlan, ContentHashes, FileState, Snapshot, invalid},
+    domain::{Blake3Hash, BundlePlan, FileState, Snapshot, invalid},
     service::inspect,
     store::{
         digest,
@@ -42,18 +42,18 @@ impl Workspace {
     pub(super) fn checkout_regular_file(&self, job: Publication<'_>) -> Result<CheckoutResult> {
         let path = &job.install.path;
         if job.install.choice != Checkout::Backup
-            && job.install.prior_here().is_some_and(|track| {
-                matches!(&track.hashes, ContentHashes::File(hash) if hash == &job.version.blake3)
-            })
+            && job.install.prior_file_hash() == Some(&job.version.blake3)
             && kind(path)? == Some(EntryKind::File)
         {
             let stamp = stamp(path)?;
             let hash = digest::file(path)?;
             job.install.verify_file(Some(&hash))?;
             if job.version.size.is_some_and(|size| size != stamp.size) {
-                return Err(invalid("local file length does not match the selected version"));
+                return Err(invalid(
+                    "local file length does not match the selected version",
+                ));
             }
-            return self.record_checkout(job, (Snapshot::File(stamp), ContentHashes::File(hash)), None);
+            return self.record_checkout(job, Snapshot::file(stamp, hash), None);
         }
         let stage = self.checkout_stage(path, false)?;
         job.remote
@@ -69,9 +69,7 @@ impl Workspace {
         let path = &job.install.path;
         let hash = &job.version.blake3;
         let verify_after_move = job.install.choice != Checkout::Backup
-            && job.install.prior_here().is_some_and(
-                |track| matches!(&track.hashes, ContentHashes::File(old) if old != hash),
-            );
+            && job.install.prior_file_hash().is_some_and(|old| old != hash);
         let current = if !verify_after_move && kind(path)? == Some(EntryKind::File) {
             Some(digest::file(path)?)
         } else {
@@ -93,9 +91,8 @@ impl Workspace {
             report_publication(result, backup.as_deref())?;
             backup
         };
-        let snapshot = Snapshot::File(stamp(path)?);
-        let hashes = ContentHashes::File(hash.clone());
-        self.record_checkout(job, (snapshot, hashes), backup)
+        let snapshot = Snapshot::file(stamp(path)?, hash.clone());
+        self.record_checkout(job, snapshot, backup)
     }
 
     pub(super) fn publish_bundle(
@@ -130,11 +127,15 @@ impl Workspace {
             }
         }
         if job.install.choice != Checkout::Backup
-            && let Some(ContentHashes::Bundle(hashes)) = prior.map(|track| &track.hashes)
-            && plan
-                .files
-                .iter()
-                .any(|(member, file)| file.old.is_some() && hashes.get(member) != file.old.as_ref())
+            && let Some(Snapshot::Bundle(members)) = prior.map(|track| &track.snapshot)
+            && plan.files.iter().any(|(member, file)| {
+                file.old.is_some()
+                    && members
+                        .get(member)
+                        .and_then(Option::as_ref)
+                        .map(|old| &old.blake3)
+                        != file.old.as_ref()
+            })
         {
             return Err(Error::CheckoutConflict);
         }
@@ -200,16 +201,12 @@ impl Workspace {
         let previous = install.previous.as_ref().filter(|_| {
             install.choice != Checkout::Backup && (source != install.path || entry != install.kind)
         });
-        let expected_file = install.previous.as_ref().and_then(|track| {
-            match (install.choice, entry, &track.hashes) {
-                (
-                    Checkout::IfClean | Checkout::ReplaceExisting,
-                    EntryKind::File,
-                    ContentHashes::File(hash),
-                ) => Some(hash.clone()),
-                _ => None,
-            }
-        });
+        let expected_file = install
+            .previous
+            .as_ref()
+            .filter(|_| install.choice != Checkout::Backup && entry == EntryKind::File)
+            .and_then(|track| track.snapshot.file_hash())
+            .cloned();
         if let Some(track) = previous {
             let state = if expected_file.is_some() {
                 inspect::local_state(&self.layout, track)?
@@ -231,7 +228,7 @@ impl Workspace {
             let backup = self.saved_bundle_backup(install, directory)?;
             let plan = zip_bundle::plan_retirement(
                 source,
-                previous.map(|track| &track.hashes),
+                previous.map(|track| &track.snapshot),
                 install.choice == Checkout::Backup,
                 backup.as_deref(),
             )?;
@@ -339,7 +336,7 @@ impl Workspace {
     fn record_checkout(
         &self,
         job: Publication<'_>,
-        (snapshot, hashes): (Snapshot, ContentHashes),
+        snapshot: Snapshot,
         backup: Option<PathBuf>,
     ) -> Result<CheckoutResult> {
         let bundle = matches!(snapshot, Snapshot::Bundle(_));
@@ -360,7 +357,6 @@ impl Workspace {
                 remote_blake3: blake3,
                 restored_from,
                 snapshot,
-                hashes,
                 remote_missing: false,
                 mirrored: job.install.mirrored,
             },
@@ -378,6 +374,10 @@ impl Workspace {
 }
 
 impl Install {
+    fn prior_file_hash(&self) -> Option<&Blake3Hash> {
+        self.prior_here()?.snapshot.file_hash()
+    }
+
     fn reserves_target(&self) -> bool {
         self.kind == EntryKind::Directory && !self.owns_target()
     }
@@ -389,8 +389,8 @@ impl Install {
         if self.choice == Checkout::Backup && self.owns_target() {
             return Ok(());
         }
-        match self.prior_here().map(|track| &track.hashes) {
-            Some(ContentHashes::File(hash)) if hash == current => Ok(()),
+        match self.prior_here().map(|track| &track.snapshot) {
+            Some(Snapshot::File(file)) if &file.blake3 == current => Ok(()),
             Some(_) => Err(Error::CheckoutConflict),
             None => Err(occupied_path(&self.path)),
         }

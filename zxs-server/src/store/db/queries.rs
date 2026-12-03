@@ -1,4 +1,4 @@
-use rusqlite::params;
+use rusqlite::{named_params, params};
 
 use super::{
     Db, FIND_PAYLOAD, FIND_RECYCLED, LIST_DESCENDANTS, LIST_FOLDERS, LIST_RECYCLED,
@@ -69,16 +69,16 @@ impl Db {
             return Err(invalid("cursor does not belong to this directory"));
         }
         let (limit, read_limit) = page_limits(filter.limit)?;
-        let parameters = params![
-            cursor_folder,
-            cursor.map_or("", |c| c.name.as_str()),
-            cursor.map_or("", |c| c.id.as_str()),
-            folder,
-            filter.tag.as_ref().map(TagName::as_str),
-            filter.q.as_deref(),
-            read_limit,
-            first,
-            end,
+        let parameters = named_params![
+            ":cursor_folder": cursor_folder,
+            ":cursor_name": cursor.map_or("", |c| c.name.as_str()),
+            ":cursor_id": cursor.map_or("", |c| c.id.as_str()),
+            ":folder": folder,
+            ":tag": filter.tag.as_ref().map(TagName::as_str),
+            ":keyword": filter.q.as_deref(),
+            ":page_limit": read_limit,
+            ":desc_start": first,
+            ":desc_end": end,
         ];
         let read = self.read()?;
         let sql = container_listing(&read, filter, limit)?;

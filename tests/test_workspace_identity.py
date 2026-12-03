@@ -148,12 +148,11 @@ class WorkspaceIdentity(ServerCase):
         self.assertEqual((t.b / original).read_bytes(), b"first")
         self.assertEqual((t.b / equivalent).read_bytes(), b"second")
         with open_database(t.b / ".zxs/workspace.sqlite") as index:
-            self.assertEqual(index.execute("PRAGMA user_version").fetchone(), (2,))
             rows = index.execute("SELECT key, json_extract(data, '$.path'), "
                                  "json_extract(data, '$.container_id') FROM tracks").fetchall()
             self.assertCountEqual(rows, [(original, original, first), (equivalent, equivalent, second)])
 
-    def test_unversioned_index_is_rejected_without_touching_data(self):
+    def test_incomplete_index_is_rejected_without_touching_data(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
         original = t.b / "local.txt"
@@ -169,6 +168,6 @@ class WorkspaceIdentity(ServerCase):
         result = subprocess.run([CLIENT, "--workspace", t.b, "status"], env=t.env,
                                 capture_output=True, encoding="utf-8", timeout=20, check=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("工作区索引版本不受支持", result.stderr)
+        self.assertIn("interrupted_checkout", result.stderr)
         self.assertEqual(index.read_bytes(), original_bytes)
         self.assertEqual(original.read_bytes(), b"unsubmitted data")

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 use super::{
     Blake3Hash, ContainerId, DiskName, FileName, FolderPath, RecycleId, SessionToken, VersionNum,
@@ -94,7 +95,9 @@ pub struct Patch {
     pub expected_path: Option<FolderPath>,
     pub folder: Option<FolderPath>,
     pub name: Option<FileName>,
-    pub tags: Option<Vec<String>>,
+    pub tags: Option<BTreeSet<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_tags: Option<BTreeSet<String>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

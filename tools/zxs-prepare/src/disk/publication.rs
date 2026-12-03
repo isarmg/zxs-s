@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeSet,
-    ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
 };
@@ -71,69 +70,42 @@ impl Disk {
     }
 
     fn switch_tree(&self, pending: &Pending, backup: &Path, stage: &Path) -> Result<()> {
-        let saved_names = if paths::exists(backup)? {
-            paths::spellings(backup)?
-        } else {
-            BTreeSet::new()
-        };
-        let stage_names = pending.check_stage(stage, &self.root, &saved_names)?;
+        let saved = recorded_entries(backup, &pending.originals, false)?;
+        let staged = recorded_entries(stage, &pending.published, true)?;
         let unsaved = pending
             .originals
             .iter()
-            .filter(|name| !saved_names.contains(OsStr::new(name)));
+            .filter(|name| !saved.contains(*name));
         let installed = pending
             .published
             .iter()
-            .filter(|name| !stage_names.contains(OsStr::new(name)));
-        super::check_names(&self.root, unsaved.clone().chain(installed))?;
+            .filter(|name| !staged.contains(*name));
+        if unsaved.clone().next().is_some() && installed.clone().next().is_some() {
+            return Err(invalid("原件尚未全部备份，准备暂存缺少结果"));
+        }
+        super::check_root(&self.root, unsaved.clone(), installed)?;
         if !pending.originals.is_empty() {
             paths::mkdir(backup)?;
             for name in unsaved {
                 paths::rename_new(&self.root.join(name), &backup.join(name))?;
             }
-            // Make the backups durable before reusing their original names.
+            // The backup must be durable before an original name is reused.
             paths::sync_dir(backup)?;
             paths::sync_dir(&self.system)?;
             paths::sync_dir(&self.root)?;
         }
-        for name in &pending.published {
-            let source = stage.join(name);
-            let target = self.root.join(name);
-            if stage_names.contains(OsStr::new(name)) {
-                paths::rename_new(&source, &target)?;
-            }
+        for name in staged {
+            paths::rename_new(&stage.join(&name), &self.root.join(name))?;
         }
         if !pending.published.is_empty() {
             paths::sync_dir(&self.root)?;
+        }
+        if paths::exists(stage)? {
             paths::sync_dir(stage)?;
+            fs::remove_dir(stage)?;
+            paths::sync_dir(&self.work)?;
         }
-        let mut remaining = pending
-            .published
-            .iter()
-            .map(String::as_str)
-            .collect::<BTreeSet<_>>();
-        let changed = || invalid("切换时发现磁盘根目录有变动，请保留原件与暂存");
-        for entry in fs::read_dir(&self.root)? {
-            let entry = entry?;
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| invalid(format!("目录含非 UTF-8 名称 {}", self.root.display())))?;
-            if name == paths::SYSTEM {
-                continue;
-            }
-            #[cfg(not(windows))]
-            let directory = entry.file_type()?.is_dir();
-            #[cfg(windows)]
-            let directory = paths::kind(&entry.metadata()?) == EntryKind::Directory;
-            if !directory || !remaining.remove(name.as_str()) {
-                return Err(changed());
-            }
-        }
-        if !remaining.is_empty() {
-            return Err(changed());
-        }
-        Ok(())
+        super::check_root(&self.root, std::iter::empty(), pending.published.iter())
     }
 }
 
@@ -148,45 +120,6 @@ pub(super) struct Pending {
 }
 
 impl Pending {
-    fn check_stage(
-        &self,
-        stage: &Path,
-        root: &Path,
-        saved_names: &BTreeSet<OsString>,
-    ) -> Result<BTreeSet<OsString>> {
-        if self.published.is_empty() {
-            return Ok(BTreeSet::new());
-        }
-        if paths::kind(&fs::symlink_metadata(stage)?) != EntryKind::Directory {
-            return Err(invalid(format!("无效的准备暂存 {}", stage.display())));
-        }
-        let expected: BTreeSet<_> = self.published.iter().map(OsStr::new).collect();
-        let mut staged = BTreeSet::new();
-        for entry in paths::entries(stage, false)? {
-            if entry.kind != EntryKind::Directory || !expected.contains(entry.name.as_os_str()) {
-                return Err(invalid(format!(
-                    "准备暂存与记录不符 {}",
-                    entry.path.display()
-                )));
-            }
-            staged.insert(entry.name);
-        }
-
-        // Publication starts only after every original is backed up. Before that
-        // point a same-named source directory cannot be a published container.
-        let backed_up = self
-            .originals
-            .iter()
-            .all(|name| saved_names.contains(OsStr::new(name)));
-        for name in expected.into_iter().filter(|name| !staged.contains(*name)) {
-            let target = root.join(name);
-            if !backed_up || paths::kind(&fs::symlink_metadata(&target)?) != EntryKind::Directory {
-                return Err(invalid(format!("准备结果缺失 {}", target.display())));
-            }
-        }
-        Ok(staged)
-    }
-
     fn validate(&self) -> Result<()> {
         if self.disk_id.len() != 32
             || !self
@@ -196,9 +129,58 @@ impl Pending {
         {
             return Err(invalid("准备记录中的盘身份无效"));
         }
-        for name in self.originals.iter().chain(&self.published) {
-            paths::name(name)?;
+        if self.originals.len() != self.published.len()
+            || self.originals.is_empty() && self.containers != 0
+            || matches!(self.kind, DiskKind::Recycle) && !self.originals.is_empty()
+        {
+            return Err(invalid("准备记录与磁盘用途或项目数量不符"));
+        }
+        for (original, published) in self.originals.iter().zip(&self.published) {
+            if published != original && published.strip_suffix(".zip") != Some(original.as_str()) {
+                return Err(invalid(format!("准备记录的输出名称与原件不符 {published}")));
+            }
+        }
+        for names in [&self.originals, &self.published] {
+            let mut seen = BTreeSet::new();
+            for name in names {
+                paths::name(name)?;
+                if !seen.insert(name) {
+                    return Err(invalid(format!("准备记录含重复名称 {name}")));
+                }
+            }
         }
         Ok(())
     }
+}
+
+fn recorded_entries(
+    directory: &Path,
+    planned: &[String],
+    outputs: bool,
+) -> Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    if !paths::exists(directory)? {
+        return Ok(names);
+    }
+    if paths::kind(&fs::symlink_metadata(directory)?) != EntryKind::Directory {
+        return Err(invalid(format!(
+            "准备路径应为普通目录 {}",
+            directory.display()
+        )));
+    }
+    let allowed: BTreeSet<_> = planned.iter().map(String::as_str).collect();
+    for entry in paths::entries(directory, false)? {
+        let name = entry.utf8_name()?;
+        if !allowed.contains(name)
+            || entry.kind == EntryKind::Unsupported
+            || outputs && entry.kind != EntryKind::Directory
+        {
+            return Err(invalid(format!(
+                "磁盘项目与准备记录不符 {}",
+                entry.path.display()
+            )));
+        }
+        names.insert(name.to_owned());
+    }
+    Ok(names)
 }

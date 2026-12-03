@@ -10,23 +10,21 @@ use crate::domain::{
     ContainerId, InterruptedCheckout, LocalPath, Result, Track, VersionNum, invalid,
 };
 
-const SCHEMA_VERSION: u32 = 2;
 const SCHEMA: &str = "
 CREATE TABLE tracks(key TEXT PRIMARY KEY, data TEXT NOT NULL) STRICT;
 CREATE UNIQUE INDEX tracks_container ON tracks(json_extract(data, '$.container_id'));
 CREATE TABLE interrupted_checkout(id TEXT PRIMARY KEY, key TEXT UNIQUE NOT NULL, data TEXT NOT NULL) STRICT;";
 
-fn index_version(connection: &Connection) -> Result<Option<u32>> {
-    Ok(connection.query_row(
-        "SELECT CASE WHEN user_version = 0 AND NOT EXISTS (SELECT 1 FROM sqlite_schema)
-                 THEN NULL ELSE user_version END FROM pragma_user_version",
-        [],
-        |row| row.get(0),
-    )?)
-}
-
-fn unsupported_index() -> crate::domain::Error {
-    invalid("工作区索引版本不受支持，请选择一个新工作区并重新检出；原文件未更改")
+fn initialized(connection: &Connection) -> Result<bool> {
+    if !connection
+        .prepare("SELECT 1 FROM sqlite_schema")?
+        .exists([])?
+    {
+        return Ok(false);
+    }
+    // Prepare against the tables we use. A partial or unrelated database must be left intact.
+    connection.prepare("SELECT key,data FROM tracks UNION ALL SELECT key,data FROM interrupted_checkout WHERE id IS NOT NULL")?;
+    Ok(true)
 }
 
 fn open_index(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
@@ -54,11 +52,7 @@ impl Db {
             Err(error) => return Err(error.into()),
         }
         let connection = open_index(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        match index_version(&connection)? {
-            Some(SCHEMA_VERSION) => Ok(Some(Self(connection))),
-            None => Ok(None),
-            _ => Err(unsupported_index()),
-        }
+        Ok(initialized(&connection)?.then_some(Self(connection)))
     }
 
     pub fn begin_read(&self) -> Result<rusqlite::Transaction<'_>> {
@@ -67,30 +61,25 @@ impl Db {
 
     pub fn open(path: &Path) -> Result<Self> {
         let connection = open_index(path, OpenFlags::default())?;
-        match index_version(&connection)? {
-            Some(SCHEMA_VERSION) => {}
-            None => {
-                connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
-                let tx = connection.unchecked_transaction()?;
-                tx.execute_batch(SCHEMA)?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-                tx.commit()?;
-            }
-            _ => return Err(unsupported_index()),
-        }
         connection.pragma_update(None, "synchronous", "FULL")?;
+        if !initialized(&connection)? {
+            connection.execute_batch("PRAGMA journal_mode=WAL;")?;
+            let tx = connection.unchecked_transaction()?;
+            tx.execute_batch(SCHEMA)?;
+            tx.commit()?;
+        }
         Ok(Self(connection))
     }
 
     pub fn track(&self, path: &LocalPath) -> Result<Option<Track>> {
-        self.one("SELECT data FROM tracks WHERE key=?1", [path.key()])
+        self.one("SELECT data FROM tracks WHERE key=?1", [path.as_str()])
     }
 
     pub fn occupant(&self, path: &LocalPath, id: &ContainerId) -> Result<Option<ContainerId>> {
         self.one(
             "SELECT json_quote(json_extract(data,'$.container_id')) FROM tracks
              WHERE key=?1 AND json_extract(data,'$.container_id')<>?2",
-            params![path.key(), id.as_str()],
+            params![path.as_str(), id.as_str()],
         )
     }
 
@@ -179,7 +168,7 @@ impl Db {
             self.all(sql, [endpoint])?
         } else {
             // A custom local path does not identify the file's last remote directory.
-            let key = folder.key();
+            let key = folder.as_str();
             self.all(
                 &format!(
                     "{sql} AND json_extract(data,'$.mirrored') AND (key=?2 OR (key>=?3 AND key<?4))"
@@ -215,7 +204,7 @@ impl Db {
                 [],
             );
         }
-        let key = directory.key();
+        let key = directory.as_str();
         self.all(
             "SELECT data FROM tracks WHERE key>=?1 AND key<?2
              AND instr(substr(key, length(?1)+1), '/')=0 ORDER BY key",
@@ -232,7 +221,7 @@ impl Db {
         if directory.is_root() {
             return self.all(&format!("{select} ORDER BY key"), []);
         }
-        let key = directory.key();
+        let key = directory.as_str();
         self.all(
             &format!("{select} WHERE key=?1 OR (key>=?2 AND key<?3)"),
             params![key, format!("{key}/"), format!("{key}0")],
@@ -245,7 +234,7 @@ impl Db {
         except: Option<&ContainerId>,
     ) -> Result<Option<LocalPath>> {
         let excluded = except.map_or("", ContainerId::as_str);
-        let key = path.key();
+        let key = path.as_str();
         for candidate in std::iter::successors(Some(path.clone()), LocalPath::parent) {
             let found = self.one(
                 "SELECT json_quote(json_extract(data,'$.path')) FROM (
@@ -253,7 +242,7 @@ impl Db {
                    UNION ALL
                    SELECT data FROM interrupted_checkout WHERE key=?1)
                  WHERE ?1<>?3 OR json_extract(data,'$.container_id')<>?2 LIMIT 1",
-                params![candidate.key(), excluded, key],
+                params![candidate.as_str(), excluded, key],
             )?;
             if found.is_some() {
                 return Ok(found);
@@ -299,7 +288,7 @@ impl Db {
     pub fn start_checkout(&self, checkout: &InterruptedCheckout) -> Result<()> {
         self.0.execute(
             "INSERT INTO interrupted_checkout VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET key=excluded.key,data=excluded.data",
-            params![checkout.container_id.as_str(), checkout.path.key(), json(checkout)?],
+            params![checkout.container_id.as_str(), checkout.path.as_str(), json(checkout)?],
         )?;
         Ok(())
     }
@@ -312,9 +301,9 @@ impl Db {
 
     pub fn save_track(&self, track: &Track, replaced: Option<&LocalPath>) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;
-        let key = track.path.key();
-        if let Some(previous) = replaced.filter(|previous| previous.key() != key) {
-            tx.execute("DELETE FROM tracks WHERE key=?1", [previous.key()])?;
+        let key = track.path.as_str();
+        if let Some(previous) = replaced.filter(|previous| previous.as_str() != key) {
+            tx.execute("DELETE FROM tracks WHERE key=?1", [previous.as_str()])?;
         }
         tx.execute(
             "INSERT INTO tracks VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET data=excluded.data",
@@ -331,7 +320,7 @@ impl Db {
     pub fn relocate(&self, old: &LocalPath, track: &Track) -> Result<()> {
         self.0.execute(
             "UPDATE tracks SET key=?1,data=?2 WHERE key=?3",
-            params![track.path.key(), json(track)?, old.key()],
+            params![track.path.as_str(), json(track)?, old.as_str()],
         )?;
         Ok(())
     }
@@ -341,7 +330,7 @@ impl Db {
         let ids: Vec<ContainerId> = self.all(
             "SELECT json_quote(json_extract(data,'$.container_id')) FROM tracks WHERE key=?1
              UNION SELECT json_quote(id) FROM interrupted_checkout WHERE key=?1",
-            [path.key()],
+            [path.as_str()],
         )?;
         let [id] = ids.as_slice() else {
             return Err(invalid(
@@ -367,7 +356,7 @@ impl Db {
     pub fn remote_missing(&self, path: &LocalPath, missing: bool) -> Result<()> {
         self.0.execute(
             "UPDATE tracks SET data=json_set(data,'$.remote_missing',json(?2)) WHERE key=?1",
-            params![path.key(), if missing { "true" } else { "false" }],
+            params![path.as_str(), if missing { "true" } else { "false" }],
         )?;
         Ok(())
     }
@@ -379,7 +368,7 @@ fn json(data: &impl Serialize) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Db, OpenFlags, SCHEMA, SCHEMA_VERSION, open_index};
+    use super::{Db, OpenFlags, SCHEMA, open_index};
     use crate::{
         domain::{Error, InterruptedCheckout, LocalPath, Result},
         store::layout::TempDir,
@@ -444,14 +433,13 @@ mod tests {
     }
 
     #[test]
-    fn an_uncommitted_initial_schema_is_not_an_incompatible_index() -> Result<()> {
+    fn readers_only_see_the_schema_after_initialization_commits() -> Result<()> {
         let temporary = TempDir::create(&std::env::temp_dir().canonicalize()?)?;
         let index = temporary.child("workspace.sqlite");
         let writer = open_index(&index, OpenFlags::default())?;
         writer.execute_batch("PRAGMA journal_mode=WAL;")?;
         let bootstrap = writer.unchecked_transaction()?;
         bootstrap.execute_batch(SCHEMA)?;
-        bootstrap.pragma_update(None, "user_version", SCHEMA_VERSION)?;
 
         assert!(Db::read_only(&index)?.is_none());
         bootstrap.commit()?;
@@ -460,27 +448,14 @@ mod tests {
     }
 
     #[test]
-    fn an_unversioned_index_with_existing_tables_is_rejected() -> Result<()> {
+    fn an_unrelated_database_is_left_intact() -> Result<()> {
         let temporary = TempDir::create(&std::env::temp_dir().canonicalize()?)?;
         let index = temporary.child("workspace.sqlite");
         let writer = open_index(&index, OpenFlags::default())?;
         writer.execute_batch("CREATE TABLE previous(value TEXT);")?;
 
-        assert!(matches!(Db::read_only(&index), Err(Error::Invalid(_))));
-        assert!(matches!(Db::open(&index), Err(Error::Invalid(_))));
-        Ok(())
-    }
-
-    #[test]
-    fn an_index_with_old_folded_keys_is_rejected() -> Result<()> {
-        let temporary = TempDir::create(&std::env::temp_dir().canonicalize()?)?;
-        let index = temporary.child("workspace.sqlite");
-        let writer = open_index(&index, OpenFlags::default())?;
-        writer.execute_batch(SCHEMA)?;
-        writer.pragma_update(None, "user_version", 1)?;
-
-        assert!(matches!(Db::read_only(&index), Err(Error::Invalid(_))));
-        assert!(matches!(Db::open(&index), Err(Error::Invalid(_))));
+        assert!(matches!(Db::read_only(&index), Err(Error::Index(_))));
+        assert!(matches!(Db::open(&index), Err(Error::Index(_))));
         Ok(())
     }
 

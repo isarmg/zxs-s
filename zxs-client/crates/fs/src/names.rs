@@ -1,7 +1,7 @@
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum NameError {
+pub enum NameError {
     Rule(&'static str),
     Character(char),
 }
@@ -18,7 +18,10 @@ impl fmt::Display for NameError {
 
 impl std::error::Error for NameError {}
 
-fn validate_characters(value: &str) -> Result<(), NameError> {
+// Tags use the same alphabet. Filesystem-specific rules only apply to path components.
+/// # Errors
+/// Returns the first character outside the supported alphabet.
+pub fn validate_tag(value: &str) -> Result<(), NameError> {
     for c in value.chars() {
         let ascii = c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')');
         let kana = matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヺ' | '々' | 'ー' | '・');
@@ -29,14 +32,16 @@ fn validate_characters(value: &str) -> Result<(), NameError> {
     Ok(())
 }
 
-pub(crate) fn validate_component(value: &str) -> Result<(), NameError> {
+/// # Errors
+/// Rejects unrepresentable, reserved or overlong filesystem names.
+pub fn validate_component(value: &str) -> Result<(), NameError> {
     if !(1..=255).contains(&value.len()) {
         return Err(NameError::Rule("名称必须为 1 至 255 个 UTF-8 字节"));
     }
     if value.starts_with(' ') || value.ends_with([' ', '.']) {
         return Err(NameError::Rule("名称首尾不能有空格，末尾不能有句点"));
     }
-    validate_characters(value)?;
+    validate_tag(value)?;
     let stem = value
         .split('.')
         .next()
@@ -57,7 +62,7 @@ pub(crate) fn validate_component(value: &str) -> Result<(), NameError> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_component;
+    use super::{validate_component, validate_tag};
 
     #[test]
     fn accepts_only_the_specified_letters_symbols_and_endpoints() {
@@ -121,5 +126,7 @@ mod tests {
                 assert!(validate_component(&format!("{prefix}{digit}.txt")).is_err());
             }
         }
+        assert!(validate_tag(" AUX ").is_ok());
+        assert!(validate_tag("タグ😀").is_err());
     }
 }

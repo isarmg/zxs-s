@@ -3,6 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use zxs_fs::same_volume;
+
 use crate::domain::{EntryKind, Error, Result, invalid};
 
 use super::{Layout, WORKSPACE_DIR, create_private, kind, parent, random_hex};
@@ -74,39 +76,6 @@ impl Layout {
 
 pub fn mount_boundary(directory: &Path) -> Result<bool> {
     Ok(!same_volume(directory, parent(directory)?)?)
-}
-
-#[cfg(target_os = "linux")]
-fn same_volume(left: &Path, right: &Path) -> Result<bool> {
-    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
-
-    let mount = |path: &Path| {
-        let info =
-            statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID).map_err(std::io::Error::from)?;
-        if info.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
-            return Err(invalid("cannot identify checkout mount"));
-        }
-        Ok(info.stx_mnt_id)
-    };
-    Ok(mount(left)? == mount(right)?)
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-fn same_volume(left: &Path, right: &Path) -> Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-    Ok(left.metadata()?.dev() == right.metadata()?.dev())
-}
-
-#[cfg(windows)]
-pub(super) fn same_volume(left: &Path, right: &Path) -> Result<bool> {
-    fn volume(path: &Path) -> Result<String> {
-        let path = path
-            .to_str()
-            .ok_or_else(|| invalid("checkout directory is not UTF-8"))?;
-        winsafe::GetVolumePathName(path)
-            .map_err(|error| invalid(format!("cannot read checkout volume: {error}")))
-    }
-    Ok(volume(left)?.eq_ignore_ascii_case(&volume(right)?))
 }
 
 #[cfg(test)]

@@ -1,12 +1,14 @@
-#[cfg(feature = "full")]
-use std::io::BufReader;
 use std::{
     borrow::Cow,
-    collections::BTreeSet,
     ffi::OsString,
     fs::{self, File, Metadata},
     io::{self, Write},
     path::{Path, PathBuf},
+};
+#[cfg(feature = "full")]
+use std::{
+    collections::BTreeSet,
+    io::{BufReader, Read},
 };
 
 use serde::Serialize;
@@ -106,6 +108,7 @@ pub fn entries(directory: &Path, skip_system: bool) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
+#[cfg(feature = "full")]
 pub fn spellings(directory: &Path) -> io::Result<BTreeSet<OsString>> {
     fs::read_dir(directory)?
         .map(|entry| entry.map(|entry| entry.file_name()))
@@ -135,7 +138,7 @@ pub fn kind(metadata: &Metadata) -> EntryKind {
 }
 
 pub fn name(raw: &str) -> Result<&str> {
-    crate::name_policy::validate_component(raw)
+    zxs_fs::names::validate_component(raw)
         .map_err(|error| invalid(format!("{error} · {raw:?}")))?;
     Ok(raw)
 }
@@ -220,20 +223,7 @@ pub fn mkdir(path: &Path) -> Result<()> {
     }
 }
 
-#[cfg_attr(
-    windows,
-    allow(
-        clippy::unnecessary_wraps,
-        reason = "the Windows standard library cannot open directory handles for sync"
-    )
-)]
-pub fn sync_dir(directory: &Path) -> Result<()> {
-    #[cfg(unix)]
-    File::open(directory)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = directory;
-    Ok(())
-}
+pub use zxs_fs::sync_directory as sync_dir;
 
 #[cfg(feature = "full")]
 pub fn mark_readonly(file: &File) -> Result<()> {
@@ -254,10 +244,7 @@ pub fn mark_readonly(file: &File) -> Result<()> {
 }
 
 pub fn rename_new(source: &Path, target: &Path) -> Result<()> {
-    if exists(target)? {
-        return Err(invalid(format!("目标已存在 {}", target.display())));
-    }
-    fs::rename(source, target)?;
+    zxs_fs::rename_new(source, target).map_err(|error| path_error(target, &error))?;
     Ok(())
 }
 
@@ -289,10 +276,19 @@ pub fn copy_file(source: &Entry, mut output: impl Write) -> Result<()> {
         return Err(changed());
     }
     let file = File::open(path).map_err(|error| path_error(path, &error))?;
-    let mut input = BufReader::with_capacity(buffer_capacity(source.bytes), file);
+    let opened = file.metadata()?;
+    if kind(&opened) != EntryKind::File
+        || opened.len() != source.bytes
+        || opened.modified()? != before.modified()?
+    {
+        return Err(changed());
+    }
+    let mut input =
+        BufReader::with_capacity(buffer_capacity(source.bytes), file.take(source.bytes));
     let bytes = io::copy(&mut input, &mut output)?;
     let after = fs::symlink_metadata(path)?;
     if bytes != source.bytes
+        || kind(&after) != EntryKind::File
         || after.len() != source.bytes
         || before.modified()? != after.modified()?
     {

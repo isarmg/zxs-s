@@ -12,10 +12,9 @@ mod checkout;
 mod publication;
 mod spelling;
 pub use checkout::mount_boundary;
-pub use publication::{
-    move_checked_file, move_new, publish_staged_file, sync_directory, sync_parent,
-};
+pub use publication::{move_checked_file, move_new, publish_staged_file, sync_parent};
 pub use spelling::{ExactPaths, checked_join, exact_entry, preflight_creation};
+pub use zxs_fs::sync_directory;
 
 pub const WORKSPACE_DIR: &str = ".zxs";
 pub const IGNORE_FILE: &str = ".zxsignore";

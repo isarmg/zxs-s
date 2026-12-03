@@ -102,11 +102,7 @@ impl Workspace {
             choice: request.choice,
             accept_untracked: permit_untracked,
             previous: target.prior,
-            kind: if bundle {
-                EntryKind::Directory
-            } else {
-                EntryKind::File
-            },
+            kind: EntryKind::from_is_file(!bundle),
             interrupted: target.interrupted,
         })
     }

@@ -1303,7 +1303,7 @@ test("stale file recycle refreshes the Files list and keeps the original warning
 test("stale file rename refreshes the Files list and keeps the user's draft", { timeout: 30_000 },
   t => checkStaleFilesMutation(t, true));
 
-test("rename uses the path shown when the dialog opened and CLI only looks up an omitted path", { timeout: 30_000 }, async t => {
+test("rename uses the displayed path and CLI reads the baseline for implicit edits", { timeout: 30_000 }, async t => {
   const traffic = [];
   const fixture = await startFixture(t, { observeServer(request) {
     if (request.url.startsWith("/containers")) traffic.push(request.method + " " + request.url);
@@ -1342,7 +1342,7 @@ test("rename uses the path shown when the dialog opened and CLI only looks up an
   assert.deepEqual(traffic.splice(0), [patch]);
   const tagged = await change("--tags", "归档");
   assert.deepEqual([tagged.name, tagged.tags], [newer, ["归档"]]);
-  assert.deepEqual(traffic.splice(0), [patch]);
+  assert.deepEqual(traffic.splice(0), ["GET /containers?ids=" + id, patch]);
   const renamed = await change("--name", draft, "--expected-path", file.folder + "/" + newer);
   assert.equal(renamed.name, draft);
   assert.deepEqual(traffic.splice(0), [patch]);
@@ -1956,7 +1956,8 @@ test("a successful tag edit cannot report a failed follow-up listing in another 
 test("a pending refresh keeps the tag draft while the selected file is renamed", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, source } = fixture;
-  const [original] = fixture.list("/" + folder);
+  const [item] = fixture.list("/" + folder);
+  const original = fixture.cli(source, "patch", item.container_id, "--tags", "原有,待移除");
   const name = "另一端重命名.txt";
   const draft = "尚未保存标签";
   const page = await browser.newPage();
@@ -1975,18 +1976,21 @@ test("a pending refresh keeps the tag draft while the selected file is renamed",
     await button("刷新").click();
     assert.equal(await response, 200);
     await button("添加标签").click();
-    await tags.fill(draft);
+    const wanted = ["原有", draft];
+    await tags.fill(wanted.join(","));
     fixture.cli(source, "patch", original.container_id, "--name", name);
+    fixture.cli(source, "patch", original.container_id, "--tags", "待移除,来自另一端");
     release();
     await page.waitForFunction(() => !document.getElementById("refresh").hasAttribute("aria-busy"));
-    assert.equal(await tags.inputValue(), draft);
+    assert.equal(await tags.inputValue(), wanted.join(","));
     assert.equal(await page.locator("#details").getAttribute("aria-label"), name);
     assert.ok(await dialog.getByRole("alert").isHidden());
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
     const [saved] = fixture.list("/" + folder);
-    assert.deepEqual([saved.container_id, saved.name, saved.tags], [original.container_id, name, [draft]]);
-    assert.deepEqual(requests("patch"), [{ action: "patch", id: original.container_id, patch: { tags: [draft] } }]);
+    assert.deepEqual([saved.container_id, saved.name, saved.tags], [original.container_id, name, [draft, "来自另一端"].sort()]);
+    assert.deepEqual(requests("patch"), [{ action: "patch", id: original.container_id,
+      patch: { tags: wanted, expected_tags: original.tags } }]);
   } finally {
     release();
     await page.unrouteAll({ behavior: "wait" });
@@ -4825,22 +4829,22 @@ test("saving a removed filter tag drops its row and history when the list cannot
 test("saving tags keeps the row and next editor current when the list cannot refresh", { timeout: 30_000 },
   t => checkSavedTagsWithoutListing(t, true));
 
-test("a delayed older tag save cannot remove a row kept by a newer save", { timeout: 30_000 }, async t => {
+test("a delayed older tag save cannot overwrite a newer merged receipt", { timeout: 30_000 }, async t => {
   const { page, row, edit, dialog, reply, tags, save, tag, file, history, failListing } = await openFilteredTagEditor(t);
   const older = "旧标签";
   const held = await holdApiResponse(page, ({ action, patch }) => action === "patch" && patch.tags.includes(older),
     response => response.json());
   try {
     const finish = await watchDialogSubmit(page);
-    await tags.fill(older);
+    await tags.fill([older, tag].join(","));
     await save.click();
-    assert.deepEqual((await held.response).container.tags, [older]);
+    assert.deepEqual((await held.response).container.tags, [older, tag].sort());
     await dialog.getByRole("button", { name: "关闭", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
 
     await edit.click();
-    const saved = ["已归档", tag];
-    await tags.fill(saved.join(","));
+    const saved = ["已归档", tag, older].sort();
+    await tags.fill(["已归档", tag].join(","));
     const written = reply("patch");
     await save.click();
     assert.deepEqual((await (await written).json()).container.tags, saved);
@@ -6725,6 +6729,7 @@ test("a changed workspace stops a busy prune before another attempt", { timeout:
     await dialog.getByRole("textbox", { name: "工作区目录" }).fill(workspace);
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
     await button("另一个工作区").waitFor();
+    await dialog.waitFor({ state: "hidden" });
     release.resolve();
     await finished();
     assert.equal(requests("prune").length, 1);

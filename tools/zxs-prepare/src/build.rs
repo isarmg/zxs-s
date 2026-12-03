@@ -225,7 +225,7 @@ impl Builder {
             },
         )?;
         paths::sync_dir(&version)?;
-        paths::sync_dir(output)
+        Ok(paths::sync_dir(output)?)
     }
 }
 

@@ -7,5 +7,7 @@ mod recovery;
 
 pub use disks::{DiskKind, RegisteredDisk};
 pub use fs_ops::{Config, StageGuard, Store};
-pub(crate) use fs_ops::{remove_file, remove_tree_if_present, sync};
+pub(crate) use fs_ops::{
+    discard_temp, remove_file, remove_tree_if_present, rename, sync, write_json_file,
+};
 pub(crate) use layout::Layout;

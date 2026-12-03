@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     DiskKind, Layout, Store,
     fs_ops::{
-        atomic_json, container_meta, entries, mkdir, mkdir_new, read_json, remove_empty_folder,
+        container_meta, discard_temp, entries, mkdir, mkdir_new, read_json, remove_empty_folder,
         remove_file, remove_tree_if_present, rename, rename_into, rename_noreplace, sync,
         write_staged_json,
     },
@@ -110,11 +110,7 @@ impl Store {
             _ => return Ok(()),
         };
         let pointer = self.pointer_temp(&c.folder.disk()?, tx);
-        write_staged_json(&pointer, &c.metadata(first)).inspect_err(|_| {
-            if let Err(error) = remove_file(&pointer) {
-                tracing::warn!(path = %pointer.display(), %error, "temporary pointer cleanup deferred");
-            }
-        })
+        write_staged_json(&pointer, &c.metadata(first)).inspect_err(|_| discard_temp(&pointer))
     }
 
     pub fn publication_disks(&self, change: &Change) -> Result<BTreeSet<DiskId>> {
@@ -156,10 +152,6 @@ impl Store {
             Change::Purge(entry) => add(Recycle, &entry.recycle_disk)?,
         }
         Ok(disks)
-    }
-
-    pub fn mark_dirty(&self, tx: &TxId, disks: &BTreeSet<DiskId>) -> Result<()> {
-        atomic_json(&self.dirty_path(tx), disks)
     }
 
     pub fn clean_stages(&self) -> Result<()> {

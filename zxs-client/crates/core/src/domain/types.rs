@@ -1,8 +1,8 @@
 use std::fmt::{Display, Formatter};
 use std::num::NonZeroU32;
 
-use crate::name_policy::{validate_component, validate_tag};
 use serde::{Deserialize, Deserializer, Serialize};
+use zxs_fs::names::{validate_component, validate_tag};
 
 use super::{Result, invalid};
 
@@ -166,13 +166,6 @@ impl FolderPath {
             return Err(invalid("此操作只可在数据盘内的子目录执行"));
         }
         Ok(())
-    }
-}
-
-impl FileName {
-    #[must_use]
-    pub fn key(&self) -> String {
-        self.0.clone()
     }
 }
 
