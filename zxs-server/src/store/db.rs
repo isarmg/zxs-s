@@ -24,6 +24,7 @@ use crate::domain::{
 use rows::json;
 
 const REBUILD_SCHEMA: &str = "
+DROP VIEW IF EXISTS main.version_locations;
 DROP TABLE IF EXISTS main.versions; DROP TABLE IF EXISTS main.tags; DROP TABLE IF EXISTS main.containers;
 DROP TABLE IF EXISTS main.folders; DROP TABLE IF EXISTS main.recycle_bin;
 CREATE TABLE folders(path TEXT PRIMARY KEY, parent_key TEXT NOT NULL) STRICT;
@@ -35,7 +36,7 @@ CREATE TABLE containers(
 ) STRICT;
 CREATE INDEX by_folder ON containers(folder,name,id);
 CREATE TABLE versions(
-    id TEXT NOT NULL REFERENCES containers(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
     version INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(id,version)
 ) STRICT;
 CREATE TABLE tags(
@@ -44,7 +45,10 @@ CREATE TABLE tags(
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX by_tag ON tags(tag,id);
 CREATE TABLE recycle_bin(id TEXT PRIMARY KEY, recycled_at INTEGER NOT NULL, data TEXT NOT NULL) STRICT;
-CREATE INDEX recycle_time ON recycle_bin(recycled_at DESC,id DESC);";
+CREATE INDEX recycle_time ON recycle_bin(recycled_at DESC,id DESC);
+CREATE VIEW version_locations(id,dir) AS
+    SELECT id,substr(path_key,2) FROM containers UNION ALL
+    SELECT json_extract(data,'$.container_id'),'.zxs/recycle/'||recycled_at||'_'||id||'/'||json_extract(data,'$.name') FROM recycle_bin;";
 
 const FIND_CONTAINER: &str = "SELECT folder,name,latest_blake3,data,id FROM containers WHERE id=?1";
 const FIND_PAYLOAD: &str =
@@ -190,14 +194,11 @@ fn put_tags(tx: &Transaction<'_>, c: &Container) -> Result<()> {
 
 pub fn put_detail(tx: &Transaction<'_>, detail: &Detail) -> Result<()> {
     add_container(tx, &detail.container)?;
-    put_versions(tx, detail)
+    put_versions(tx, &detail.container.id, &detail.versions)
 }
 
-fn put_versions(tx: &Transaction<'_>, detail: &Detail) -> Result<()> {
-    detail
-        .versions
-        .iter()
-        .try_for_each(|v| put_version(tx, &detail.container.id, v))
+pub fn put_versions(tx: &Transaction<'_>, id: &ContainerId, versions: &[Version]) -> Result<()> {
+    versions.iter().try_for_each(|v| put_version(tx, id, v))
 }
 
 fn put_version(tx: &Transaction<'_>, id: &ContainerId, version: &Version) -> Result<()> {
@@ -278,6 +279,7 @@ pub fn apply_change(tx: &Transaction<'_>, change: &Change) -> Result<()> {
             container,
             ..
         } => patch_container(tx, previous, container),
+        // Versions belong to the same ID on both sides of a recycle or restore rename.
         Change::Recycle { source, entry } => {
             change_container_row(
                 tx,
@@ -286,9 +288,9 @@ pub fn apply_change(tx: &Transaction<'_>, change: &Change) -> Result<()> {
             )?;
             put_recycle(tx, entry)
         }
-        Change::Restore { entry, detail } => {
+        Change::Restore { entry, container } => {
             remove_recycle(tx, entry)?;
-            put_detail(tx, detail)
+            add_container(tx, container)
         }
         Change::Prune {
             container,
@@ -304,7 +306,14 @@ pub fn apply_change(tx: &Transaction<'_>, change: &Change) -> Result<()> {
             put_folder(tx, folder)
         }
         Change::MoveFolder { from, to } => paths::move_folder(tx, from, to),
-        Change::Purge(entry) => remove_recycle(tx, entry),
+        Change::Purge(entry) => {
+            remove_recycle(tx, entry)?;
+            execute(
+                tx,
+                "DELETE FROM versions WHERE id=?1",
+                [entry.container.id.as_str()],
+            )
+        }
         Change::DeleteFolder { folder } => {
             execute(tx, "DELETE FROM folders WHERE path=?1", [folder.as_str()])
         }

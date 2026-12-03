@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use super::Layout;
 use crate::domain::{
     Container, ContainerMeta, Detail, Error, METADATA_LIMIT, Result, TxId, Version, VersionNum,
-    invalid, sort_tags,
+    invalid,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -164,88 +164,65 @@ impl Store {
         self.paths.staging_root().join(format!("{tx}.tmp"))
     }
 
-    pub fn snapshot(&self, path: &Path, repair: bool) -> Result<Detail> {
+    pub fn snapshot(&self, path: &Path) -> Result<Detail> {
         let (folder, name) = self.paths.container_location(path)?;
-        let mut meta = self.container_meta(path)?;
-        let versions = if repair {
-            // Duplicate IDs must still be inspected independently before the index rejects them.
-            let key = blake3::hash(path.as_os_str().as_encoded_bytes());
-            let spool = self.paths.staging_root().join(format!("repair-{key}"));
-            let versions =
-                self.read_version_files(path, Some((meta.first_retained_version, &spool)))?;
-            let head = versions.last().ok_or(Error::Recovery)?;
-            super::integrity::check_range(
-                path,
-                &versions,
-                meta.first_retained_version,
-                head.number,
-            )?;
-            if head.number < meta.latest_version {
-                return Err(Error::IncompleteHistory(path.into()));
-            }
-            if head.number > meta.latest_version {
-                meta.latest_version = head.number;
-                meta.updated_at = meta.updated_at.max(head.created_at);
-                let temp = spool.with_extension("tmp");
-                write_staged_json(&temp, &meta)?;
-                rename(&temp, &Layout::metadata(path))?;
-            }
-            versions
-        } else {
-            self.read_versions(path, &meta)?
-        };
-        let mut container = Container::at(folder, name, meta);
-        container.tags = sort_tags(container.tags);
-        container.latest_blake3 = versions.last().map(|version| version.blake3.clone());
+        let meta = self.container_meta(path)?;
+        let versions = self.read_versions(path)?;
+        let head = versions.last().ok_or(Error::Recovery)?;
         Ok(Detail {
-            container,
+            container: Container::at(folder, name, meta, head),
             versions,
         })
     }
 
     pub(super) fn container_meta(&self, path: &Path) -> Result<ContainerMeta> {
-        let meta: ContainerMeta = self.read_json(&Layout::metadata(path))?;
-        if meta.first_retained_version > meta.latest_version {
-            return Err(Error::IncompleteHistory(path.into()));
-        }
-        Ok(meta)
+        self.read_json(&Layout::metadata(path))
     }
 
-    pub(super) fn read_version_files(
-        &self,
-        path: &Path,
-        retire: Option<(VersionNum, &Path)>,
-    ) -> Result<Vec<Version>> {
-        let metadata = Layout::metadata(path);
-        let mut versions = Vec::new();
-        for dir in entries(path)? {
-            if dir == metadata {
+    pub(crate) fn version_bounds(&self, path: &Path) -> Result<(VersionNum, VersionNum)> {
+        self.require_directory(path)?;
+        let mut first = u32::MAX;
+        let mut last = 0;
+        let mut count = 0_u64;
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            if entry.file_name() == ".zxs" {
                 continue;
             }
-            let number = version_dir(&dir)
-                .ok_or_else(|| invalid(format!("unexpected entry {}", dir.display())))?;
-            if let Some((first, spool)) = retire
-                && number < first
-            {
-                self.require_directory(&dir)
-                    .map_err(|_| Error::IncompleteHistory(dir.clone()))?;
-                mkdir(spool)?;
-                rename_into(&dir, &Layout::version(spool, number))?;
-                continue;
+            let dir = entry.path();
+            let n = version_dir(&dir)
+                .ok_or_else(|| invalid(format!("unexpected entry {}", dir.display())))?
+                .get();
+            if !entry.file_type()?.is_dir() {
+                return Err(Error::IncompleteHistory(dir));
             }
-            let version = self
-                .validate_version(&dir, number)
-                .map_err(|error| invalid(format!("{}: {error}", dir.display())))?;
-            versions.push(version);
+            first = first.min(n);
+            last = last.max(n);
+            count += 1;
         }
-        versions.sort_unstable_by_key(|version| version.number);
-        if versions.is_empty() {
+        if count == 0 {
             return Err(Error::DamagedContainer(path.into()));
         }
-        Ok(versions)
+        // Each canonical numeric name can occur only once in a directory.
+        if count != u64::from(last - first) + 1 {
+            return Err(Error::IncompleteHistory(path.into()));
+        }
+        Ok((VersionNum::new(first)?, VersionNum::new(last)?))
     }
 
-    fn validate_version(&self, dir: &Path, number: VersionNum) -> Result<Version> {
+    pub(super) fn read_versions(&self, path: &Path) -> Result<Vec<Version>> {
+        let (first, last) = self.version_bounds(path)?;
+        (first.get()..=last.get())
+            .map(|number| {
+                let n = VersionNum::new(number)?;
+                let dir = Layout::version(path, n);
+                self.validate_version(&dir, n)
+                    .map_err(|error| invalid(format!("{}: {error}", dir.display())))
+            })
+            .collect()
+    }
+
+    pub(super) fn validate_version(&self, dir: &Path, number: VersionNum) -> Result<Version> {
         let version: Version = self.read_json(&Layout::metadata(dir))?;
         let payload = dir.join(version.name_at_commit.as_str());
         let metadata = self.open_beneath(&payload, OFlags::PATH)?.metadata()?;
@@ -282,7 +259,7 @@ impl StageGuard {
         let directory = Layout::version(&self.path, version.number);
         write_staged_json(&Layout::metadata(&directory), version)?;
         if version.number == VersionNum::FIRST {
-            let metadata = container.metadata(version.number);
+            let metadata = container.metadata();
             write_staged_json(&Layout::metadata(&self.path), &metadata)?;
         }
         Ok(())
@@ -494,6 +471,29 @@ mod tests {
     use super::{Error, Path, Result, Store, fs};
     use crate::test_support::TestDir;
     use std::io::Read;
+
+    #[test]
+    fn version_bounds_use_numeric_order_and_require_canonical_contiguous_names() -> Result<()> {
+        use crate::domain::VersionNum;
+        let root = TestDir::create()?;
+        let store = root.store()?;
+        let path = store.paths.data.join("history");
+        fs::create_dir(&path)?;
+        for name in ["v999999", "v1000000"] {
+            fs::create_dir(path.join(name))?;
+        }
+        assert_eq!(
+            store.version_bounds(&path)?,
+            (VersionNum::new(999_999)?, VersionNum::new(1_000_000)?)
+        );
+        for invalid in ["v999997", "v0999999"] {
+            let entry = path.join(invalid);
+            fs::create_dir(&entry)?;
+            assert!(store.version_bounds(&path).is_err());
+            fs::remove_dir(entry)?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn payload_open_stays_on_the_original_mount_and_root_directory() -> Result<()> {

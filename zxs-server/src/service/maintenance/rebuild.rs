@@ -19,12 +19,12 @@ pub(in crate::service) fn rebuild(
             db::put_folder(tx, folder)?;
         }
         for path in &live.containers {
-            let logical = store.paths.folder_at(path)?;
-            let repair = dirty.iter().any(|record| record.covers(&logical));
-            db::put_detail(tx, &store.snapshot(path, repair)?)?;
+            db::put_detail(tx, &store.snapshot(path)?)?;
         }
         for path in &archives {
-            db::put_recycle(tx, &store.archive_snapshot(path)?)?;
+            let (entry, versions) = store.archive_snapshot(path)?;
+            db::put_recycle(tx, &entry)?;
+            db::put_versions(tx, &entry.container.id, &versions)?;
         }
         Ok(())
     })

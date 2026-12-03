@@ -33,6 +33,9 @@ class DiskPreparation(TestCase):
         (disk / "Album/\ufeffphoto.jpg").write_bytes(b"ignored photo")
         (disk / "notes.txt").write_bytes(b"text")
         report = json.loads(t.local(PREPARE, ["prepare", disk, "--bundle", "Album"]))
+        for name in ("Album.zip", "notes.txt"):
+            meta = json.loads((disk / name / ".zxs").read_bytes())
+            self.assertEqual(set(meta), {"container_id", "tags", "created_at", "updated_at"})
         system = disk / ".zxs"
         work = system / "prepare"
         stage = work / "tree"

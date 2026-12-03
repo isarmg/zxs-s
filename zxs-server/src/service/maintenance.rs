@@ -25,6 +25,9 @@ impl State {
             ));
         }
         let current = self.store.retained(&container)?;
+        if current != self.db.first_version(id)? {
+            return Err(Error::Recovery);
+        }
         if current == first {
             return Ok(());
         }

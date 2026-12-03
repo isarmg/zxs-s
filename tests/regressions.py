@@ -394,28 +394,27 @@ def storage_integrity(t):
         path.write_bytes(value)
         path.chmod(0o444)
 
+    inode = payload.stat().st_ino
     rewrite(payload, b"damaged!")
-    assert payload.is_file()
-    assert not (t.data / "disk2" / name).exists()
-    t.http("DELETE", f"/containers/{cid}", 500)
-    assert payload.is_file()
-    rewrite(payload, content)
     recycled = t.http("DELETE", f"/containers/{cid}", 200)[0]
     archived = t.archived(recycled) / name / "v000001" / name
+    assert not payload.exists() and archived.stat().st_ino == inode
     rid = recycled["recycle"]["recycle_id"]
-    rewrite(archived, b"damaged!")
     t.stop()
     t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
     t.start()
     t.login_session()
-    t.http("POST", f"/recycle/{rid}/restore", 500, {"folder": "/disk2"})
-    assert archived.is_file()
-    t.http("GET", f"/containers/{cid}", 404)
-    rewrite(archived, content)
     restored, _ = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk2"})
-    new_id = restored["container_id"]
-    assert new_id == cid
-    assert t.http("GET", f"/containers/{new_id}/versions/1/payload", 200)[0] == content
+    payload = t.path(restored) / "v000001" / name
+    assert restored["container_id"] == cid and payload.stat().st_ino == inode
+    assert payload.read_bytes() == b"damaged!"
+    t.stop()
+    t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
+    rewrite(payload, content)
+    assert "Verified" in t.offline("verify")
+    t.start()
+    t.login_session()
+    assert t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0] == content
 
 
 def missing_history(t):
@@ -430,15 +429,15 @@ def missing_history(t):
     original = t.path(entry) / "v000001"
     hidden = t.root / "v1"
     original.rename(hidden)
-    t.http("DELETE", f"/containers/{cid}", 500)
     t.stop()
     for command in ("verify", "rebuild-index"):
         t.local(SERVER, ["--data-dir", t.data, command], expected=1)
     index = t.data / ".zxs/index.sqlite"
     saved_index = t.root / "previous.sqlite"
     index.rename(saved_index)
-    for command in ("verify", "rebuild-index"):
-        t.local(SERVER, ["--data-dir", t.data, command], expected=1)
+    # With no independent index, a complete history starting at v2 is a valid pruned container.
+    assert "Verified" in t.offline("verify")
+    assert "Index rebuilt" in t.offline("rebuild-index")
     saved_index.replace(index)
     hidden.rename(original)
     t.start()

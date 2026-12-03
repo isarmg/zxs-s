@@ -101,6 +101,23 @@ class LiveHistoryIntegrity(ServerCase):
             first["version"], replacement["version"], third["version"]]})
         self.assertEqual(t.http("GET", f"/containers/{cid}/versions/2/payload", 200)[0], b"other")
 
+    def test_a_pruned_prefix_cannot_silently_reappear_while_the_index_exists(self):
+        t = self.zxs
+        first = self.create("/disk1", "notes.txt", b"first")["container"]
+        cid = first["container_id"]
+        self.append(cid, 1, b"second")
+        old = t.path(first) / "v000001"
+        saved = t.root / "original-v1"
+        shutil.copytree(old, saved)
+        self.assertEqual(t.prune(cid, 2, 2, 1), b"")
+        t.stop()
+        saved.rename(old)
+        for command in ("verify", "rebuild-index"):
+            t.local(SERVER, ["--data-dir", t.data, command], expected=1)
+        self.assertEqual((old / "notes.txt").read_bytes(), b"first")
+        old.rename(saved)
+        self.assertIn("Verified 1 versions", t.offline("verify"))
+
     def test_version_comparison_accepts_equivalent_json(self):
         t = self.zxs
         first = self.create("/disk1/work", "Notes.txt", b"original")

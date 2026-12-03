@@ -556,11 +556,8 @@ def recovery(t, cid):
     t.stop()
     metadata = t.path(committed["container"]) / ".zxs"
     current = json.loads(metadata.read_bytes())
-    assert current["first_retained_version"] == 3
-    # A stopped-service fixture for an append interrupted after publishing v000005.
+    assert set(current) == {"container_id", "tags", "created_at", "updated_at"}
     dirty = t.mark_dirty()
-    previous = current | {"latest_version": 4}
-    metadata.write_text(json.dumps(previous))
     t.start()
     t.login_session()
     assert json.loads(metadata.read_bytes()) == current
@@ -574,9 +571,10 @@ def recovery(t, cid):
     for command in ("verify", "rebuild-index"):
         t.local(SERVER, ["--data-dir", t.data, command], expected=1)
     historical.chmod(0o444)
-    metadata.write_text(json.dumps(previous))
+    latest = metadata.parent / "v000005"
+    held = latest.rename(t.root / "held-v5")
     t.local(SERVER, ["--data-dir", t.data, "rebuild-index"], expected=1)
-    metadata.write_text(json.dumps(current))
+    held.rename(latest)
     assert "Verified" in t.offline("verify")
     t.start()
     t.login_session()
@@ -784,7 +782,7 @@ def folder_lifecycle(t):
         t.cli(t.a, "commit", source, "--folder", "/disk1/Tree/Nested")
     meta = tree / "Nested/Alpha.txt/.zxs"
     saved, stamp = meta.read_bytes(), meta.stat().st_mtime_ns
-    assert set(json.loads(saved)) == {"container_id", "tags", "first_retained_version", "latest_version", "created_at", "updated_at"}
+    assert set(json.loads(saved)) == {"container_id", "tags", "created_at", "updated_at"}
     mirror = t.root / "tree-mirror"
     mirror.mkdir()
     t.cli(mirror, "sync", "--folder", "/disk1/Tree")
@@ -925,7 +923,7 @@ def concurrent_uploads(t):
     assert [version["version"] for version in detail["versions"]] == [1, 2]
 
 
-def version_pointer_history(t):
+def version_directory_history(t):
     source = t.a / "allocation.txt"
     source.write_text("published once")
     result = t.cli(t.a, "commit", source, "--folder", "/disk1")["data"]
@@ -936,7 +934,7 @@ def version_pointer_history(t):
     disk.write_text(json.dumps(saved | {"latest_version": 2}))
     t.local(SERVER, ["rebuild-index", "--data-dir", t.data], expected=1)
     incomplete = saved.copy()
-    del incomplete["first_retained_version"]
+    del incomplete["container_id"]
     disk.write_text(json.dumps(incomplete))
     for command in ("verify", "rebuild-index"):
         t.local(SERVER, [command, "--data-dir", t.data], expected=1)
@@ -1125,7 +1123,7 @@ def main():
             folder_lifecycle(t)
             workspace_lifecycle(t)
             concurrent_uploads(t)
-            version_pointer_history(t)
+            version_directory_history(t)
             guarded_local_changes(t)
             requested_page_sizes_and_tags(t)
             passwords_follow_the_metadata_contract(t)

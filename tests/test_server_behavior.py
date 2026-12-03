@@ -335,8 +335,8 @@ class ServerBehavior(ServerCase):
         version = container / "v000001"
         self.assertEqual({entry.name for entry in container.iterdir()}, {".zxs", "v000001"})
         metadata = json.loads((container / ".zxs").read_bytes())
-        self.assertEqual((metadata["container_id"], metadata["first_retained_version"],
-                          metadata["latest_version"]), (cid, 1, 1))
+        self.assertEqual(set(metadata), {"container_id", "tags", "created_at", "updated_at"})
+        self.assertEqual(metadata["container_id"], cid)
         self.assertEqual({entry.name for entry in version.iterdir()}, {".zxs", name})
         self.assertEqual(json.loads((version / ".zxs").read_bytes()), commit["version"])
         self.assertEqual((version / name).read_bytes(), contents)
@@ -1147,12 +1147,12 @@ class ServerBehavior(ServerCase):
         cid = first["container"]["container_id"]
         archived, _ = t.http("DELETE", f"/containers/{cid}", 200)
         item = f"/recycle/{archived['recycle']['recycle_id']}"
-        source = t.archived(archived) / "report.txt/v000001/report.txt"
+        source = t.archived(archived) / "report.txt/.zxs"
         ready = Event()
         handler = signal.signal(signal.SIGIO, lambda *_: ready.set())
         try:
             with ThreadPoolExecutor(max_workers=2) as pool, source.open("rb") as metadata:
-                # Pause the copy on the original, after restore and purge can both read the metadata.
+                # Pause restore while it checks the identity of the archive.
                 fcntl.fcntl(metadata, fcntl.F_SETOWN, os.getpid())
                 try:
                     fcntl.fcntl(metadata, fcntl.F_SETLEASE, fcntl.F_WRLCK)
@@ -1338,20 +1338,17 @@ class ServerBehavior(ServerCase):
         t.http("GET", f"/containers/{cid}", 404)
         self.assertEqual(self.listing(folder="/disk2")["containers"], [])
 
-    def test_dirty_restart_advances_pointer_only_for_a_complete_formal_version(self):
+    def test_append_and_dirty_restart_leave_container_metadata_untouched(self):
         t = self.zxs
         first = self.create("/disk1/docs", "note.txt", b"first", tags=("kept",))
         cid = first["container"]["container_id"]
         container = t.path(first["container"])
         metadata = container / ".zxs"
-        before = metadata.read_bytes()
+        before, inode = metadata.read_bytes(), metadata.stat().st_ino
         second = self.append(cid, 1, b"second")["version"]
+        self.assertEqual((metadata.read_bytes(), metadata.stat().st_ino), (before, inode))
         t.stop()
-
-        # Published v000002 must not advance the old pointer while its payload is missing.
-        current = json.loads(metadata.read_bytes())
         dirty = t.mark_dirty()
-        metadata.write_bytes(before)
         payload = container / "v000002/note.txt"
         absent = payload.rename(t.root / "second-payload")
         try:
@@ -1365,9 +1362,7 @@ class ServerBehavior(ServerCase):
         t.start()
         t.login_session()
         self.assertFalse(dirty.exists())
-        fixed = json.loads(metadata.read_bytes())
-        for field in ("container_id", "first_retained_version", "latest_version", "tags"):
-            self.assertEqual(fixed[field], current[field])
+        self.assertEqual((metadata.read_bytes(), metadata.stat().st_ino), (before, inode))
         self.assertEqual(self.detail(cid)["versions"], [first["version"], second])
         self.assertEqual(t.http("GET", f"/containers/{cid}/versions/2/payload", 200)[0], b"second")
 
@@ -1436,7 +1431,10 @@ class ServerBehavior(ServerCase):
             with self.subTest(command=command):
                 t.local(SERVER, ["--data-dir", t.data, command], expected=1)
 
+        metadata = t.path(first["container"]) / ".zxs"
+        before, inode = metadata.read_bytes(), metadata.stat().st_ino
         self.assertEqual(t.prune(cid, 2, 2, 1), b"")
+        self.assertEqual((metadata.read_bytes(), metadata.stat().st_ino), (before, inode))
         t.http("GET", f"/containers/{cid}/versions/1/payload", 404)
         t.stop()
         self.assertIn("Verified 1 versions", t.offline("verify"))
@@ -1446,8 +1444,8 @@ class ServerBehavior(ServerCase):
         self.assertEqual(self.detail(cid)["versions"], [last["version"]])
         self.assertEqual(t.http("GET", f"/containers/{cid}/versions/2/payload", 200)[0], b"version two")
         self.assertEqual(self.append(cid, 2, b"version three")["version"]["version"], 3)
-        pointer = json.loads((t.path(first["container"]) / ".zxs").read_bytes())
-        self.assertEqual(pointer["first_retained_version"], 2)
+        self.assertEqual((metadata.read_bytes(), metadata.stat().st_ino), (before, inode))
+        self.assertEqual([v["version"] for v in self.detail(cid)["versions"]], [2, 3])
 
     def test_move_and_empty_delete_check_the_physical_source(self):
         t = self.zxs
@@ -1492,29 +1490,24 @@ class ServerBehavior(ServerCase):
         cid = original["container_id"]
         self.assertEqual(t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0], b"original")
 
-    def test_append_with_invalid_disk_version_boundaries_leaves_no_marker(self):
+    def test_append_with_missing_head_or_occupied_next_version_leaves_no_marker(self):
         t = self.zxs
-        created = self.create("/disk1", "pointer.txt", b"original")["container"]
+        created = self.create("/disk1", "head.txt", b"original")["container"]
         cid = created["container_id"]
-        formal = t.path(created)
-        pointer = formal / ".zxs"
-        old = pointer.read_bytes()
-        for field, status in [("latest_version", 503), ("first_retained_version", 500)]:
-            with self.subTest(field=field):
-                t.stop()
-                incorrect = json.loads(old) | {field: 2}
-                pointer.write_text(json.dumps(incorrect), encoding="utf-8")
-                t.start()
-                t.login_session()
-                error, _ = t.http("POST", f"/containers/{cid}/versions", status, b"new",
-                                  upload_headers({"expected_version": 1, "expected_path": "/disk1/pointer.txt"}))
-                self.assertEqual(error["code"], "recovery_required" if status == 503 else "internal")
-                self.assertEqual(json.loads(pointer.read_bytes()), incorrect)
-                self.assertEqual((formal / "v000001/pointer.txt").read_bytes(), b"original")
-                self.assertFalse((formal / "v000002").exists())
+        path = t.path(created)
+        head = path / "v000001"
+        saved = head.rename(t.root / "saved-head")
+        for problem in ("missing", "occupied"):
+            with self.subTest(problem=problem):
+                if problem == "occupied":
+                    saved.rename(head)
+                    (path / "v000002").mkdir()
+                error, _ = t.http("POST", f"/containers/{cid}/versions", 503, b"new",
+                                  upload_headers({"expected_version": 1, "expected_path": "/disk1/head.txt"}))
+                self.assertEqual(error["code"], "recovery_required")
                 self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
-        t.http("POST", "/folders", 201, {"folder": "/disk2/working"})
-        pointer.write_bytes(old)
+        self.assertEqual((head / "head.txt").read_bytes(), b"original")
+        (path / "v000002").rmdir()
         self.assertEqual(self.append(cid, 1, b"new")["version"]["version"], 2)
 
     def test_mismatched_index_version_number_cannot_serve_another_revision(self):
@@ -1611,7 +1604,7 @@ class ServerBehavior(ServerCase):
         new_id = restored["container_id"]
         self.assertEqual(new_id, cid)
         metadata = json.loads((t.path(restored) / ".zxs").read_text())
-        self.assertEqual(metadata["first_retained_version"], 2)
+        self.assertNotIn("first_retained_version", metadata)
         self.assertEqual(self.detail(new_id)["versions"], [second, third])
         t.http("GET", f"/containers/{new_id}/versions/1/payload", 404)
         for version, payload in ((2, b"two"), (3, b"three")):
@@ -1677,7 +1670,7 @@ class ServerBehavior(ServerCase):
                 self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
         self.assertEqual(t.prune(cid, 2, 2, 1), b"")
 
-    def test_prune_rejects_a_disputed_pointer_before_marking_storage_dirty(self):
+    def test_prune_rejects_a_missing_head_before_marking_storage_dirty(self):
         t = self.zxs
         first = self.create("/disk1", "history.txt", b"keep first")
         cid = first["container"]["container_id"]
@@ -1686,18 +1679,24 @@ class ServerBehavior(ServerCase):
         container = t.path(first["container"])
         pointer = container / ".zxs"
         original = pointer.read_bytes()
-        disputed = json.dumps(json.loads(original) | {"latest_version": 3}).encode()
-        pointer.write_bytes(disputed)
+        head = container / "v000002"
+        saved = head.rename(t.root / "saved-head")
 
         for retained in (1, 2):
             with self.subTest(retained=retained):
                 self.assertEqual(t.prune(cid, retained, 2, 1, status=503)["code"], "recovery_required")
                 self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
-                self.assertEqual(pointer.read_bytes(), disputed)
+                self.assertEqual(pointer.read_bytes(), original)
                 self.assertEqual((container / "v000001/history.txt").read_bytes(), b"keep first")
 
         self.assertEqual(self.append(independent, 1, b"after")["version"]["version"], 2)
-        pointer.write_bytes(original)
+        saved.rename(head)
+        kept_payload = head / "history.txt"
+        held = kept_payload.rename(t.root / "kept-payload")
+        self.assertEqual(t.prune(cid, 2, 2, 1, status=500)["code"], "internal")
+        self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
+        self.assertEqual((container / "v000001/history.txt").read_bytes(), b"keep first")
+        held.rename(kept_payload)
         self.assertEqual(t.prune(cid, 2, 2, 1), b"")
 
     def test_http_prune_rejects_stale_cuts_is_idempotent_and_does_not_touch_other_ids(self):
@@ -1741,9 +1740,10 @@ class ServerBehavior(ServerCase):
         container = t.path(first["container"])
         metadata = container / ".zxs"
         dirty = t.mark_dirty()
-        # Cut after the retained boundary became formal, before detaching old directories.
-        previous = json.loads(metadata.read_bytes())
-        metadata.write_text(json.dumps(previous | {"first_retained_version": 2}))
+        # The prune intent is durable, but its first rename has not happened.
+        previous = metadata.read_bytes()
+        dirty.write_text(json.dumps({"prune": {"path": "/disk1/docs/history.txt", "container_id": cid,
+                                               "retired": {"start": 1, "end": 2}}}))
         old = container / "v000001"
         self.assertEqual((old / "history.txt").read_bytes(), b"older bytes")
         t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
@@ -1751,6 +1751,7 @@ class ServerBehavior(ServerCase):
         t.start()
         t.login_session()
         self.assertFalse(dirty.exists() or old.exists())
+        self.assertEqual(metadata.read_bytes(), previous)
         self.assertEqual(self.detail(cid)["versions"], [last])
         t.http("GET", f"/containers/{cid}/versions/1/payload", 404)
         self.assertEqual(t.http("GET", f"/containers/{cid}/versions/2/payload", 200)[0], b"keep these bytes")

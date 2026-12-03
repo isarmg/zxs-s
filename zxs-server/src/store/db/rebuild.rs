@@ -28,9 +28,7 @@ impl Db {
             tx.execute_batch(REBUILD_SCHEMA)?;
             build(tx)?;
             let duplicate: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM (
-                    SELECT id FROM containers UNION ALL SELECT json_extract(data,'$.container_id') FROM recycle_bin
-                ) GROUP BY id HAVING count(*) > 1)",
+                "SELECT EXISTS(SELECT 1 FROM version_locations GROUP BY id HAVING count(*) > 1)",
                 [],
                 |row| row.get(0),
             )?;
@@ -56,15 +54,15 @@ enum Audit<'a> {
     Rebuild(&'a [Pending]),
 }
 
-// Check each container's identity once, then compare each immutable version record.
-const INDEXED_VERSIONS: &str = "SELECT folder,name,NULL,id,NULL FROM containers
-    UNION ALL SELECT c.folder,c.name,v.version,NULL,v.data FROM versions v JOIN containers c ON c.id=v.id";
+const INDEXED_LIVE: &str = "SELECT folder,name,id FROM containers";
+const MISSING_LIVE: &str = "SELECT c.folder,c.name,c.id FROM previous.containers c
+    LEFT JOIN main.containers n ON n.id=c.id AND n.folder=c.folder AND n.name=c.name WHERE n.id IS NULL";
 const INDEXED_ARCHIVES: &str = "SELECT id,recycled_at,data FROM recycle_bin";
-const VERSION_DIFFERENCES: &str = "SELECT c.folder,c.name,v.version,NULL,v.data,nv.data
-    FROM previous.versions v JOIN previous.containers c ON c.id=v.id
-    LEFT JOIN main.containers n ON n.id=c.id AND n.folder=c.folder AND n.name=c.name
-    LEFT JOIN main.versions nv ON nv.id=n.id AND nv.version=v.version
-    WHERE nv.version IS NULL OR nv.data<>v.data";
+const INDEXED_VERSIONS: &str =
+    "SELECT p.dir,v.id,v.version,v.data FROM versions v JOIN version_locations p ON p.id=v.id";
+const VERSION_DIFFERENCES: &str = "SELECT p.dir,v.id,v.version,v.data,n.data FROM previous.versions v
+    JOIN main.version_locations p ON p.id=v.id LEFT JOIN main.versions n ON n.id=v.id AND n.version=v.version
+    WHERE n.version IS NULL OR n.data<>v.data";
 const MISSING_ARCHIVES: &str = "SELECT a.id,a.recycled_at,a.data,n.data FROM previous.recycle_bin a
     LEFT JOIN main.recycle_bin n ON n.id=a.id AND n.recycled_at=a.recycled_at
     WHERE n.id IS NULL OR n.data<>a.data";
@@ -81,46 +79,83 @@ pub(crate) fn check_indexed_paths(store: &Store) -> Result<()> {
 }
 
 fn compare_indexed_paths(store: &Store, index: &Connection, audit: Audit<'_>) -> Result<()> {
-    let (versions, archives) = match audit {
-        Audit::Present => (INDEXED_VERSIONS, INDEXED_ARCHIVES),
-        Audit::Rebuild(_) => (VERSION_DIFFERENCES, MISSING_ARCHIVES),
+    let (live, versions, archives) = match audit {
+        Audit::Present => (INDEXED_LIVE, INDEXED_VERSIONS, INDEXED_ARCHIVES),
+        Audit::Rebuild(_) => (MISSING_LIVE, VERSION_DIFFERENCES, MISSING_ARCHIVES),
     };
-    let mut versions = index.prepare(versions)?;
-    let rows = versions.query_and_then([], |row| check_version(store, row, audit))?;
-    rows.collect::<Result<()>>()?;
-    let mut archives = index.prepare(archives)?;
-    let rows = archives.query_and_then([], |row| check_archive(store, row, audit))?;
-    rows.collect()
+    index
+        .prepare(live)?
+        .query_and_then([], |row| {
+            let folder = FolderPath::parse(row.get::<_, String>(0)?)?;
+            let name = FileName::parse(row.get::<_, String>(1)?)?;
+            let path = store.paths.container_at(&folder, &name);
+            if let Audit::Rebuild(dirty) = audit {
+                let location = folder.child(&name)?;
+                return ensure(dirty.iter().any(|p| p.covers(&location)), path);
+            }
+            let id: String = row.get(2)?;
+            ensure(
+                store
+                    .container_meta(&path)
+                    .is_ok_and(|meta| meta.id.as_str() == id),
+                path,
+            )
+        })?
+        .collect::<Result<()>>()?;
+    index
+        .prepare(versions)?
+        .query_and_then([], |row| check_version(store, row, audit))?
+        .collect::<Result<()>>()?;
+    index
+        .prepare(archives)?
+        .query_and_then([], |row| check_archive(store, row, audit))?
+        .collect::<Result<()>>()?;
+    // A surviving container can gain a tail, but no operation puts a pruned prefix back.
+    let schema = match audit {
+        Audit::Present => "main",
+        Audit::Rebuild(_) => "previous",
+    };
+    let floors = format!(
+        "SELECT p.dir,(SELECT min(version) FROM {schema}.versions WHERE id=p.id) AS first
+        FROM main.version_locations p WHERE first>1"
+    );
+    index
+        .prepare(&floors)?
+        .query_and_then([], |row| {
+            let dir = store.paths.data.join(row.get::<_, String>(0)?);
+            let first: u32 = row.get(1)?;
+            let retired = Layout::version(&dir, VersionNum::new(first - 1)?);
+            match store.require_directory(&retired) {
+                Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error),
+                Ok(()) => Err(Error::IncompleteHistory(retired)),
+            }
+        })?
+        .collect()
 }
 
 fn check_version(store: &Store, row: &Row<'_>, audit: Audit<'_>) -> Result<()> {
-    let folder = FolderPath::parse(row.get::<_, String>(0)?)?;
-    let name = FileName::parse(row.get::<_, String>(1)?)?;
-    if let Audit::Rebuild(dirty) = audit {
-        let location = folder.child(&name)?;
-        if dirty.iter().any(|p| p.covers(&location)) {
-            return Ok(());
-        }
-    }
-    let path = store.paths.container_at(&folder, &name);
-    if let Some(id) = row.get::<_, Option<String>>(3)? {
-        let present = store
-            .container_meta(&path)
-            .is_ok_and(|meta| meta.id.as_str() == id);
-        return ensure(present, path);
-    }
-    let version = Layout::version(&path, VersionNum::new(row.get(2)?)?);
-    let expected: Version = rows::decode_json(row, 4)?;
+    let directory = store.paths.data.join(row.get::<_, String>(0)?);
+    let number = VersionNum::new(row.get(2)?)?;
+    let path = Layout::version(&directory, number);
+    let expected: Version = rows::decode_json(row, 3)?;
     let matched = match audit {
         Audit::Present => store
-            .read_json::<Version>(&Layout::metadata(&version))
-            .is_ok_and(|actual| actual == expected),
-        Audit::Rebuild(_) => {
-            row.get_ref(5)? != rusqlite::types::ValueRef::Null
-                && rows::decode_json::<Version>(row, 5)? == expected
+            .read_json::<Version>(&Layout::metadata(&path))
+            .is_ok_and(|v| v == expected),
+        Audit::Rebuild(dirty) if row.get_ref(4)? == rusqlite::types::ValueRef::Null => {
+            let id: String = row.get(1)?;
+            dirty.iter().any(|p| matches!(p, Pending::Prune { container_id, retired, .. } if container_id.as_str() == id && retired.contains(&number)))
+        }
+        Audit::Rebuild(dirty) => {
+            rows::decode_json::<Version>(row, 4)? == expected
+                || store
+                    .paths
+                    .folder_at(&directory)
+                    .is_ok_and(|path| dirty.iter().any(|p| p.covers(&path)))
         }
     };
-    ensure(matched, version)
+    ensure(matched, path)
 }
 
 fn check_archive(store: &Store, row: &Row<'_>, audit: Audit<'_>) -> Result<()> {
@@ -138,7 +173,7 @@ fn check_archive(store: &Store, row: &Row<'_>, audit: Audit<'_>) -> Result<()> {
             && rows::decode_json::<ArchivedContainer>(row, 3)? == expected.container;
         return ensure(matched, batch);
     }
-    store.check_archive_summary(&expected, &batch).map(|_| ())
+    store.checked_archive(&expected).map(drop)
 }
 
 fn ensure(present: bool, path: PathBuf) -> Result<()> {

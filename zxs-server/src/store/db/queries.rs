@@ -32,7 +32,19 @@ impl Db {
         let Some(container) = rows::container(&tx, id)? else {
             return Ok(None);
         };
-        rows::history(&tx, container).map(Some)
+        let versions = rows::versions(&tx, id)?;
+        Ok(Some(Detail {
+            container,
+            versions,
+        }))
+    }
+
+    pub fn first_version(&self, id: &ContainerId) -> Result<VersionNum> {
+        let read = self.read()?;
+        let first = read
+            .prepare_cached("SELECT min(version) FROM versions WHERE id=?1")?
+            .query_row([id.as_str()], |row| row.get(0))?;
+        VersionNum::new(first)
     }
 
     pub fn recycled(&self, id: &RecycleId) -> Result<Recycled> {

@@ -8,10 +8,15 @@ use crate::{
 use super::{Change, Db, ResourceGuard, Result, State, Store, TxId, db, new_tx_id};
 
 pub(super) fn recover(store: &Store, db: &Db, rebuild: bool, indexed: bool) -> Result<()> {
-    let dirty = store.pending()?;
-    if !dirty.is_empty() {
+    let pending = store.pending()?;
+    let mut dirty = Vec::new();
+    if !pending.is_empty() {
         sync(&store.paths.inflight())?;
         store.sync_filesystem()?;
+        for (tx, operation) in pending {
+            store.resume_prune(&tx, &operation)?;
+            dirty.push(operation);
+        }
     }
     if rebuild || !dirty.is_empty() {
         super::maintenance::rebuild(store, db, &store.live_tree()?, indexed, &dirty)?;

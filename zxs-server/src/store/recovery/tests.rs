@@ -61,9 +61,7 @@ fn fixture(store: &Store, c: &Container, last: u32) -> Result<()> {
     for n in 1..=last {
         ordinary_version(&Layout::version(&path, num(n)?), c, n)?;
     }
-    let mut meta = c.metadata(num(1)?);
-    meta.latest_version = num(last)?;
-    atomic_json(&Layout::metadata(&path), &meta)
+    atomic_json(&Layout::metadata(&path), &c.metadata())
 }
 fn config() -> Config {
     TestDir::config()
@@ -210,7 +208,8 @@ fn dirty_restart_advances_only_a_complete_contiguous_tail_and_is_idempotent() ->
         let detail = state.detail(&c.id)?;
         assert_eq!(detail.container.latest_version, num(3)?);
         assert_eq!(detail.versions.len(), 3);
-        assert_eq!(store.container_meta(&path)?.updated_at, 13);
+        assert_eq!(detail.container.updated_at, 13);
+        assert_eq!(store.container_meta(&path)?.updated_at, 10);
     }
     assert!(verify(&store).is_err());
     assert!(!marker.exists());
@@ -221,7 +220,7 @@ fn dirty_restart_advances_only_a_complete_contiguous_tail_and_is_idempotent() ->
 fn dirty_restart_never_fills_a_gap_or_rewinds_a_missing_or_incomplete_head() -> Result<()> {
     for problem in [
         "gap",
-        "pointer ahead",
+        "missing indexed head",
         "bad size",
         "missing body",
         "bad mode",
@@ -236,10 +235,9 @@ fn dirty_restart_never_fills_a_gap_or_rewinds_a_missing_or_incomplete_head() -> 
         ordinary_version(&dir, &c, if problem == "gap" { 3 } else { 2 })?;
         let payload = dir.join(c.name.as_str());
         match problem {
-            "pointer ahead" => {
-                let mut m = store.container_meta(&path)?;
-                m.latest_version = num(3)?;
-                atomic_json(&Layout::metadata(&path), &m)?;
+            "missing indexed head" => {
+                drop(boot(&store, true)?);
+                fs::remove_dir_all(&dir)?;
             }
             "bad size" => {
                 fs::remove_file(&payload)?;
@@ -261,13 +259,14 @@ fn dirty_restart_never_fills_a_gap_or_rewinds_a_missing_or_incomplete_head() -> 
 }
 
 #[test]
-fn persisted_prune_boundary_retires_old_versions_without_resurrecting_them() -> Result<()> {
+fn prune_intent_finishes_a_partial_detach_without_rewriting_container_metadata() -> Result<()> {
     let r = TestDir::create()?;
     let store = r.store()?;
     let mut c = c(5, "/disk1", "archive.zip")?;
     c.latest_version = num(3)?;
     fixture(&store, &c, 3)?;
     let path = store.paths.container(&c);
+    drop(boot(&store, true)?);
     let op = tx(20)?;
     let retired = store.paths.stage(&op);
     // Interrupt the second detach by temporarily withholding that source directory.
@@ -284,7 +283,7 @@ fn persisted_prune_boundary_retires_old_versions_without_resurrecting_them() -> 
         matches!(store.apply(&op, &change), Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound)
     );
     fs::rename(held, &second)?;
-    assert_eq!(store.container_meta(&path)?.first_retained_version, num(3)?);
+    assert_eq!(store.container_meta(&path)?, c.metadata());
     assert!(Layout::version(&retired, num(1)?).is_dir());
     assert!(Layout::version(&path, num(2)?).is_dir());
     let state = boot(&store, false)?;
@@ -359,7 +358,7 @@ fn prepared_pointers_are_private_to_each_transaction() -> Result<()> {
 }
 
 #[test]
-fn dirty_copies_with_duplicate_ids_are_repaired_independently_and_rejected() -> Result<()> {
+fn dirty_copies_with_duplicate_ids_are_read_independently_and_rejected() -> Result<()> {
     let root = TestDir::create()?;
     let store = root.store()?;
     let a = c(7, "/disk1", "A")?;
@@ -367,13 +366,11 @@ fn dirty_copies_with_duplicate_ids_are_repaired_independently_and_rejected() -> 
     b.tags.clear();
     for container in [&a, &b] {
         fixture(&store, container, 3)?;
-        let mut meta = container.metadata(num(2)?);
-        meta.latest_version = num(2)?;
-        atomic_json(&Layout::metadata(&store.paths.container(container)), &meta)?;
+        fs::remove_dir_all(Layout::version(&store.paths.container(container), num(1)?))?;
     }
     dirty(&store)?;
     for container in [&a, &b] {
-        let detail = store.snapshot(&store.paths.container(container), true)?;
+        let detail = store.snapshot(&store.paths.container(container))?;
         assert_eq!(detail.container.tags, container.tags);
         assert_eq!(detail.versions.len(), 2);
         assert_eq!(detail.container.latest_version, num(3)?);
@@ -422,7 +419,7 @@ fn acknowledged_append_survives_both_outcomes_of_an_unflushed_unrelated_rename()
         };
         store.prepare_publication(&op, &change)?;
         start(&store, &op, &change)?;
-        fs::rename(&staged, &formal)?; // Stop before syncing either parent or installing the pointer.
+        fs::rename(&staged, &formal)?; // Stop before syncing either parent.
 
         let bytes = b"independent committed payload";
         let intent = UploadIntent::Append(
@@ -494,6 +491,7 @@ fn path_only_tags_only_and_compare_and_prune_are_distinct_changes() -> Result<()
     let c = c(3, "/disk1", "history.zip")?;
     fixture(&store, &c, 4)?;
     let state = boot(&store, false)?;
+    let before = state.detail(&c.id)?.container;
     let mixed = Patch {
         expected_path: None,
         folder: None,
@@ -511,7 +509,7 @@ fn path_only_tags_only_and_compare_and_prune_are_distinct_changes() -> Result<()
             ..Patch::default()
         },
     )?;
-    assert_eq!(renamed.updated_at, c.updated_at);
+    assert_eq!(renamed.updated_at, before.updated_at);
     assert_eq!(renamed.id, c.id);
     let p = |first, start, latest| -> Result<Prune> {
         Ok(Prune {
@@ -710,14 +708,11 @@ fn recycle_preparation_checks_all_tags_even_if_timestamps_match() -> Result<()> 
     let actually = expected.container.tags.clone();
     expected.container.tags = vec![TagName::parse("stale tag")?];
     assert!(matches!(
-        store.verify_live(&expected),
+        store.check_summary(&store.paths.container(&c), &(&expected.container).into()),
         Err(Error::IncompleteHistory(_))
     ));
     assert_eq!(
-        store
-            .snapshot(&store.paths.container(&c), false)?
-            .container
-            .tags,
+        store.snapshot(&store.paths.container(&c))?.container.tags,
         actually
     );
     Ok(())

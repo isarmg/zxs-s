@@ -14,20 +14,18 @@ use std::{
 use super::{
     Layout, Store,
     fs_ops::{
-        discard_temp, entries, mkdir_new, remove_empty_folder, remove_tree_if_present, rename,
-        rename_into, rename_noreplace, sync, write_staged_json,
+        discard_temp, entries, mkdir, mkdir_new, remove_empty_folder, remove_tree_if_present,
+        rename, rename_into, rename_noreplace, sync, write_staged_json,
     },
 };
-use crate::domain::{
-    Change, Commit, Container, ContainerMeta, Error, Result, TxId, VersionNum, invalid,
-};
+use crate::domain::{Change, Commit, Container, Error, Pending, Result, TxId, VersionNum, invalid};
 
 impl Store {
     pub fn dirty_path(&self, tx: &TxId) -> PathBuf {
         self.paths.inflight().join(format!("{tx}.dirty"))
     }
 
-    pub fn pending(&self) -> Result<Vec<crate::domain::Pending>> {
+    pub fn pending(&self) -> Result<Vec<(TxId, Pending)>> {
         let mut dirty = Vec::new();
         let inflight = self.paths.inflight();
         if !inflight.try_exists()? {
@@ -41,69 +39,94 @@ impl Store {
                 .file_name()
                 .and_then(OsStr::to_str)
                 .and_then(|name| name.strip_suffix(".dirty"));
-            if tx.is_none_or(|id| TxId::parse(id).is_err()) {
-                return Err(invalid(format!(
-                    "unexpected transaction file {} (expected <tx_id>.dirty). Preserve it and use the server version that created it for recovery",
-                    path.display()
-                )));
-            }
-            dirty.push(self.read_json(&path)?);
+            let tx = tx.and_then(|id| TxId::parse(id).ok()).ok_or_else(|| invalid(format!(
+                "unexpected transaction file {} (expected <tx_id>.dirty). Preserve it and use the server version that created it for recovery",
+                path.display()
+            )))?;
+            dirty.push((tx, self.read_json(&path)?));
         }
         Ok(dirty)
     }
 
-    fn checked_meta(&self, container: &Container) -> Result<ContainerMeta> {
-        let path = self.paths.container(container);
-        let meta = self.container_meta(&path)?;
-        if meta.id != container.id {
+    fn checked_path(&self, c: &Container) -> Result<PathBuf> {
+        let path = self.paths.container(c);
+        if self.container_meta(&path)?.id != c.id {
             return Err(Error::Recovery);
         }
-        Ok(meta)
+        Ok(path)
+    }
+
+    pub fn check_append(&self, previous: &Container, next: VersionNum) -> Result<()> {
+        let path = self.checked_path(previous)?;
+        let dir = Layout::version(&path, previous.latest_version);
+        let head = self
+            .validate_version(&dir, previous.latest_version)
+            .map_err(|_| Error::Recovery)?;
+        if previous.latest_blake3.as_ref() != Some(&head.blake3)
+            || entry_exists(&Layout::version(&path, next))?
+        {
+            return Err(Error::Recovery);
+        }
+        Ok(())
     }
 
     pub fn retained(&self, c: &Container) -> Result<VersionNum> {
-        let meta = self.checked_meta(c)?;
-        if meta.latest_version != c.latest_version {
+        let path = self.checked_path(c)?;
+        let (first, latest) = self.version_bounds(&path)?;
+        if latest != c.latest_version {
             return Err(Error::Recovery);
         }
-        Ok(meta.first_retained_version)
+        Ok(first)
     }
 
     pub fn prepare_publication(&self, tx: &TxId, change: &Change) -> Result<()> {
-        let (c, first) = match change {
-            Change::Publish { commit } if commit.version.number != VersionNum::FIRST => {
-                let c = &commit.container;
-                let old = self.checked_meta(c)?;
-                if commit.version.number != old.latest_version.next()? {
-                    return Err(Error::Recovery);
-                }
-                (c, old.first_retained_version)
+        if let Change::Patch {
+            previous,
+            container,
+        } = change
+        {
+            self.checked_path(previous)?;
+            if previous.tags != container.tags {
+                let temp = self.pointer_temp(tx);
+                write_staged_json(&temp, &container.metadata())
+                    .inspect_err(|_| discard_temp(&temp))?;
             }
-            Change::Patch {
-                previous,
-                container,
-            } => {
-                let first = self.checked_meta(previous)?.first_retained_version;
-                if previous.tags == container.tags {
-                    return Ok(());
-                }
-                (container, first)
+        } else if let Change::Prune {
+            container,
+            retired_versions,
+        } = change
+        {
+            self.check_kept_version(&self.paths.container(container), retired_versions.end)?;
+        }
+        Ok(())
+    }
+
+    fn check_kept_version(&self, path: &Path, number: VersionNum) -> Result<()> {
+        let directory = Layout::version(path, number);
+        self.validate_version(&directory, number)
+            .map(drop)
+            .map_err(|_| Error::IncompleteHistory(directory))
+    }
+
+    pub fn resume_prune(&self, tx: &TxId, pending: &Pending) -> Result<()> {
+        if let Pending::Prune {
+            path,
+            container_id,
+            retired,
+        } = pending
+        {
+            let path = self.paths.folder(path);
+            if self.container_meta(&path)?.id != *container_id || retired.is_empty() {
+                return Err(Error::IncompleteHistory(path));
             }
-            Change::Prune {
-                container,
-                retired_versions,
-            } => (container, retired_versions.end),
-            _ => return Ok(()),
-        };
-        let pointer = self.pointer_temp(tx);
-        write_staged_json(&pointer, &c.metadata(first)).inspect_err(|_| discard_temp(&pointer))
+            self.check_kept_version(&path, retired.end)?;
+            self.detach_versions(&path, retired, tx)?;
+        }
+        Ok(())
     }
 
     pub fn clean_stages(&self) -> Result<()> {
-        for path in entries(&self.paths.staging_root())? {
-            remove_tree_if_present(&path)?;
-        }
-        // The rebuilt index is durable before its transaction markers are removed.
+        // Keep detached prune versions until the rebuilt index and marker removal are durable.
         let inflight = self.paths.inflight();
         let markers = entries(&inflight)?;
         if !markers.is_empty() {
@@ -111,6 +134,9 @@ impl Store {
                 fs::remove_file(path)?;
             }
             sync(&inflight)?;
+        }
+        for path in entries(&self.paths.staging_root())? {
+            remove_tree_if_present(&path)?;
         }
         Ok(())
     }
@@ -125,7 +151,7 @@ impl Store {
                 let source = self.paths.container(previous);
                 let target = self.paths.container(container);
                 if source == target {
-                    self.install_pointer(&target, tx)
+                    rename(&self.pointer_temp(tx), &Layout::metadata(&target))
                 } else {
                     rename_into(&source, &target)
                 }
@@ -138,11 +164,11 @@ impl Store {
                     &archive.join(entry.container.name.as_str()),
                 )
             }
-            Change::Restore { detail, entry } => {
+            Change::Restore { container, entry } => {
                 let archive = self.paths.recycled_entry(entry);
                 rename_into(
                     &archive.join(entry.container.name.as_str()),
-                    &self.paths.container(&detail.container),
+                    &self.paths.container(container),
                 )?;
                 remove_empty_folder(&archive)
             }
@@ -157,30 +183,27 @@ impl Store {
             Change::Prune {
                 container,
                 retired_versions,
-            } => self.apply_prune(container, retired_versions, tx),
+            } => self.detach_versions(&self.paths.container(container), retired_versions, tx),
         }
     }
 
-    fn install_pointer(&self, path: &Path, tx: &TxId) -> Result<()> {
-        rename(&self.pointer_temp(tx), &Layout::metadata(path))
-    }
-
-    fn apply_prune(
-        &self,
-        container: &Container,
-        retired_versions: &Range<VersionNum>,
-        tx: &TxId,
-    ) -> Result<()> {
-        let path = self.paths.container(container);
-        self.install_pointer(&path, tx)?;
+    fn detach_versions(&self, path: &Path, range: &Range<VersionNum>, tx: &TxId) -> Result<()> {
         let retired = self.paths.stage(tx);
-        mkdir_new(&retired)?;
-        for number in retired_versions.start.get()..retired_versions.end.get() {
+        mkdir(&retired)?;
+        for number in range.start.get()..range.end.get() {
             let n = VersionNum::new(number)?;
-            rename_noreplace(&Layout::version(&path, n), &Layout::version(&retired, n))?;
+            let source = Layout::version(path, n);
+            let target = Layout::version(&retired, n);
+            match rename_noreplace(&source, &target) {
+                Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+                    // A replay can find this version already detached by the same transaction.
+                    self.require_directory(&target)?;
+                }
+                result => result?,
+            }
         }
         sync(&retired)?;
-        sync(&path)
+        sync(path)
     }
 
     fn publish(&self, commit: &Commit, tx: &TxId) -> Result<()> {
@@ -191,8 +214,7 @@ impl Store {
         if n == VersionNum::FIRST {
             rename_into(&stage, &path)
         } else {
-            rename_into(&Layout::version(&stage, n), &Layout::version(&path, n))?;
-            self.install_pointer(&path, tx)
+            rename_into(&Layout::version(&stage, n), &Layout::version(&path, n))
         }
     }
 }

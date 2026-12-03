@@ -87,15 +87,14 @@ impl State {
     }
 
     /// Publishes a received upload; `blake3` is the hash `Upload::receive` computed.
-    pub fn finish_upload(&self, mut upload: Upload, blake3: Blake3Hash) -> Result<Commit> {
+    pub fn finish_upload(&self, upload: Upload, blake3: Blake3Hash) -> Result<Commit> {
         let version = Version {
             number: upload.next,
-            created_at: now(),
+            created_at: now().max(upload.container.updated_at),
             name_at_commit: upload.container.name.clone(),
             size: upload.headers.size,
             blake3,
         };
-        upload.container.updated_at = version.created_at;
         upload.staging.prepare_upload(&version, &upload.container)?;
         let path = upload.container.folder.child(&upload.container.name)?;
         let _guard = self.lock_resources(&[
@@ -103,6 +102,7 @@ impl State {
             Resource::Path(&path),
         ])?;
         let mut container = self.publication_target(upload.container, upload.next)?;
+        container.updated_at = container.updated_at.max(version.created_at);
         container.latest_version = upload.next;
         container.latest_blake3 = Some(version.blake3.clone());
         let commit = Commit { container, version };
@@ -118,14 +118,14 @@ impl State {
             self.available((&container.folder, &container.name), None)?;
             return Ok(container);
         }
-        let mut current = self.container(&container.id)?;
+        let current = self.container(&container.id)?;
         if current.name != container.name || current.folder != container.folder {
             return Err(Error::PathChanged(
                 "container moved or was renamed during upload".into(),
             ));
         }
         check_expected(current.latest_version, container.latest_version)?;
-        current.updated_at = now();
+        self.store.check_append(&current, next)?;
         Ok(current)
     }
 }

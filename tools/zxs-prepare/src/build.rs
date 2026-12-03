@@ -212,8 +212,6 @@ impl Builder {
             &ContainerMeta {
                 id: identifier(Some(self.now))?,
                 tags: Vec::new(),
-                first_retained_version: 1,
-                latest_version: 1,
                 created_at: self.now.as_secs(),
                 updated_at: self.now.as_secs(),
             },
@@ -228,8 +226,6 @@ struct ContainerMeta {
     #[serde(rename = "container_id")]
     id: String,
     tags: Vec<String>,
-    first_retained_version: u32,
-    latest_version: u32,
     created_at: u64,
     updated_at: u64,
 }

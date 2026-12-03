@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::FIND_VERSIONS;
 use crate::domain::{
-    Blake3Hash, Container, ContainerId, Detail, Error, FileName, FolderPath, RecycleId,
-    RecycleInfo, Recycled, Result, TagName, Version, VersionNum,
+    Blake3Hash, Container, ContainerId, Error, FileName, FolderPath, RecycleId, RecycleInfo,
+    Recycled, Result, TagName, Version, VersionNum,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -93,14 +93,8 @@ pub(super) fn container(conn: &Connection, id: &ContainerId) -> Result<Option<Co
     one(conn, super::FIND_CONTAINER, [id.as_str()], container_row)
 }
 
-pub(super) fn history(conn: &Connection, container: Container) -> Result<Detail> {
-    let versions = all(conn, FIND_VERSIONS, [container.id.as_str()], |row| {
-        version(row, 0)
-    })?;
-    Ok(Detail {
-        container,
-        versions,
-    })
+pub(super) fn versions(conn: &Connection, id: &ContainerId) -> Result<Vec<Version>> {
+    all(conn, FIND_VERSIONS, [id.as_str()], |row| version(row, 0))
 }
 
 pub(super) fn payload(row: &Row<'_>) -> Result<(FolderPath, FileName, Version)> {

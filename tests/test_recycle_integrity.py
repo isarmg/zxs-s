@@ -11,6 +11,54 @@ class RecycleIntegrity(ServerCase):
         container = self.create("/disk1", name, name.encode(), tags=("original",))["container"]
         return self.zxs.http("DELETE", f"/containers/{container['container_id']}", 200)[0]
 
+    def test_recycle_and_restore_leave_existing_version_rows_and_inodes_in_place(self):
+        t = self.zxs
+        name = "notes.txt"
+        item = self.create("/disk1", name, b"first")["container"]
+        cid = item["container_id"]
+        latest = self.append(cid, 1, b"second")["container"]
+        index = t.data / ".zxs/index.sqlite"
+        path = t.path(item)
+        paths = [".", ".zxs", "v000001/.zxs", "v000001/notes.txt", "v000002/notes.txt"]
+        inodes = [(path / part).stat().st_ino for part in paths]
+        with open_database(index) as db:
+            for event in ("INSERT", "DELETE", "UPDATE"):
+                db.execute(f"CREATE TRIGGER forbid_{event} BEFORE {event} ON versions "
+                           "BEGIN SELECT RAISE(ABORT, 'rewrote version history'); END")
+        entry = t.http("DELETE", f"/containers/{cid}", 200)[0]
+        archive = t.archived(entry) / name
+        self.assertFalse(path.exists())
+        self.assertEqual([(archive / part).stat().st_ino for part in paths], inodes)
+        rid = entry["recycle"]["recycle_id"]
+        restored = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": "/disk2", "name": "moved.txt"})[0]
+        self.assertEqual(restored, latest | {"folder": "/disk2", "name": "moved.txt"})
+        self.assertEqual([(t.path(restored) / part).stat().st_ino for part in paths], inodes)
+        self.assertEqual([v["version"] for v in self.detail(cid)["versions"]], [1, 2])
+
+    def test_dirty_archive_cannot_hide_a_lost_first_or_last_version(self):
+        t = self.zxs
+        item = self.create("/disk1", "notes.txt", b"one")["container"]
+        cid = item["container_id"]
+        self.append(cid, 1, b"two")
+        self.append(cid, 2, b"three")
+        entry = t.http("DELETE", f"/containers/{cid}", 200)[0]
+        rid = entry["recycle"]["recycle_id"]
+        t.stop()
+        for number in (1, 3):
+            with self.subTest(number=number):
+                version = t.archived(entry) / "notes.txt" / f"v{number:06}"
+                held = version.rename(t.root / "withheld")
+                t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
+                marker = t.mark_dirty("/disk1/notes.txt", archive=rid)
+                t.local(SERVER, ["--data-dir", t.data, "rebuild-index"], expected=1)
+                self.assertTrue(marker.is_file())
+                with open_database(t.data / ".zxs/index.sqlite") as db:
+                    self.assertEqual(db.execute("SELECT version FROM versions WHERE id=? ORDER BY version",
+                                                [cid]).fetchall(), [(1,), (2,), (3,)])
+                held.rename(version)
+                t.offline("rebuild-index")
+                self.assertFalse(marker.exists())
+
     def test_failed_purge_keeps_the_detached_archive_until_the_index_recovers(self):
         t = self.zxs
         entry = self.archive("receipt.txt")

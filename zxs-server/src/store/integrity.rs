@@ -1,49 +1,13 @@
 use std::{io::Read, path::Path};
 
-use crate::domain::{
-    BUFFER, ContainerId, ContainerMeta, Detail, Error, Result, Version, update_hash,
-};
+use crate::domain::{BUFFER, ContainerId, Error, Result, update_hash};
 
 use super::{Layout, Store};
 
 impl Store {
     pub fn verify_versions(&self, path: &Path) -> Result<(ContainerId, usize)> {
         let meta = self.container_meta(path)?;
-        let count = self.verified_versions(path, &meta, None)?.len();
-        Ok((meta.id, count))
-    }
-
-    pub fn verify_live(&self, expected: &Detail) -> Result<()> {
-        let path = self.paths.container(&expected.container);
-        let meta = self.container_meta(&path)?;
-        if meta != expected.container.metadata(meta.first_retained_version) {
-            return Err(Error::IncompleteHistory(path));
-        }
-        self.verified_versions(&path, &meta, Some(&expected.versions))?;
-        Ok(())
-    }
-
-    pub(super) fn read_versions(&self, path: &Path, meta: &ContainerMeta) -> Result<Vec<Version>> {
-        let versions = self.read_version_files(path, None)?;
-        check_range(
-            path,
-            &versions,
-            meta.first_retained_version,
-            meta.latest_version,
-        )?;
-        Ok(versions)
-    }
-
-    pub(super) fn verified_versions(
-        &self,
-        path: &Path,
-        meta: &ContainerMeta,
-        expected: Option<&[Version]>,
-    ) -> Result<Vec<Version>> {
-        let versions = self.read_versions(path, meta)?;
-        if expected.is_some_and(|expected| versions.as_slice() != expected) {
-            return Err(Error::IncompleteHistory(path.into()));
-        }
+        let versions = self.read_versions(path)?;
         let largest = versions
             .iter()
             .map(|version| version.size)
@@ -61,23 +25,8 @@ impl Store {
                 return Err(Error::CorruptPayload(payload));
             }
         }
-        Ok(versions)
+        Ok((meta.id, versions.len()))
     }
-}
-
-pub(super) fn check_range(
-    path: &Path,
-    versions: &[Version],
-    first: crate::domain::VersionNum,
-    latest: crate::domain::VersionNum,
-) -> Result<()> {
-    if versions.first().map(|v| v.number) != Some(first)
-        || versions.last().map(|v| v.number) != Some(latest)
-        || versions.len() != (latest.get() - first.get() + 1) as usize
-    {
-        return Err(Error::IncompleteHistory(path.into()));
-    }
-    Ok(())
 }
 
 fn hash_file(mut input: impl Read, buffer: &mut [u8]) -> Result<(u64, blake3::Hasher)> {

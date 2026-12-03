@@ -25,16 +25,16 @@ macro_rules! define_container_summary {
         }
 
         impl $summary {
-            pub fn at($($folder: FolderPath,)? name: FileName, meta: ContainerMeta) -> Self {
+            pub fn at($($folder: FolderPath,)? name: FileName, meta: ContainerMeta, head: &Version) -> Self {
                 Self {
                     id: meta.id,
                     $($folder,)?
                     name,
-                    tags: meta.tags,
-                    latest_version: meta.latest_version,
-                    latest_blake3: None,
+                    tags: super::sort_tags(meta.tags),
+                    latest_version: head.number,
+                    latest_blake3: Some(head.blake3.clone()),
                     created_at: meta.created_at,
-                    updated_at: meta.updated_at,
+                    updated_at: meta.updated_at.max(head.created_at),
                 }
             }
         }
@@ -50,19 +50,15 @@ pub struct ContainerMeta {
     #[serde(rename = "container_id")]
     pub id: ContainerId,
     pub tags: Vec<TagName>,
-    pub first_retained_version: VersionNum,
-    pub latest_version: VersionNum,
     pub created_at: u64,
     pub updated_at: u64,
 }
 
 impl Container {
-    pub fn metadata(&self, first_retained_version: VersionNum) -> ContainerMeta {
+    pub fn metadata(&self) -> ContainerMeta {
         ContainerMeta {
             id: self.id.clone(),
             tags: self.tags.clone(),
-            first_retained_version,
-            latest_version: self.latest_version,
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
@@ -143,14 +139,6 @@ pub struct Recycled {
 }
 
 impl ArchivedContainer {
-    pub fn matches_pointer(&self, meta: &ContainerMeta) -> bool {
-        self.id == meta.id
-            && self.created_at == meta.created_at
-            && self.updated_at == meta.updated_at
-            && self.latest_version == meta.latest_version
-            && self.tags == super::sort_tags(meta.tags.clone())
-    }
-
     pub fn restore(&self, restore: Restore) -> Container {
         Container {
             id: self.id.clone(),
@@ -266,7 +254,7 @@ pub enum Change {
         entry: Recycled,
     },
     Restore {
-        detail: Detail,
+        container: Container,
         entry: Recycled,
     },
     Prune {
@@ -291,6 +279,11 @@ pub enum Change {
 #[serde(rename_all = "snake_case")]
 pub enum Pending {
     Path(FolderPath),
+    Prune {
+        path: FolderPath,
+        container_id: ContainerId,
+        retired: std::ops::Range<VersionNum>,
+    },
     Archive(RecycleId),
     Transfer(FolderPath, RecycleId),
 }
@@ -300,21 +293,24 @@ impl Change {
         let location = |c: &Container| c.folder.child(&c.name);
         Ok(match self {
             Self::Publish { commit } => Pending::Path(location(&commit.container)?),
-            Self::Patch { previous, .. }
-            | Self::Prune {
-                container: previous,
-                ..
-            } => Pending::Path(location(previous)?),
+            Self::Patch { previous, .. } => Pending::Path(location(previous)?),
+            Self::Prune {
+                container,
+                retired_versions,
+            } => Pending::Prune {
+                path: location(container)?,
+                container_id: container.id.clone(),
+                retired: retired_versions.clone(),
+            },
             Self::CreateFolder { folder }
             | Self::DeleteFolder { folder }
             | Self::MoveFolder { from: folder, .. } => Pending::Path(folder.clone()),
             Self::Recycle { source, entry } => {
                 Pending::Transfer(source.clone(), entry.recycle.recycle_id.clone())
             }
-            Self::Restore { detail, entry } => Pending::Transfer(
-                location(&detail.container)?,
-                entry.recycle.recycle_id.clone(),
-            ),
+            Self::Restore { container, entry } => {
+                Pending::Transfer(location(container)?, entry.recycle.recycle_id.clone())
+            }
             Self::Purge(entry) => Pending::Archive(entry.recycle.recycle_id.clone()),
         })
     }
@@ -341,22 +337,28 @@ mod tests {
         let metadata = json!({
             "container_id": "2026040900112233445566778899aabb",
             "tags": ["work"],
-            "first_retained_version": 2,
-            "latest_version": 3,
             "created_at": 100,
             "updated_at": 120
         });
         let meta: ContainerMeta = serde_json::from_value(metadata.clone())?;
         let folder = FolderPath::parse("/disk/Plans")?;
         let name = FileName::parse("estimate.pdf")?;
-        let live = Container::at(folder.clone(), name.clone(), meta.clone());
-        let archived = ArchivedContainer::at(name, meta.clone());
+        let v = super::Version {
+            number: crate::domain::VersionNum::new(3)?,
+            created_at: 110,
+            name_at_commit: name.clone(),
+            size: 0,
+            blake3: crate::domain::Blake3Hash::parse("a".repeat(64))?,
+        };
+        let live = Container::at(folder.clone(), name.clone(), meta.clone(), &v);
+        let archived = ArchivedContainer::at(name, meta, &v);
 
         let archive_wire = json!({
             "container_id": "2026040900112233445566778899aabb",
             "name": "estimate.pdf",
             "tags": ["work"],
             "latest_version": 3,
+            "latest_blake3": v.blake3,
             "created_at": 100,
             "updated_at": 120
         });
@@ -364,10 +366,7 @@ mod tests {
         live_wire["folder"] = json!("/disk/Plans");
         assert_eq!(serde_json::to_value(&archived)?, archive_wire);
         assert_eq!(serde_json::to_value(&live)?, live_wire);
-        assert_eq!(
-            serde_json::to_value(live.metadata(meta.first_retained_version))?,
-            metadata
-        );
+        assert_eq!(serde_json::to_value(live.metadata())?, metadata);
 
         assert!(serde_json::from_value::<Container>(archive_wire.clone()).is_err());
         assert!(serde_json::from_value::<ArchivedContainer>(live_wire.clone()).is_err());

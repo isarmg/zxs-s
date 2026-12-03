@@ -68,7 +68,7 @@ impl State {
         }
         let tx_id = new_tx_id()?;
         if previous.tags != container.tags {
-            container.updated_at = now();
+            container.updated_at = now().max(previous.updated_at);
         }
         let change = Change::Patch {
             previous,
@@ -114,12 +114,7 @@ impl State {
         expected_path: Option<&FolderPath>,
     ) -> Result<Recycled> {
         let tx_id = new_tx_id()?;
-        let (detail, _guard) = self.lock_location(
-            id,
-            || self.detail(id),
-            |d| (&d.container.folder, &d.container.name),
-        )?;
-        let container = &detail.container;
+        let (container, _guard) = self.locked_container(id)?;
         let path = container.folder.child(&container.name)?;
         if expected_path.is_some_and(|expected| expected != &path) {
             return Err(Error::PathChanged(format!(
@@ -130,14 +125,15 @@ impl State {
             check_expected(container.latest_version, expected)?;
         }
         self.store.require_directory(&self.store.paths.recycle())?;
-        self.store.verify_live(&detail)?;
         let entry = Recycled {
             recycle: RecycleInfo {
                 recycle_id: RecycleId::parse(hex(random::<16>()?))?,
                 recycled_at: now(),
             },
-            container: container.into(),
+            container: (&container).into(),
         };
+        self.store
+            .check_summary(&self.store.paths.container(&container), &entry.container)?;
         let change = Change::Recycle {
             source: path,
             entry: entry.clone(),
@@ -161,19 +157,29 @@ impl State {
             return Err(Error::Conflict("container ID already active".into()));
         }
         self.available((&container.folder, &container.name), None)?;
-        let versions = self.store.archived_versions(&entry)?;
-        let detail = Detail {
-            container: container.clone(),
-            versions,
-        };
-        self.transact(&new_tx_id()?, &Change::Restore { detail, entry })?;
+        self.store.checked_archive(&entry)?;
+        self.transact(
+            &new_tx_id()?,
+            &Change::Restore {
+                container: container.clone(),
+                entry,
+            },
+        )?;
         Ok(container)
     }
 
     pub fn purge(&self, id: &RecycleId) -> Result<()> {
         let guard = self.lock_resources(&[Resource::Archive(id)])?;
         let entry = self.db.recycled(id)?;
-        self.store.checked_batch(&entry)?;
+        let path = self.store.checked_archive(&entry)?;
+        if self.store.version_bounds(&path)?
+            != (
+                self.db.first_version(&entry.container.id)?,
+                entry.container.latest_version,
+            )
+        {
+            return Err(Error::IncompleteHistory(path));
+        }
         self.retire(guard, &Change::Purge(entry))
     }
 }
