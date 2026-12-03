@@ -216,7 +216,7 @@ export async function purge(app, entry = null) {
   const origin = target;
   let ids;
   if (!entry) {
-    dialog(title, [create("p", "正在读取在线回收盘中的项目…")]);
+    dialog(title, [create("p", "正在读取回收站中的项目…")]);
     const reading = getDialogVersion();
     try { ids = await api("recycle_ids", {}, origin); }
     catch (error) {
@@ -227,7 +227,7 @@ export async function purge(app, entry = null) {
   }
   const item = entry?.container;
   const summary = item && [item.name, `v${item.latest_version}`, time(entry.recycle.recycled_at), ...item.tags].join(" · ");
-  const message = summary ? `将彻底删除「${summary}」的全部版本。` : `将彻底删除本次从在线回收盘列出的 ${ids.length} 项及其全部版本。`;
+  const message = summary ? `将彻底删除「${summary}」的全部版本。` : `将彻底删除本次列出的 ${ids.length} 项及其全部版本。`;
   dialog(title, [create("p", message)], { label: title, danger: true,
     submit: async () => {
       const version = getDialogVersion();

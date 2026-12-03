@@ -20,7 +20,7 @@ test("an old purge confirmation cannot clear the newly selected server", { timeo
   await button("回收站").click();
   await button("原件.txt").waitFor();
   await button("清空回收站").click();
-  await dialog.getByText(/从在线回收盘列出的 1 项/).waitFor();
+  await dialog.getByText(/本次列出的 1 项/).waitFor();
   first.cli(first.mirror, "login", second.endpoint);
 
   assert.equal(await page.locator("#server").textContent(), first.endpoint);
@@ -673,7 +673,7 @@ test("recycle restoration preserves the suffix of recognized directory bundles",
     await row.locator(`[data-kind=${kind}]`).waitFor();
     await row.getByRole("button", { name: "还原", exact: true }).click();
     const nameField = dialog.getByRole("textbox", { name: "名称" });
-    assert.equal(await destination.getAttribute("placeholder"), "/数据盘/目录");
+    assert.equal(await destination.getAttribute("placeholder"), "/工作/资料");
     await destination.fill("/disk0/已还原");
     if (invalid) {
       await nameField.fill(invalid);
@@ -698,15 +698,14 @@ test("recycle restoration preserves the suffix of recognized directory bundles",
     assert.equal(fixture.cli(mirror, "checkout", result.container.container_id).bundle, bundle);
     if (bundle) {
       assert.equal(await readFile(join(local, member), "utf8"), before);
-      assert.equal(await readFile(join(original, member), "utf8"), before);
     } else {
       assert.deepEqual(await readFile(local), archive);
-      assert.deepEqual(await readFile(original), archive);
     }
+    await assert.rejects(stat(original), { code: "ENOENT" });
   }
 });
 
-test("recycle confirmation distinguishes same-name files on different disks", { timeout: 30_000 }, async t => {
+test("recycle confirmation distinguishes same-name files in different folders", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t, { secondFolder: true });
   const { browser, entrance, folder, source } = fixture;
   const [first] = fixture.list(`/${folder}`);
@@ -1373,7 +1372,7 @@ test("after an empty trailing page bulk purge confirms every current page and pr
   archiveAtRoot("before.txt");
   await purge.click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByText(/从在线回收盘列出的 101 项/).waitFor();
+  await dialog.getByText(/本次列出的 101 项/).waitFor();
   const later = archiveAtRoot("after.txt");
   await dialog.getByRole("button", { name: "清空回收站", exact: true }).click();
   await page.getByText("已彻底删除 101 项。", { exact: true }).waitFor();
@@ -1406,7 +1405,7 @@ test("bulk purge stops on the first failed deletion and reports confirmed and re
   await page.getByRole("button", { name: "回收站", exact: true }).click();
   await page.locator("#purge-all").click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByText(/从在线回收盘列出的 3 项/).waitFor();
+  await dialog.getByText(/本次列出的 3 项/).waitFor();
   await dialog.getByRole("button", { name: "清空回收站" }).click();
   await dialog.getByText(/已彻底删除 1 项，剩余 2 项未确认/).waitFor();
   assert.deepEqual(deletions, selected.slice(0, 2));
