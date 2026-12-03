@@ -15,15 +15,15 @@
 
 | 平台 | 说明 | 直达链接 |
 | --- | --- | --- |
-| Windows 11 x64 | 桌面客户端安装包（含 `zxs-cli` 与网页界面） | [下载 MSI](https://github.com/isarmg/zxs-s/releases/download/v0.3.0/zxs-s-Windows-x64.msi) |
-| macOS 15+ (ARM64) | 桌面客户端（`zxs-cli` 与网页界面） | [zxs-cli-0.3.0-aarch64-apple-darwin.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.3.0/zxs-cli-0.3.0-aarch64-apple-darwin.tar.gz) |
-| Linux x86_64（桌面） | 桌面客户端（Linux 6.6+） | [zxs-cli-0.3.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.3.0/zxs-cli-0.3.0-x86_64-unknown-linux-gnu.tar.gz) |
-| Linux x86_64（服务端） | 存储服务 `zxs` | [zxs-server-0.3.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.3.0/zxs-server-0.3.0-x86_64-unknown-linux-gnu.tar.gz) |
-| Linux x86_64（磁盘准备） | 磁盘准备工具 `zxs-prepare` | [zxs-prepare-0.1.8-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.3.0/zxs-prepare-0.1.8-x86_64-unknown-linux-gnu.tar.gz) |
+| Windows 11 x64 | 桌面客户端安装包（含 `zxs-cli` 与网页界面） | [下载 MSI](https://github.com/isarmg/zxs-s/releases/download/v0.4.0/zxs-s-Windows-x64.msi) |
+| macOS 15+ (ARM64) | 桌面客户端（`zxs-cli` 与网页界面） | [zxs-cli-0.4.0-aarch64-apple-darwin.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.4.0/zxs-cli-0.4.0-aarch64-apple-darwin.tar.gz) |
+| Linux x86_64（桌面） | 桌面客户端（Linux 6.6+） | [zxs-cli-0.4.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.4.0/zxs-cli-0.4.0-x86_64-unknown-linux-gnu.tar.gz) |
+| Linux x86_64（服务端） | 存储服务 `zxs` | [zxs-server-0.4.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.4.0/zxs-server-0.4.0-x86_64-unknown-linux-gnu.tar.gz) |
+| Linux x86_64（磁盘准备） | 磁盘准备工具 `zxs-prepare` | [zxs-prepare-0.1.9-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.4.0/zxs-prepare-0.1.9-x86_64-unknown-linux-gnu.tar.gz) |
 
-上表提供 `v0.3.0` 的固定下载链接。磁盘准备工具的 Windows 和 macOS 免安装包可从独立发行页下载。 [所有版本](https://github.com/isarmg/zxs-s/releases) · [v0.3.0 校验清单](https://github.com/isarmg/zxs-s/releases/download/v0.3.0/SHA256SUMS) · [磁盘准备工具独立发行](https://github.com/isarmg/zxs-s/releases/tag/prepare-v0.1.7)
+上表提供 `v0.4.0` 的固定下载链接。磁盘准备工具的 Windows 和 macOS 免安装包可从独立发行页下载。 [所有版本](https://github.com/isarmg/zxs-s/releases) · [v0.4.0 校验清单](https://github.com/isarmg/zxs-s/releases/download/v0.4.0/SHA256SUMS) · [磁盘准备工具 0.1.7 独立发行](https://github.com/isarmg/zxs-s/releases/tag/prepare-v0.1.7)
 
-从 v0.2.0 升级时，请停服并按手册备份和重建服务端索引，再一并更新桌面客户端。 [v0.3.0 升级与使用手册](https://github.com/isarmg/zxs-s/blob/v0.3.0/docs/manual.md#从-v020-升级)
+从 v0.3.0 升级时，请同时更新服务端和客户端。保留旧工作区，在新空目录检出后，再从旧目录拷回未提交的修改。 [v0.4.0 升级与使用手册](https://github.com/isarmg/zxs-s/blob/v0.4.0/docs/manual.md#从-v030-升级)
 
 ## 快速开始
 
