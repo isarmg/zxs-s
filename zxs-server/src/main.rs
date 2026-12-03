@@ -154,12 +154,13 @@ fn init(data: &Path) -> Result<()> {
         listen: SocketAddr::from(([0, 0, 0, 0], 7738)),
         password_hash: service::password_hash(&password()?)?,
     };
+    let live = store.live_tree()?;
     let pending_config = store.stage_config(&config)?;
     store::sync(&system)?;
     if !store.paths.recycle().try_exists()? {
         fs::create_dir(store.paths.recycle())?;
     }
-    service::load_index(&store)?;
+    service::initialize_index(&store, &live)?;
     store::rename(&pending_config, &store.paths.config())?;
     println!("Storage initialized");
     Ok(())

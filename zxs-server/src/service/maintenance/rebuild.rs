@@ -3,13 +3,16 @@ use std::collections::HashSet;
 use crate::{
     domain::{Pending, Result, invalid},
     store::{
-        Store,
+        Store, Tree,
         db::{self, Db},
     },
 };
 
-pub(in crate::service) fn build_index(store: &Store, pending: &[Pending]) -> Result<Db> {
-    let live = store.live_tree()?;
+pub(in crate::service) fn build_index(
+    store: &Store,
+    live: &Tree,
+    pending: &[Pending],
+) -> Result<Db> {
     let archives = store.recycle_paths(pending)?;
     let db = Db::new()?;
     db.write(|tx| {

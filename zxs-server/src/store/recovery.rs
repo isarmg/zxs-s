@@ -2,6 +2,7 @@ mod recycling;
 #[cfg(test)]
 mod tests;
 mod tree;
+pub(crate) use tree::Tree;
 
 use std::{
     ffi::OsStr,

@@ -25,7 +25,7 @@ use crate::{
         sort_tags,
     },
     store::{
-        Config, StageGuard, Store,
+        Config, StageGuard, Store, Tree,
         db::{self, Db},
     },
 };
@@ -218,10 +218,15 @@ fn new_container_id() -> Result<ContainerId> {
     ContainerId::parse(hex(bytes))
 }
 
+pub fn initialize_index(store: &Store, tree: &Tree) -> Result<()> {
+    store.prepare()?;
+    maintenance::build_index(store, tree, &[]).map(drop)
+}
+
 pub fn load_index(store: &Store) -> Result<Db> {
     store.prepare()?;
     let pending = publication::recover(store)?;
-    let db = maintenance::build_index(store, &pending)?;
+    let db = maintenance::build_index(store, &store.live_tree()?, &pending)?;
     store.clean_stages()?;
     Ok(db)
 }
