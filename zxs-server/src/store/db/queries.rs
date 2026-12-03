@@ -12,7 +12,7 @@ use crate::domain::{
 
 impl Db {
     pub fn container(&self, id: &ContainerId) -> Result<Option<Container>> {
-        rows::container(&*self.read()?, id)
+        rows::container(&*self.lock()?, id)
     }
 
     pub fn payload(
@@ -20,19 +20,18 @@ impl Db {
         id: &ContainerId,
         version: VersionNum,
     ) -> Result<(FolderPath, FileName, Version)> {
-        let read = self.read()?;
+        let read = self.lock()?;
         let parameters = params![id.as_str(), version.get()];
         rows::one(&read, FIND_PAYLOAD, parameters, rows::payload)?
             .ok_or(Error::Missing("container not found"))
     }
 
     pub fn detail(&self, id: &ContainerId) -> Result<Option<Detail>> {
-        let read = self.read()?;
-        let tx = read.unchecked_transaction()?;
-        let Some(container) = rows::container(&tx, id)? else {
+        let read = self.lock()?;
+        let Some(container) = rows::container(&read, id)? else {
             return Ok(None);
         };
-        let versions = rows::versions(&tx, id)?;
+        let versions = rows::versions(&read, id)?;
         Ok(Some(Detail {
             container,
             versions,
@@ -40,7 +39,7 @@ impl Db {
     }
 
     pub fn first_version(&self, id: &ContainerId) -> Result<VersionNum> {
-        let read = self.read()?;
+        let read = self.lock()?;
         let first = read
             .prepare_cached("SELECT min(version) FROM versions WHERE id=?1")?
             .query_row([id.as_str()], |row| row.get(0))?;
@@ -48,12 +47,12 @@ impl Db {
     }
 
     pub fn recycled(&self, id: &RecycleId) -> Result<Recycled> {
-        rows::one(&*self.read()?, FIND_RECYCLED, [id.as_str()], rows::recycled)?
+        rows::one(&*self.lock()?, FIND_RECYCLED, [id.as_str()], rows::recycled)?
             .ok_or(Error::Missing("recycle entry not found"))
     }
 
     pub fn require_recycle(&self, id: &RecycleId) -> Result<()> {
-        self.read()?
+        self.lock()?
             .prepare_cached("SELECT 1 FROM recycle_bin WHERE id=?1")?
             .exists([id.as_str()])?
             .then_some(())
@@ -92,7 +91,7 @@ impl Db {
             ":desc_start": first,
             ":desc_end": end,
         ];
-        let read = self.read()?;
+        let read = self.lock()?;
         let sql = container_listing(&read, filter, limit)?;
         let (containers, more) = rows::many(&read, sql, parameters, limit, rows::container_row)?;
         let next_cursor = containers
@@ -128,7 +127,7 @@ impl Db {
             return Err(invalid("lookup accepts at most 100 container ids"));
         }
         let encoded = serde_json::to_string(&ids)?;
-        let read = self.read()?;
+        let read = self.lock()?;
         let containers = rows::all(&read, LOOKUP_CONTAINERS, [encoded], rows::container_row)?;
         Ok(ContainerPage {
             containers,
@@ -137,7 +136,7 @@ impl Db {
     }
 
     pub fn folders(&self, parent: &FolderPath, recursive: bool) -> Result<FolderPage> {
-        let read = self.read()?;
+        let read = self.lock()?;
         let tx = read.unchecked_transaction()?;
         paths::require_folder(&tx, parent)?;
         let key = parent.as_str();
@@ -166,7 +165,7 @@ impl Db {
         };
         let parameters = params![at, id, read_limit];
         let (entries, more) = rows::many(
-            &*self.read()?,
+            &*self.lock()?,
             LIST_RECYCLED,
             parameters,
             limit,
@@ -184,11 +183,11 @@ impl Db {
     }
 
     pub fn check_new_folder(&self, folder: &FolderPath) -> Result<()> {
-        paths::folder_target(&*self.read()?, folder, None)
+        paths::folder_target(&*self.lock()?, folder, None)
     }
 
     pub fn has_folder(&self, folder: &FolderPath) -> Result<bool> {
-        paths::folder_exists(&*self.read()?, folder)
+        paths::folder_exists(&*self.lock()?, folder)
     }
 }
 

@@ -2,7 +2,6 @@ mod recycling;
 #[cfg(test)]
 mod tests;
 mod tree;
-pub(crate) use tree::Tree;
 
 use std::{
     ffi::OsStr,
@@ -126,7 +125,7 @@ impl Store {
     }
 
     pub fn clean_stages(&self) -> Result<()> {
-        // Keep detached prune versions until the rebuilt index and marker removal are durable.
+        // Keep detached prune versions until the storage scan succeeds and marker removal is durable.
         let inflight = self.paths.inflight();
         let markers = entries(&inflight)?;
         if !markers.is_empty() {

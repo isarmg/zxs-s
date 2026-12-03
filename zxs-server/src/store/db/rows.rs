@@ -1,5 +1,3 @@
-use std::{path::Path, time::Duration};
-
 use rusqlite::{Connection, Params, Row, types::ValueRef};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -137,19 +135,4 @@ pub(super) fn container_row(row: &Row<'_>) -> Result<Container> {
         created_at: metadata.created_at,
         updated_at: metadata.updated_at,
     })
-}
-
-pub(super) fn open(path: &Path, setup: &str) -> Result<Connection> {
-    let connection = Connection::open(path)?;
-    connection.busy_timeout(Duration::from_secs(5))?;
-    connection.execute_batch(setup)?;
-    Ok(connection)
-}
-
-pub(super) fn index_empty(connection: &Connection) -> Result<bool> {
-    Ok(connection.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='containers')",
-        [],
-        |row| row.get(0),
-    )?)
 }

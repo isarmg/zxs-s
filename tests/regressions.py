@@ -430,15 +430,9 @@ def missing_history(t):
     hidden = t.root / "v1"
     original.rename(hidden)
     t.stop()
-    for command in ("verify", "rebuild-index"):
-        t.local(SERVER, ["--data-dir", t.data, command], expected=1)
-    index = t.data / ".zxs/index.sqlite"
-    saved_index = t.root / "previous.sqlite"
-    index.rename(saved_index)
-    # With no independent index, a complete history starting at v2 is a valid pruned container.
+    # A complete history starting at v2 is a valid pruned container.
     assert "Verified" in t.offline("verify")
-    assert "Index rebuilt" in t.offline("rebuild-index")
-    saved_index.replace(index)
+    assert "Index rebuilt in memory" in t.offline("rebuild-index")
     hidden.rename(original)
     t.start()
     t.login_session()
@@ -456,12 +450,6 @@ def missing_history(t):
     t.stop()
     for command in ("verify", "rebuild-index"):
         t.local(SERVER, ["--data-dir", t.data, command], expected=1)
-    index = t.data / ".zxs/index.sqlite"
-    saved_index = t.root / "previous.sqlite"
-    index.rename(saved_index)
-    for command in ("verify", "rebuild-index"):
-        t.local(SERVER, ["--data-dir", t.data, command], expected=1)
-    saved_index.replace(index)
     manifest.write_bytes(record)
     archived_first = archive / name / "v000001"
     hidden_archived = archive / "v1.saved"

@@ -1,31 +1,44 @@
+use std::collections::HashSet;
+
 use crate::{
-    domain::Result,
+    domain::{Pending, Result, invalid},
     store::{
         Store,
         db::{self, Db},
     },
 };
 
-pub(in crate::service) fn rebuild(
-    store: &Store,
-    db: &Db,
-    live: &crate::store::Tree,
-    indexed: bool,
-    dirty: &[crate::domain::Pending],
-) -> Result<()> {
-    let archives = store.recycle_paths(dirty)?;
-    db.rebuild(indexed.then_some((store, dirty)), |tx| {
+pub(in crate::service) fn build_index(store: &Store, pending: &[Pending]) -> Result<Db> {
+    let live = store.live_tree()?;
+    let archives = store.recycle_paths(pending)?;
+    let db = Db::new()?;
+    db.write(|tx| {
+        let mut ids = HashSet::new();
         for folder in &live.folders {
             db::put_folder(tx, folder)?;
         }
         for path in &live.containers {
-            db::put_detail(tx, &store.snapshot(path)?)?;
+            let detail = store.snapshot(path)?;
+            if !ids.insert(detail.container.id.clone()) {
+                return Err(invalid(format!(
+                    "duplicate container ID at {}",
+                    path.display()
+                )));
+            }
+            db::put_detail(tx, &detail)?;
         }
         for path in &archives {
             let (entry, versions) = store.archive_snapshot(path)?;
+            if !ids.insert(entry.container.id.clone()) {
+                return Err(invalid(format!(
+                    "duplicate container ID at {}",
+                    path.display()
+                )));
+            }
             db::put_recycle(tx, &entry)?;
             db::put_versions(tx, &entry.container.id, &versions)?;
         }
         Ok(())
-    })
+    })?;
+    Ok(db)
 }

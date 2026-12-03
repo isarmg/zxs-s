@@ -83,12 +83,12 @@ fn run(args: &Args) -> Result<()> {
         .map_err(|error| Error::Config(error.to_string()))?;
     match &args.command {
         Command::Serve { listen } => {
-            return run_online(State::open(store, config, lock, false)?, *listen, threads);
+            return run_online(State::open(store, config, lock)?, *listen, threads);
         }
         Command::Verify => println!("Verified {} versions", service::verify(&store)?),
         Command::RebuildIndex => {
-            service::open_index(&store, true)?;
-            println!("Index rebuilt");
+            service::load_index(&store)?;
+            println!("Index rebuilt in memory");
         }
         Command::Init | Command::ResetPassword => unreachable!(),
     }
@@ -138,9 +138,6 @@ fn init(data: &Path) -> Result<()> {
                 store.require_directory(&entry.path())?;
                 true
             }
-            Some(
-                "index.sqlite" | "index.sqlite-wal" | "index.sqlite-shm" | "index.sqlite-journal",
-            ) if resuming => entry.file_type()?.is_file(),
             Some("recycle" | "inflight" | "staging") if resuming => {
                 store.require_directory(&entry.path())?;
                 fs::read_dir(entry.path())?.next().transpose()?.is_none()
@@ -157,13 +154,12 @@ fn init(data: &Path) -> Result<()> {
         listen: SocketAddr::from(([0, 0, 0, 0], 7738)),
         password_hash: service::password_hash(&password()?)?,
     };
-    let live = store.live_tree()?;
     let pending_config = store.stage_config(&config)?;
     store::sync(&system)?;
     if !store.paths.recycle().try_exists()? {
         fs::create_dir(store.paths.recycle())?;
     }
-    service::initialize_index(&store, &live)?;
+    service::load_index(&store)?;
     store::rename(&pending_config, &store.paths.config())?;
     println!("Storage initialized");
     Ok(())

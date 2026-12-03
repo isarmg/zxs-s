@@ -531,9 +531,7 @@ def recovery(t, cid):
     assert not (t.data / "disk1/crash.bin").exists()
     t.stop(crash=True)
     broken.close()
-    (t.data / ".zxs/index.sqlite").unlink()
-    for suffix in ("-wal", "-shm"):
-        (t.data / f".zxs/index.sqlite{suffix}").unlink(missing_ok=True)
+    assert not list((t.data / ".zxs").glob("index.sqlite*"))
     t.start()
     t.http("GET", f"/containers/{cid}", 401)
     t.login_session()
@@ -572,9 +570,11 @@ def recovery(t, cid):
         t.local(SERVER, ["--data-dir", t.data, command], expected=1)
     historical.chmod(0o444)
     latest = metadata.parent / "v000005"
-    held = latest.rename(t.root / "held-v5")
+    middle = metadata.parent / "v000004"
+    held = middle.rename(t.root / "held-v4")
     t.local(SERVER, ["--data-dir", t.data, "rebuild-index"], expected=1)
-    held.rename(latest)
+    assert latest.is_dir()
+    held.rename(middle)
     assert "Verified" in t.offline("verify")
     t.start()
     t.login_session()
@@ -1090,10 +1090,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="zxs-smoke-") as root:
         t = Test(Path(root))
         t.offline("init")
-        with open_database(t.data / ".zxs/index.sqlite") as db:
-            assert {name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")} == {
-                "folders", "containers", "versions", "tags", "recycle_bin",
-            }
+        assert not list((t.data / ".zxs").glob("index.sqlite*"))
         imported = t.root / "seed-client"
         folder = imported / "disk1/导入"
         folder.mkdir(parents=True)

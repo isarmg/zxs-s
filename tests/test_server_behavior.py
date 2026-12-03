@@ -2,18 +2,17 @@
 
 from base64 import urlsafe_b64encode
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 import json
 from shutil import copyfile, copytree
 import socket
-import sqlite3
 import subprocess
 from threading import Barrier
 from time import monotonic, sleep, time
 from urllib.parse import unquote, urlencode
 
 from behavior_support import ServerCase
-from smoke import EMPTY_HASH, PASSWORD, SERVER, context_connection, open_database, upload_headers
+from smoke import EMPTY_HASH, PASSWORD, SERVER, context_connection, upload_headers
 
 
 class ServerBehavior(ServerCase):
@@ -130,7 +129,7 @@ class ServerBehavior(ServerCase):
         saved = self.create("/disk1", "session.txt", b"first session still works")["container"]
         self.assertEqual(self.listing()["containers"], [saved])
 
-    def test_password_reset_does_not_scan_or_change_the_index(self):
+    def test_password_reset_does_not_require_scanning_history(self):
         t = self.zxs
         saved = self.create("/disk1", "history.txt", b"original")["container"]
         t.local(SERVER, ["--data-dir", t.data, "reset-password"], expected=1)
@@ -138,11 +137,8 @@ class ServerBehavior(ServerCase):
         version = t.path(saved) / "v000001"
         hidden = t.root / "history-copy"
         version.rename(hidden)
-        index = t.data / ".zxs/index.sqlite"
-        previous = index.read_bytes()
         t.env["ZXS_PASSWORD"] = "new-test-password"
         self.assertIn("Password reset", t.offline("reset-password"))
-        self.assertEqual(index.read_bytes(), previous)
         self.assertTrue(hidden.is_dir())
         hidden.rename(version)
         t.start()
@@ -754,16 +750,15 @@ class ServerBehavior(ServerCase):
         t = self.zxs
         source = "/disk1/Photos"
         container = self.create(source + "/Album", "image.jpg", b"original")["container"]
-        with open_database(t.data / ".zxs/index.sqlite") as index:
-            version = index.execute("PRAGMA data_version").fetchone()
-            self.assertEqual(t.http("PATCH", "/folders", 200, {"from": source, "to": source})[0],
-                             {"folder": source})
-            self.assertEqual(index.execute("PRAGMA data_version").fetchone(), version)
-            missing = source + "/missing"
-            t.http("PATCH", "/folders", 404, {"from": missing, "to": missing})
-            target = "/disk1/photos"
-            t.http("PATCH", "/folders", 404, {"from": target, "to": target})
-            self.assertEqual(index.execute("PRAGMA data_version").fetchone(), version)
+        before = self.detail(container["container_id"])
+        self.assertEqual(t.http("PATCH", "/folders", 200, {"from": source, "to": source})[0],
+                         {"folder": source})
+        missing = source + "/missing"
+        t.http("PATCH", "/folders", 404, {"from": missing, "to": missing})
+        target = "/disk1/photos"
+        t.http("PATCH", "/folders", 404, {"from": target, "to": target})
+        self.assertEqual(self.detail(container["container_id"]), before)
+        self.assertEqual(list((t.data / ".zxs/inflight").iterdir()), [])
         t.http("PATCH", "/folders", 200, {"from": source, "to": target})
         self.assertEqual(self.detail(container["container_id"])["container"]["folder"], target + "/Album")
         self.assertEqual((t.data / "disk1/photos/Album/image.jpg/v000001/image.jpg").read_bytes(), b"original")
@@ -1200,7 +1195,7 @@ class ServerBehavior(ServerCase):
             manifest.write_bytes(original)
         t.http("POST", url + "/restore", 200, {"folder": "/disk2"})
 
-    def test_restore_moves_the_directory_and_offline_verify_checks_its_indexed_hash(self):
+    def test_restarted_index_uses_version_metadata_from_the_restored_directory(self):
         t = self.zxs
         name = "note.txt"
         source = self.create("/disk1", name, b"saved")["container"]
@@ -1215,7 +1210,12 @@ class ServerBehavior(ServerCase):
         self.assertEqual((moved / name).read_bytes(), b"other")
         self.assertEqual(restored["latest_blake3"], source["latest_blake3"])
         t.stop()
-        t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
+        self.assertIn("Verified 2 versions", t.offline("verify"))
+        t.start()
+        t.login_session()
+        rebuilt = self.detail(source["container_id"])["container"]
+        self.assertEqual(rebuilt["latest_blake3"], other["latest_blake3"])
+        t.stop()
         moved.rename(t.root / "other-version")
         saved.rename(moved)
         self.assertIn("Verified", t.offline("verify"))
@@ -1331,7 +1331,7 @@ class ServerBehavior(ServerCase):
         self.assertEqual(self.detail(cid)["versions"], [first["version"], second])
         self.assertEqual(t.http("GET", f"/containers/{cid}/versions/2/payload", 200)[0], b"second")
 
-    def test_clean_startup_uses_the_index_but_offline_verify_reads_the_disk(self):
+    def test_clean_startup_rebuilds_from_disk_and_rejects_broken_metadata(self):
         t = self.zxs
         original = self.create("/disk1/Source", "work.txt", b"still here")["container"]
         t.stop()
@@ -1340,9 +1340,8 @@ class ServerBehavior(ServerCase):
         saved = metadata.read_bytes()
         metadata.write_text("incomplete metadata")
         try:
-            t.start()
-            t.login_session()
-            self.assertEqual(self.listing()["containers"], [original])
+            with self.assertRaisesRegex(AssertionError, "JSON|expected"):
+                t.start()
             t.stop()
             t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
             self.assertEqual(metadata.read_text(), "incomplete metadata")
@@ -1350,6 +1349,9 @@ class ServerBehavior(ServerCase):
             t.stop()
             metadata.write_bytes(saved)
         self.assertIn("Verified 1 versions", t.offline("verify"))
+        t.start()
+        t.login_session()
+        self.assertEqual(self.listing()["containers"], [original])
 
     def test_legacy_transaction_refuses_recovery_without_erasing_the_staged_tree(self):
         t = self.zxs
@@ -1475,39 +1477,27 @@ class ServerBehavior(ServerCase):
         (path / "v000002").rmdir()
         self.assertEqual(self.append(cid, 1, b"new")["version"]["version"], 2)
 
-    def test_mismatched_index_version_number_cannot_serve_another_revision(self):
+    def test_mismatched_disk_version_number_prevents_startup(self):
         t = self.zxs
         first = self.create("/disk1", "revision.txt", b"first")
         cid = first["container"]["container_id"]
         self.append(cid, 1, b"second")
         detail = self.detail(cid)
-        route = f"/containers/{cid}"
         path = t.path(first["container"])
-        index = t.data / ".zxs/index.sqlite"
+        metadata = path / "v000001/.zxs"
+        original = metadata.read_bytes()
         t.stop()
-        with open_database(index) as db:
-            original, wrong = [row[0] for row in db.execute(
-                "SELECT data FROM versions WHERE id=? ORDER BY version", (cid,))]
-            db.execute("UPDATE versions SET data=? WHERE id=? AND version=1", (wrong, cid))
-        t.start()
-        t.login_session()
-        bad, _ = t.http("GET", route + "/versions/1/payload", 500)
-        self.assertEqual(bad["code"], "internal")
-        self.assertEqual(t.http("HEAD", route + "/versions/1/payload", 500)[0], b"")
-        self.assertEqual(t.http("GET", route, 500)[0]["code"], "internal")
-        self.assertEqual(t.http("GET", route + "/versions/2/payload", 200)[0], b"second")
-        self.assertEqual(t.http("GET", route + "/versions/3/payload", 404)[0]["message"], "version not found")
-        self.assertEqual((path / "v000001/revision.txt").read_bytes(), b"first")
-        self.assertEqual((path / "v000002/revision.txt").read_bytes(), b"second")
-        t.stop()
-        with open_database(index) as db:
-            self.assertEqual(db.execute("SELECT data FROM versions WHERE id=? AND version=1", (cid,)).fetchone(),
-                             (wrong,))
-            db.execute("UPDATE versions SET data=? WHERE id=? AND version=1", (original, cid))
+        metadata.write_bytes((path / "v000002/.zxs").read_bytes())
+        try:
+            with self.assertRaisesRegex(AssertionError, "invalid version metadata"):
+                t.start()
+        finally:
+            t.stop()
+            metadata.write_bytes(original)
         t.start()
         t.login_session()
         self.assertEqual(self.detail(cid), detail)
-        self.assertEqual(t.http("GET", route + "/versions/1/payload", 200)[0], b"first")
+        self.assertEqual(t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0], b"first")
 
     def test_failed_pointer_write_removes_partial_staging_before_journaling(self):
         from functools import partial
@@ -1578,12 +1568,10 @@ class ServerBehavior(ServerCase):
         self.assertIn("Index rebuilt", t.offline("rebuild-index"))
         self.assertIn("Verified 2 versions", t.offline("verify"))
 
-    def test_removed_import_leaves_the_index_and_pending_recovery_untouched(self):
+    def test_removed_import_leaves_pending_recovery_untouched(self):
         t = self.zxs
         original = self.create("/disk1", "original.txt", b"keep original")["container"]
         t.stop()
-        index = t.data / ".zxs/index.sqlite"
-        saved_index = index.read_bytes()
         dirty = t.mark_dirty()
         recorded = dirty.read_bytes()
         pending = t.data / "disk1/Pending"
@@ -1598,7 +1586,6 @@ class ServerBehavior(ServerCase):
         )
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("unrecognized subcommand 'import'", result.stderr)
-        self.assertEqual(index.read_bytes(), saved_index)
         self.assertEqual(dirty.read_bytes(), recorded)
         self.assertTrue(pending.is_dir())
         self.assertFalse((t.data / "disk1/Imported").exists())
@@ -1721,50 +1708,49 @@ class ServerBehavior(ServerCase):
         t.http("GET", f"/containers/{cid}/versions/1/payload", 404)
         self.assertEqual(t.http("GET", f"/containers/{cid}/versions/2/payload", 200)[0], b"keep these bytes")
 
-    def test_verify_treats_an_uninitialized_index_as_missing(self):
+    def test_restart_and_offline_commands_do_not_create_an_index_file(self):
         t = self.zxs
         first = self.create("/disk1/docs", "first.txt", b"first")["container"]
-        self.create("/disk2/docs", "second.txt", b"second")
+        other = self.create("/disk2/docs", "second.txt", b"second")["container"]
+        archived = t.http("DELETE", f"/containers/{other['container_id']}", 200)[0]
+        t.make_folders("/disk2/empty")
+        t.stop(crash=True)
+
+        def check_no_db():
+            self.assertEqual(list((t.data / ".zxs").glob("index.sqlite*")), [])
+
+        check_no_db()
+        self.assertIn("Verified 2 versions", t.offline("verify"))
+        self.assertIn("Index rebuilt in memory", t.offline("rebuild-index"))
+        check_no_db()
+        t.start()
+        t.login_session()
+        self.assertEqual(self.listing()["containers"], [first])
+        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [archived])
+        self.assertIn({"folder": "/disk2/empty"}, t.http("GET", "/folders?folder=/disk2", 200)[0]["folders"])
+        check_no_db()
         t.stop()
+        check_no_db()
 
-        index = t.data / ".zxs/index.sqlite"
-        index.rename(t.root / "old-index.sqlite")
-        self.assertIn("Verified 2 versions", t.offline("verify"))
-        index.write_bytes(b"not a SQLite index")
-        t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
-        index.unlink()
-        with closing(sqlite3.connect(index)) as database:
-            self.assertEqual(database.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
-            self.assertEqual(database.execute("SELECT name FROM sqlite_schema").fetchall(), [])
-        empty_index = index.read_bytes()
-        self.assertIn("Verified 2 versions", t.offline("verify"))
-        self.assertEqual(index.read_bytes(), empty_index)
-        self.assertIn("Index rebuilt", t.offline("rebuild-index"))
-
-        t.path(first).rename(t.root / "missing-container")
-        t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
-
-    def test_failed_startup_rebuild_preserves_history_and_disk_snapshot(self):
+    def test_failed_startup_leaves_pending_recovery_and_healthy_history_intact(self):
         t = self.zxs
         saved = self.create("/disk1/文档", "Note.txt", b"live", tags=("kept",))
+        damaged = self.create("/disk2", "incomplete.txt", b"incomplete fixture")["container"]
         container = saved["container"]
         cid = container["container_id"]
         t.stop()
-        index = t.data / ".zxs/index.sqlite"
-        t.mark_dirty("/disk2/pending")
-        original = t.path(container)
-        hidden = t.root / "missing"
-        original.rename(hidden)
-        with self.assertRaisesRegex(AssertionError, "storage history is incomplete"):
+        marker = t.mark_dirty("/disk2/pending")
+        broken = t.path(damaged) / "v000001/incomplete.txt"
+        held = broken.rename(t.root / "held")
+        with self.assertRaisesRegex(AssertionError, "incomplete.txt/v000001"):
             t.start()
         t.stop()
-        with open_database(index) as db:
-            self.assertEqual(db.execute("SELECT folder FROM containers WHERE id=?", (cid,)).fetchone(),
-                             (container["folder"],))
-            self.assertEqual(db.execute("SELECT version FROM versions WHERE id=?", (cid,)).fetchall(), [(1,)])
-        hidden.rename(original)
+        self.assertTrue(marker.exists())
+        self.assertEqual((t.path(container) / "v000001/Note.txt").read_bytes(), b"live")
+        held.rename(broken)
         t.start()
         t.login_session()
+        self.assertFalse(marker.exists())
         self.assertEqual(self.detail(cid), {"container": container, "versions": [saved["version"]]})
         self.assertEqual(self.listing(tag="kept")["containers"], [container])
 
@@ -1776,16 +1762,8 @@ class ServerBehavior(ServerCase):
         versions = [first["version"], latest["version"]]
         other = self.create("/disk1", "archived.txt")["container"]
         archived = t.http("DELETE", f"/containers/{other['container_id']}", 200)[0]
-        index = t.data / ".zxs/index.sqlite"
         self.assertEqual(self.detail(cid), {"container": latest["container"], "versions": versions})
         self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [archived])
-        with open_database(index) as db:
-            self.assertEqual([r[1] for r in db.execute("PRAGMA table_info(folders)")], ["path", "parent_key"])
-            self.assertEqual([(r[1], r[6]) for r in db.execute("PRAGMA table_xinfo(containers)")],
-                             [("id", 0), ("folder", 0), ("name", 0), ("path_key", 2),
-                              ("latest_blake3", 0), ("data", 0)])
-            data, = db.execute("SELECT data FROM containers WHERE id=?", (cid,)).fetchone()
-            self.assertNotIn("container_id", json.loads(data))
         t.http("PATCH", f"/containers/{cid}", 200, {"expected_path": "/disk1/Work/history.txt", "folder": "/disk2"})
         moved, = self.listing(folder="/disk2", recursive="true", tag="project")["containers"]
         new_id = moved["container_id"]
@@ -1793,90 +1771,18 @@ class ServerBehavior(ServerCase):
         self.assertEqual(self.listing(ids=cid)["containers"], [moved])
         self.assertEqual(self.detail(new_id), {"container": moved, "versions": versions})
         self.assertEqual(json.loads((t.path(moved) / ".zxs").read_bytes())["container_id"], new_id)
-        with open_database(index) as db:
-            data, = db.execute("SELECT data FROM containers WHERE id=?", (new_id,)).fetchone()
-            self.assertNotIn("container_id", json.loads(data))
 
-    def test_rebuild_keeps_the_previous_index_when_online_history_moves_on_disk(self):
+    def test_restart_indexes_an_offline_rename_and_empty_folder(self):
         t = self.zxs
         live = self.create("/disk1/folder", "Note.txt", b"live")["container"]
-        discarded = self.create("/disk2", "Discarded.txt", b"archived")["container"]
-        entry = t.http("DELETE", f"/containers/{discarded['container_id']}", 200)[0]
         t.stop()
-
-        container = t.path(live)
-        archive = t.archived(entry)
-        index = t.data / ".zxs/index.sqlite"
-        previous = index.read_bytes()
-        for source, target in (
-            (container, container.with_name("note.txt")),
-            (archive, t.root / archive.name),
-        ):
-            with self.subTest(source=source.name):
-                source.rename(target)
-                t.local(SERVER, ["--data-dir", t.data, "rebuild-index"], expected=1)
-                self.assertEqual(index.read_bytes(), previous)
-                target.rename(source)
-
-        duplicate = container.with_name("Other.txt")
-        copytree(container, duplicate)
-        t.local(SERVER, ["--data-dir", t.data, "rebuild-index"], expected=1)
-        self.assertEqual(index.read_bytes(), previous)
-        duplicate.rename(t.root / "Duplicate.txt")
-
-        self.assertIn("Index rebuilt", t.offline("rebuild-index"))
+        location = t.path(live)
+        location.rename(location.with_name("Moved.txt"))
+        (t.data / "disk2/new-empty").mkdir()
         t.start()
         t.login_session()
-        self.assertEqual(self.listing()["containers"], [live])
-        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [entry])
-
-    def test_verify_and_rebuild_reject_a_stale_disk_with_another_container_at_the_same_path(self):
-        t = self.zxs
-        folder, name = "/disk2/docs", "note.txt"
-        previous = self.create(folder, name, b"previous occupant")["container"]
-        previous_id = previous["container_id"]
-        self.append(previous_id, 1, b"previous update")
-        t.stop()
-        disk = t.data / "disk2"
-        snapshot = t.root / "older-disk2"
-        copytree(disk, snapshot)
-        t.start()
-        t.login_session()
-
-        t.make_folders("/disk1/Archive")
-        t.http("PATCH", f"/containers/{previous_id}", 200,
-               {"expected_path": f"{folder}/{name}", "folder": "/disk1/Archive", "name": "earlier.txt"})
-        current = self.create("/disk1/docs", "working.txt", b"current occupant")["container"]
-        current_id = current["container_id"]
-        latest = self.append(current_id, 1, b"current update")["version"]
-        archived = t.http("DELETE", f"/containers/{current_id}", 200)[0]
-        t.stop()
-        t.start()
-        t.login_session()
-        rid = archived["recycle"]["recycle_id"]
-        restored = t.http("POST", f"/recycle/{rid}/restore", 200, {"folder": folder, "name": name})[0]
-        new_id = restored["container_id"]
-        self.assertEqual(new_id, current_id)
-        t.stop()
-        self.assertIn("Verified 4 versions", t.offline("verify"))
-        self.assertIn("Index rebuilt", t.offline("rebuild-index"))
-
-        present_disk = disk.rename(t.root / "current-disk2")
-        snapshot.rename(disk)
-        index = t.data / ".zxs/index.sqlite"
-        previous_index = index.read_bytes()
-        for command in ("verify", "rebuild-index"):
-            with self.subTest(command=command):
-                t.local(SERVER, ["--data-dir", t.data, command], expected=1)
-                self.assertEqual(index.read_bytes(), previous_index)
-
-        disk.rename(snapshot)
-        present_disk.rename(disk)
-        t.start()
-        t.login_session()
-        self.assertEqual(self.detail(new_id)["versions"][-1], latest)
-        self.assertEqual(t.http("GET", f"/containers/{new_id}/versions/2/payload", 200)[0],
-                         b"current update")
+        self.assertEqual(self.listing()["containers"], [live | {"name": "Moved.txt"}])
+        self.assertIn({"folder": "/disk2/new-empty"}, t.http("GET", "/folders?folder=/disk2", 200)[0]["folders"])
 
     def wait_for(self, available, problem):
         deadline = monotonic() + 5

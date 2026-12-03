@@ -12,7 +12,7 @@ const MOVE_CONTAINERS: &str = "UPDATE containers SET folder=?2||substr(folder,le
 
 impl Db {
     pub fn require_parent(&self, parent: &FolderPath) -> Result<()> {
-        require_parent(&*self.read()?, parent)
+        require_parent(&*self.lock()?, parent)
     }
 
     pub fn check_container(
@@ -21,7 +21,7 @@ impl Db {
         except: Option<&ContainerId>,
     ) -> Result<()> {
         let path = folder.child(name)?;
-        container_slot(&*self.read()?, &path, except)
+        container_slot(&*self.lock()?, &path, except)
     }
 
     pub fn check_move_folder(&self, from: &FolderPath, to: &FolderPath) -> Result<()> {
@@ -33,7 +33,7 @@ impl Db {
                 "a folder cannot move into its own subtree".into(),
             ));
         }
-        let conn = self.read()?;
+        let conn = self.lock()?;
         require_folder(&conn, from)?;
         if from == to {
             return Ok(());
@@ -54,7 +54,7 @@ impl Db {
     }
 
     pub fn check_delete_folder(&self, folder: &FolderPath) -> Result<()> {
-        let conn = self.read()?;
+        let conn = self.lock()?;
         require_folder(&conn, folder)?;
         let occupied = conn
             .prepare_cached(FOLDER_OCCUPIED)?

@@ -18,9 +18,6 @@ impl Layout {
     pub fn lock(&self) -> PathBuf {
         self.system().join(".lock")
     }
-    pub fn index(&self) -> PathBuf {
-        self.system().join("index.sqlite")
-    }
     pub fn inflight(&self) -> PathBuf {
         self.system().join("inflight")
     }

@@ -4,7 +4,11 @@ digraph single_disk {
     node [shape=box, style="rounded,filled", color="#6d8192", fillcolor="#f4f7fa",
           fontname="Noto Sans CJK SC", fontsize=12, margin=".18,.11"];
     edge [color="#536777", arrowsize=.7, fontname="Noto Sans CJK SC", fontsize=10];
-    start [shape=oval, label="收到 HTTP 请求"];
+    boot [shape=oval, label="启动服务"];
+    pending [shape=diamond, label="有 .dirty 标记？"];
+    recovery [fillcolor="#fff1df", label="同步文件系统，完成待恢复的裁剪\n处理事务留下的空回收目录"];
+    scan [label="扫描正式目录和回收站\n建立内存 SQLite 索引并清理暂存"];
+    start [shape=oval, label="开始监听并接收 HTTP 请求"];
     session [shape=diamond, label="登录请求？"];
     login [label="POST /sessions\n验证口令并签发会话"];
     auth [shape=diamond, label="会话有效？"];
@@ -13,7 +17,7 @@ digraph single_disk {
     reads [fillcolor="#e8f3ed", label="GET /folders · 目录清单\nGET /containers · 容器查询\nGET /containers/{id} · 版本历史\nGET /recycle · 回收清单"];
     payload [fillcolor="#e8f3ed", label="GET / HEAD …/versions/{v}/payload\n按 ID 和实际路径加锁，从库根打开原件\n核对类型与长度，放锁后返回响应"];
     logout [label="DELETE /sessions/current\n撤销当前会话"];
-    query [shape=parallelogram, label="已提交的 SQLite 快照或文件响应"];
+    query [shape=parallelogram, label="内存 SQLite 查询结果或文件响应"];
     writes [shape=diamond, label="写请求"];
     upload [fillcolor="#e9f2ff", label="POST /containers · 创建首版\nPOST /containers/{id}/versions · 追加\n流式写暂存并校验大小、BLAKE3"];
     metadata [fillcolor="#e9f2ff", label="PATCH /containers/{id} · 改名、移动或修改标签\nPOST /containers/{id}/prune · 裁剪旧版本\nPOST / PATCH / DELETE /folders · 创建、移动、删除空目录"];
@@ -23,10 +27,11 @@ digraph single_disk {
     refused [shape=oval, label="返回错误并释放资源"];
     marker [label="持久化本事务的 .dirty 标记\n裁剪记录容器 ID 与要移除的版本区间"];
     disk [label="更新正式文件并刷盘\n上传、移动、回收、还原通过 rename 发布\n标签替换容器 .zxs，裁剪将旧版移入暂存"];
-    index [label="提交 SQLite 事务，移除 .dirty\n释放资源锁，从 staging 清理退役文件"];
+    index [label="提交内存 SQLite 事务，移除 .dirty\n释放资源锁，从 staging 清理退役文件"];
     ok [shape=oval, label="返回操作回执"];
-    recovery [fillcolor="#fff1df", label="标记已发布时发生故障\n重启后同步文件系统，完成已标记的裁剪\n从正式版本目录重建索引\n校验未涉及的历史，清理暂存和已确认的空归档目录"];
-    start -> session;
+    boot -> pending;
+    pending -> recovery [label="是"]; pending -> scan [label="否"];
+    recovery -> scan -> start -> session;
     session -> login [label="是"]; session -> auth [label="否"];
     login -> ok [style=dashed, constraint=false];
     auth -> reject [label="否"]; auth -> route [label="是"];
@@ -36,5 +41,6 @@ digraph single_disk {
     upload -> locks; metadata -> locks; recycle -> locks;
     locks -> check; check -> refused [label="否"]; check -> marker [label="是"];
     marker -> disk -> index -> ok;
-    disk -> recovery [style=dashed, label="中断"]; index -> recovery [style=dashed];
+    disk -> boot [style=dashed, label="故障后重启", constraint=false];
+    index -> boot [style=dashed, constraint=false];
 }

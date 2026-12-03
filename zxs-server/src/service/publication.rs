@@ -1,27 +1,25 @@
 use std::{io, sync::atomic::Ordering};
 
 use crate::{
-    domain::Error,
+    domain::{Error, Pending},
     store::{discard_stage, discard_temp, remove_file, rename, sync, write_json_file},
 };
 
-use super::{Change, Db, ResourceGuard, Result, State, Store, TxId, db, new_tx_id};
+use super::{Change, ResourceGuard, Result, State, Store, TxId, db, new_tx_id};
 
-pub(super) fn recover(store: &Store, db: &Db, rebuild: bool, indexed: bool) -> Result<()> {
+pub(super) fn recover(store: &Store) -> Result<Vec<Pending>> {
     let pending = store.pending()?;
-    let mut dirty = Vec::new();
     if !pending.is_empty() {
         sync(&store.paths.inflight())?;
         store.sync_filesystem()?;
-        for (tx, operation) in pending {
+    }
+    pending
+        .into_iter()
+        .map(|(tx, operation)| {
             store.resume_prune(&tx, &operation)?;
-            dirty.push(operation);
-        }
-    }
-    if rebuild || !dirty.is_empty() {
-        super::maintenance::rebuild(store, db, &store.live_tree()?, indexed, &dirty)?;
-    }
-    store.clean_stages()
+            Ok(operation)
+        })
+        .collect()
 }
 
 impl State {

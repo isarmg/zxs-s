@@ -1,6 +1,6 @@
 mod rebuild;
 
-pub(super) use rebuild::rebuild;
+pub(super) use rebuild::build_index;
 
 use std::{collections::HashMap, hash::Hash, path::Path};
 
@@ -81,7 +81,6 @@ pub fn verify(store: &Store) -> Result<usize> {
         }
         total += count;
     }
-    crate::store::db::check_indexed_paths(store)?;
     Ok(total)
 }
 

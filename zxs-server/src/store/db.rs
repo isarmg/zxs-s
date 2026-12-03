@@ -1,19 +1,11 @@
 mod paths;
 mod queries;
-mod rebuild;
 mod rows;
 pub use paths::put_folder;
-pub(crate) use rebuild::check_indexed_paths;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    path::Path,
-    sync::{
-        Mutex, MutexGuard,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, Params, Transaction, params};
 
@@ -23,10 +15,7 @@ use crate::domain::{
 };
 use rows::json;
 
-const REBUILD_SCHEMA: &str = "
-DROP VIEW IF EXISTS main.version_locations;
-DROP TABLE IF EXISTS main.versions; DROP TABLE IF EXISTS main.tags; DROP TABLE IF EXISTS main.containers;
-DROP TABLE IF EXISTS main.folders; DROP TABLE IF EXISTS main.recycle_bin;
+const SCHEMA: &str = "
 CREATE TABLE folders(path TEXT PRIMARY KEY, parent_key TEXT NOT NULL) STRICT;
 CREATE INDEX folder_parent ON folders(parent_key,path);
 CREATE TABLE containers(
@@ -45,10 +34,7 @@ CREATE TABLE tags(
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX by_tag ON tags(tag,id);
 CREATE TABLE recycle_bin(id TEXT PRIMARY KEY, recycled_at INTEGER NOT NULL, data TEXT NOT NULL) STRICT;
-CREATE INDEX recycle_time ON recycle_bin(recycled_at DESC,id DESC);
-CREATE VIEW version_locations(id,dir) AS
-    SELECT id,substr(path_key,2) FROM containers UNION ALL
-    SELECT json_extract(data,'$.container_id'),'.zxs/recycle/'||recycled_at||'_'||id||'/'||json_extract(data,'$.name') FROM recycle_bin;";
+CREATE INDEX recycle_time ON recycle_bin(recycled_at DESC,id DESC);";
 
 const FIND_CONTAINER: &str = "SELECT folder,name,latest_blake3,data,id FROM containers WHERE id=?1";
 const FIND_PAYLOAD: &str =
@@ -107,54 +93,33 @@ fn container_listing(read: &Connection, filter: &Filter, limit: usize) -> Result
 }
 
 pub struct Db {
-    writer: Mutex<Connection>,
-    readers: Vec<Mutex<Connection>>,
-    cursor: AtomicUsize,
+    connection: Mutex<Connection>,
 }
 
 impl Db {
-    pub fn open(path: &Path) -> Result<(Self, bool)> {
-        let setup = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;";
-        let writer = rows::open(path, setup)?;
-        let empty = rows::index_empty(&writer)?;
-        let readers = (0..8)
-            .map(|_| rows::open(path, "PRAGMA query_only=ON;").map(Mutex::new))
-            .collect::<Result<_>>()?;
-        Ok((
-            Self {
-                writer: Mutex::new(writer),
-                readers,
-                cursor: AtomicUsize::new(0),
-            },
-            empty,
-        ))
+    pub fn new() -> Result<Self> {
+        let connection = Connection::open_in_memory()?;
+        connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;")?;
+        connection.execute_batch(SCHEMA)?;
+        Ok(Self {
+            connection: Mutex::new(connection),
+        })
     }
 
     pub fn write(&self, change: impl FnOnce(&Transaction<'_>) -> Result<()>) -> Result<()> {
-        let writer = self.writer.lock().map_err(|_| Error::Recovery)?;
-        write_index(&writer, change)
+        write_index(&*self.lock()?, change)
     }
 
-    fn read(&self) -> Result<MutexGuard<'_, Connection>> {
-        let start = self.cursor.fetch_add(1, Ordering::Relaxed) % self.readers.len();
-        self.readers
-            .iter()
-            .cycle()
-            .skip(start)
-            .take(self.readers.len())
-            .find_map(|reader| reader.try_lock().ok())
-            .map_or_else(
-                || self.readers[start].lock().map_err(|_| Error::Recovery),
-                Ok,
-            )
+    fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.connection.lock().map_err(|_| Error::Recovery)
     }
 }
 
 fn write_index(
-    writer: &Connection,
+    connection: &Connection,
     change: impl FnOnce(&Transaction<'_>) -> Result<()>,
 ) -> Result<()> {
-    let tx = writer.unchecked_transaction()?;
+    let tx = connection.unchecked_transaction()?;
     change(&tx)?;
     tx.commit().map_err(Into::into)
 }

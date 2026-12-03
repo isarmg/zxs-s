@@ -152,14 +152,6 @@ impl Store {
         StageGuard::create(self.paths.stage(tx))
     }
 
-    pub fn discard_index(&self) -> Result<()> {
-        let index = self.paths.index();
-        for extension in ["sqlite-wal", "sqlite-shm"] {
-            remove_file(&index.with_extension(extension))?;
-        }
-        remove_file(&index)
-    }
-
     pub(super) fn pointer_temp(&self, tx: &TxId) -> PathBuf {
         self.paths.staging_root().join(format!("{tx}.tmp"))
     }

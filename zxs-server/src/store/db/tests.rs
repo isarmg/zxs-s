@@ -1,23 +1,18 @@
-use std::{sync::mpsc, thread, time::Duration};
-
 use rusqlite::{Connection, StatementStatus, named_params};
 
-use crate::{
-    domain::{
-        Blake3Hash, Change, Container, ContainerId, Error, FileName, Filter, FolderPath, RecycleId,
-        RecycleInfo, Recycled, Result, TagName, VersionNum,
-    },
-    test_support::TestDir,
+use crate::domain::{
+    Blake3Hash, Change, Container, ContainerId, Error, FileName, Filter, FolderPath, RecycleId,
+    RecycleInfo, Recycled, Result, TagName, VersionNum,
 };
 
 use super::{
-    Db, LIST_CONTAINERS, LIST_TAGGED_CONTAINERS, REBUILD_SCHEMA, add_container, apply_change,
+    Db, LIST_CONTAINERS, LIST_TAGGED_CONTAINERS, SCHEMA, add_container, apply_change,
     container_listing,
 };
 
 fn listing_fixture() -> Result<Connection> {
     let connection = Connection::open_in_memory()?;
-    connection.execute_batch(REBUILD_SCHEMA)?;
+    connection.execute_batch(SCHEMA)?;
     connection.execute_batch(
         "WITH RECURSIVE entries(i) AS (
             VALUES(0) UNION ALL SELECT i+1 FROM entries WHERE i<19999
@@ -33,7 +28,7 @@ fn listing_fixture() -> Result<Connection> {
 fn patch_fixture() -> Result<(Connection, Container)> {
     let connection = Connection::open_in_memory()?;
     connection.execute_batch("PRAGMA foreign_keys=ON")?;
-    connection.execute_batch(REBUILD_SCHEMA)?;
+    connection.execute_batch(SCHEMA)?;
     let container = Container {
         id: ContainerId::parse("a".repeat(32))?,
         folder: FolderPath::parse("/disk/work")?,
@@ -191,7 +186,7 @@ fn moved_tree_keeps_unique_paths_and_seeks_by_the_new_prefix() -> Result<()> {
 #[test]
 fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<()> {
     let connection = Connection::open_in_memory()?;
-    connection.execute_batch(REBUILD_SCHEMA)?;
+    connection.execute_batch(SCHEMA)?;
     let tx = connection.unchecked_transaction()?;
     let folder = FolderPath::parse("/disk/Work")?;
     let id = ContainerId::parse("a".repeat(32))?;
@@ -262,6 +257,16 @@ fn recycling_requires_the_exact_source_and_preserves_neighboring_entries() -> Re
         ..container.clone()
     };
     add_container(&tx, &neighbor)?;
+    for (name, event) in [
+        ("insert", "INSERT"),
+        ("delete", "DELETE"),
+        ("update", "UPDATE"),
+    ] {
+        tx.execute_batch(&format!(
+            "CREATE TEMP TRIGGER keep_versions_{name} BEFORE {event} ON versions
+             BEGIN SELECT RAISE(ABORT, 'rewrote versions'); END"
+        ))?;
+    }
     let entry = Recycled {
         recycle: RecycleInfo {
             recycle_id: RecycleId::parse("c".repeat(32))?,
@@ -278,12 +283,20 @@ fn recycling_requires_the_exact_source_and_preserves_neighboring_entries() -> Re
         &tx,
         &Change::Recycle {
             source: container.folder.child(&container.name)?,
-            entry,
+            entry: entry.clone(),
         },
     )?;
     assert!(super::rows::container(&tx, &container.id)?.is_none());
     assert_eq!(super::rows::container(&tx, &neighbor.id)?, Some(neighbor));
     assert!(super::paths::folder_exists(&tx, &container.folder)?);
+    apply_change(
+        &tx,
+        &Change::Restore {
+            entry,
+            container: container.clone(),
+        },
+    )?;
+    assert_eq!(super::rows::container(&tx, &container.id)?, Some(container));
     Ok(())
 }
 
@@ -480,36 +493,29 @@ fn tagged_pages_use_the_tag_index_for_sparse_filters() -> Result<()> {
 }
 
 #[test]
-fn sqlite_waits_for_locks_and_readers_skip_a_busy_slot() -> Result<()> {
-    let directory = TestDir::create()?;
-    let (db, missing) = Db::open(&directory.0.join("index.sqlite"))?;
-    assert!(missing);
-    db.rebuild(None, |_| Ok(()))?;
-    let held = db.readers[0].lock().map_err(|_| Error::Recovery)?;
-    let timeout = thread::scope(|scope| {
-        let (sender, receiver) = mpsc::channel();
-        let db = &db;
-        scope.spawn(move || {
-            let result: Result<u64> = db.read().and_then(|reader| {
-                Ok(reader.pragma_query_value(None, "busy_timeout", |row| row.get(0))?)
-            });
-            let _ = sender.send(result);
-        });
-        let result = receiver.recv_timeout(Duration::from_secs(2));
-        drop(held);
-        result
-    });
-    assert_eq!(timeout.map_err(|_| Error::Recovery)??, 5_000);
+fn each_memory_index_has_an_independent_database() -> Result<()> {
+    let first = Db::new()?;
+    let second = Db::new()?;
+    let folder = FolderPath::parse("/disk")?;
+    first.write(|tx| super::put_folder(tx, &folder))?;
+    assert!(first.has_folder(&folder)?);
+    assert!(!second.has_folder(&folder)?);
+    let db = first.lock()?;
+    let filename: String = db.query_row(
+        "SELECT file FROM pragma_database_list WHERE name='main'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(filename, "");
     Ok(())
 }
 
 #[test]
 fn oversized_catalog_pages_return_a_cursor_for_the_remaining_items() -> Result<()> {
-    let root = TestDir::create()?;
-    let (db, _) = Db::open(&root.0.join("index.sqlite"))?;
+    let db = Db::new()?;
     let folder = FolderPath::parse("/disk")?;
     let hash = Blake3Hash::parse("a".repeat(64))?;
-    db.rebuild(None, |tx| {
+    db.write(|tx| {
         super::put_folder(tx, &folder)?;
         for index in 0..257 {
             let id = format!("{index:032x}");
@@ -562,8 +568,7 @@ fn oversized_catalog_pages_return_a_cursor_for_the_remaining_items() -> Result<(
 
 #[test]
 fn folder_lists_exclude_the_parent_and_similarly_named_neighbors() -> Result<()> {
-    let root = TestDir::create()?;
-    let (db, _) = Db::open(&root.0.join("index.sqlite"))?;
+    let db = Db::new()?;
     let paths = [
         "/",
         "/disk",
@@ -573,7 +578,7 @@ fn folder_lists_exclude_the_parent_and_similarly_named_neighbors() -> Result<()>
         "/disk/a/中/子",
         "/disk/a0",
     ];
-    db.rebuild(None, |tx| {
+    db.write(|tx| {
         for path in paths {
             super::put_folder(tx, &FolderPath::parse(path)?)?;
         }

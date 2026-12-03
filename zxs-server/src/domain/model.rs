@@ -274,7 +274,7 @@ pub enum Change {
     Purge(Recycled),
 }
 
-/// Only these formal entries can differ from the last committed index after a crash.
+/// Incomplete filesystem changes recorded before publication.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Pending {
@@ -317,9 +317,6 @@ impl Change {
 }
 
 impl Pending {
-    pub fn covers(&self, path: &FolderPath) -> bool {
-        matches!(self, Self::Path(root) | Self::Transfer(root, _) if std::path::Path::new(path.as_str()).starts_with(root.as_str()))
-    }
     pub fn covers_archive(&self, id: &RecycleId) -> bool {
         matches!(self, Self::Archive(item) | Self::Transfer(_, item) if item == id)
     }

@@ -66,8 +66,8 @@ fn fixture(store: &Store, c: &Container, last: u32) -> Result<()> {
 fn config() -> Config {
     TestDir::config()
 }
-fn boot(store: &Store, rebuild: bool) -> Result<State> {
-    State::open(store.clone(), config(), store.lock()?, rebuild)
+fn boot(store: &Store) -> Result<State> {
+    State::open(store.clone(), config(), store.lock()?)
 }
 fn atomic_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     let temp = path.with_extension("tmp");
@@ -93,7 +93,7 @@ fn upload_will_not_recreate_an_indexed_directory_missing_from_disk() -> Result<(
     let folder = FolderPath::parse("/disk1/parent/selected")?;
     let physical = store.paths.folder(&folder);
     fs::create_dir_all(&physical)?;
-    let state = boot(&store, false)?;
+    let state = boot(&store)?;
     let intent = UploadIntent::Create(NewContainer {
         folder: folder.clone(),
         name: FileName::parse("note.txt")?,
@@ -174,7 +174,7 @@ fn complete_first_container_is_visible_only_after_publishing_the_whole_tree() ->
             store.apply(&op, &change)?;
         }
         assert_eq!(path.exists(), published);
-        let state = boot(&store, false)?;
+        let state = boot(&store)?;
         assert_eq!(state.detail(&c.id).is_ok(), published);
         if published {
             assert_eq!(store.verify_versions(&path)?, (c.id, 1));
@@ -191,7 +191,7 @@ fn dirty_restart_advances_only_a_complete_contiguous_tail_and_is_idempotent() ->
     let store = r.store()?;
     let c = c(5, "/disk1/docs", "notes.txt")?;
     fixture(&store, &c, 1)?;
-    drop(boot(&store, true)?);
+    drop(boot(&store)?);
     let path = store.paths.container(&c);
     let marker = dirty(&store)?;
     for n in [2, 3] {
@@ -204,7 +204,7 @@ fn dirty_restart_advances_only_a_complete_contiguous_tail_and_is_idempotent() ->
     fs::set_permissions(&replacement, fs::Permissions::from_mode(0o444))?;
     fs::rename(replacement, payload)?;
     for _ in 0..2 {
-        let state = boot(&store, false)?;
+        let state = boot(&store)?;
         let detail = state.detail(&c.id)?;
         assert_eq!(detail.container.latest_version, num(3)?);
         assert_eq!(detail.versions.len(), 3);
@@ -217,10 +217,9 @@ fn dirty_restart_advances_only_a_complete_contiguous_tail_and_is_idempotent() ->
 }
 
 #[test]
-fn dirty_restart_never_fills_a_gap_or_rewinds_a_missing_or_incomplete_head() -> Result<()> {
+fn dirty_restart_rejects_a_gap_or_an_incomplete_version() -> Result<()> {
     for problem in [
         "gap",
-        "missing indexed head",
         "bad size",
         "missing body",
         "bad mode",
@@ -235,10 +234,6 @@ fn dirty_restart_never_fills_a_gap_or_rewinds_a_missing_or_incomplete_head() -> 
         ordinary_version(&dir, &c, if problem == "gap" { 3 } else { 2 })?;
         let payload = dir.join(c.name.as_str());
         match problem {
-            "missing indexed head" => {
-                drop(boot(&store, true)?);
-                fs::remove_dir_all(&dir)?;
-            }
             "bad size" => {
                 fs::remove_file(&payload)?;
                 fs::write(&payload, b"!")?;
@@ -251,7 +246,7 @@ fn dirty_restart_never_fills_a_gap_or_rewinds_a_missing_or_incomplete_head() -> 
         }
         let old = fs::read(Layout::metadata(&path))?;
         let marker = dirty(&store)?;
-        assert!(boot(&store, false).is_err(), "{problem}");
+        assert!(boot(&store).is_err(), "{problem}");
         assert!(marker.exists());
         assert_eq!(fs::read(Layout::metadata(&path))?, old);
     }
@@ -266,7 +261,7 @@ fn prune_intent_finishes_a_partial_detach_without_rewriting_container_metadata()
     c.latest_version = num(3)?;
     fixture(&store, &c, 3)?;
     let path = store.paths.container(&c);
-    drop(boot(&store, true)?);
+    drop(boot(&store)?);
     let op = tx(20)?;
     let retired = store.paths.stage(&op);
     // Interrupt the second detach by temporarily withholding that source directory.
@@ -286,7 +281,7 @@ fn prune_intent_finishes_a_partial_detach_without_rewriting_container_metadata()
     assert_eq!(store.container_meta(&path)?, c.metadata());
     assert!(Layout::version(&retired, num(1)?).is_dir());
     assert!(Layout::version(&path, num(2)?).is_dir());
-    let state = boot(&store, false)?;
+    let state = boot(&store)?;
     let d = state.detail(&c.id)?;
     assert_eq!(
         d.versions.iter().map(|v| v.number).collect::<Vec<_>>(),
@@ -311,7 +306,7 @@ fn unrecognized_markers_preserve_recovery_state() -> Result<()> {
         fs::write(&unexpected, &disk_ids)?;
         let prefix = format!("unexpected transaction file {}", unexpected.display());
         assert!(
-            matches!(boot(&store, false), Err(Error::Invalid(message)) if message.starts_with(&prefix))
+            matches!(boot(&store), Err(Error::Invalid(message)) if message.starts_with(&prefix))
         );
         assert_eq!(fs::read(&unexpected)?, disk_ids);
         assert_eq!(fs::read(&marker)?, disk_ids);
@@ -320,12 +315,12 @@ fn unrecognized_markers_preserve_recovery_state() -> Result<()> {
     }
     let empty = store.dirty_path(&tx(2)?);
     fs::write(&empty, b"[]")?;
-    assert!(boot(&store, true).is_err());
+    assert!(boot(&store).is_err());
     assert_eq!(fs::read(&empty)?, b"[]");
     assert_eq!(fs::read(&marker)?, disk_ids);
     assert!(unpublished.is_dir());
     fs::remove_file(empty)?;
-    drop(boot(&store, false)?);
+    drop(boot(&store)?);
     assert!(!unpublished.exists() && !marker.exists());
     Ok(())
 }
@@ -376,7 +371,7 @@ fn dirty_copies_with_duplicate_ids_are_read_independently_and_rejected() -> Resu
         assert_eq!(detail.container.latest_version, num(3)?);
     }
     assert!(
-        matches!(boot(&store, false), Err(Error::Invalid(msg)) if msg.contains("duplicate container ID"))
+        matches!(boot(&store), Err(Error::Invalid(msg)) if msg.contains("duplicate container ID"))
     );
     assert!(!store.pending()?.is_empty());
     for container in [&a, &b] {
@@ -403,7 +398,7 @@ fn acknowledged_append_survives_both_outcomes_of_an_unflushed_unrelated_rename()
         let b = c(6, "/disk1", "acknowledged")?;
         fixture(&store, &a, 1)?;
         fixture(&store, &b, 1)?;
-        let state = boot(&store, true)?;
+        let state = boot(&store)?;
         let op = tx(1)?;
         let spool = store.stage(&op)?;
         a.latest_version = num(2)?;
@@ -450,7 +445,7 @@ fn acknowledged_append_survives_both_outcomes_of_an_unflushed_unrelated_rename()
         if !keep_rename {
             fs::rename(&formal, &staged)?;
         }
-        let state = boot(&store, false)?;
+        let state = boot(&store)?;
         let recovered = state.detail(&b.id)?;
         assert_eq!(recovered.container, committed.container);
         assert_eq!(recovered.versions.last(), Some(&committed.version));
@@ -471,16 +466,17 @@ fn acknowledged_append_survives_both_outcomes_of_an_unflushed_unrelated_rename()
 }
 
 #[test]
-fn clean_start_uses_index_and_explicit_rebuild_still_validates_storage() -> Result<()> {
+fn clean_start_rebuilds_the_index_from_storage() -> Result<()> {
     let r = TestDir::create()?;
     let store = r.store()?;
     let c = c(1, "/disk1", "notes.txt")?;
     fixture(&store, &c, 1)?;
-    drop(boot(&store, false)?);
+    drop(boot(&store)?);
     let bad = store.paths.data.join("disk1/unmanaged");
     fs::write(&bad, b"corruption")?;
-    assert_eq!(boot(&store, false)?.detail(&c.id)?.versions.len(), 1);
-    assert!(boot(&store, true).is_err());
+    assert!(boot(&store).is_err());
+    fs::remove_file(bad)?;
+    assert_eq!(boot(&store)?.detail(&c.id)?.versions.len(), 1);
     Ok(())
 }
 
@@ -490,7 +486,7 @@ fn path_only_tags_only_and_compare_and_prune_are_distinct_changes() -> Result<()
     let store = r.store()?;
     let c = c(3, "/disk1", "history.zip")?;
     fixture(&store, &c, 4)?;
-    let state = boot(&store, false)?;
+    let state = boot(&store)?;
     let before = state.detail(&c.id)?.container;
     let mixed = Patch {
         expected_path: None,
@@ -560,7 +556,7 @@ fn restart_after_each_recycle_or_restore_rename_recovers_exactly_one_copy() -> R
         let store = dir.store()?;
         let c = c(4, "/", "archive.doc")?;
         fixture(&store, &c, 2)?;
-        let state = boot(&store, true)?;
+        let state = boot(&store)?;
         let detail = state.detail(&c.id)?;
         let live = store.paths.container(&c);
         let inode = fs::metadata(&live)?.ino();
@@ -595,7 +591,7 @@ fn restart_after_each_recycle_or_restore_rename_recovers_exactly_one_copy() -> R
         }
         let archived = step == 1 || step == 2;
         for _ in 0..2 {
-            let recovered = boot(&store, false)?;
+            let recovered = boot(&store)?;
             assert_eq!(inside.exists(), archived);
             assert_eq!(live.exists(), !archived);
             assert_eq!(
@@ -626,7 +622,7 @@ fn only_explicitly_detached_recycle_items_disappear_after_interrupted_purge() ->
     let b = c(5, "/disk1", "B")?;
     fixture(&store, &a, 1)?;
     fixture(&store, &b, 1)?;
-    let state = boot(&store, false)?;
+    let state = boot(&store)?;
     let first = state.recycle(&a.id, None, None)?;
     let second = state.recycle(&b.id, None, None)?;
     drop(state);
@@ -639,7 +635,7 @@ fn only_explicitly_detached_recycle_items_disappear_after_interrupted_purge() ->
     assert!(trash.is_dir());
     assert!(!store.paths.recycled_entry(&first).exists());
     assert!(store.paths.recycled_entry(&second).exists());
-    let state = boot(&store, false)?;
+    let state = boot(&store)?;
     assert!(!trash.exists() && !store.paths.recycled_entry(&first).exists());
     assert!(store.paths.recycled_entry(&second).exists());
     assert!(matches!(
@@ -672,7 +668,7 @@ fn recycle_publication_preserves_an_existing_empty_batch_and_the_source() -> Res
     let store = dir.store()?;
     let c = c(4, "/disk1", "archived.txt")?;
     fixture(&store, &c, 1)?;
-    let expected = boot(&store, false)?.detail(&c.id)?;
+    let expected = boot(&store)?.detail(&c.id)?;
     let entry = crate::domain::Recycled {
         container: (&expected.container).into(),
         recycle: crate::domain::RecycleInfo {
@@ -703,7 +699,7 @@ fn purge_checks_archived_tags_even_if_timestamps_match() -> Result<()> {
     let store = dir.store()?;
     let c = c(4, "/disk1", "A")?;
     fixture(&store, &c, 1)?;
-    let state = boot(&store, false)?;
+    let state = boot(&store)?;
     let mut entry = state.recycle(&c.id, None, None)?;
     entry.container.tags = vec![TagName::parse("stale tag")?];
     assert!(matches!(

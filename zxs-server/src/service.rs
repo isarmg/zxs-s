@@ -51,8 +51,8 @@ pub struct State {
 }
 
 impl State {
-    pub fn open(store: Store, config: Config, lock: File, rebuild: bool) -> Result<Self> {
-        let db = open_index(&store, rebuild)?;
+    pub fn open(store: Store, config: Config, lock: File) -> Result<Self> {
+        let db = load_index(&store)?;
         Ok(Self {
             store,
             db,
@@ -218,88 +218,10 @@ fn new_container_id() -> Result<ContainerId> {
     ContainerId::parse(hex(bytes))
 }
 
-pub fn initialize_index(store: &Store, live: &crate::store::Tree) -> Result<()> {
-    with_index(store, |db, missing| {
-        maintenance::rebuild(store, db, live, !missing, &[])
-    })
-    .map(drop)
-}
-
-pub fn open_index(store: &Store, rebuild: bool) -> Result<Db> {
-    with_index(store, |db, missing| {
-        publication::recover(store, db, rebuild || missing, !missing)
-    })
-}
-
-fn with_index(store: &Store, validate: impl Fn(&Db, bool) -> Result<()>) -> Result<Db> {
+pub fn load_index(store: &Store) -> Result<Db> {
     store.prepare()?;
-    let recover = || {
-        let (db, missing) = Db::open(&store.paths.index())?;
-        validate(&db, missing)?;
-        Ok(db)
-    };
-    match recover() {
-        Err(Error::Index(rusqlite::Error::SqliteFailure(error, _)))
-            if matches!(
-                error.code,
-                rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
-            ) =>
-        {
-            tracing::warn!(%error, "rebuilding corrupt index from disk");
-            store.discard_index()?;
-            recover()
-        }
-        result => result,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{fs, os::unix::fs::FileExt, path::Path};
-
-    use crate::test_support::TestDir;
-
-    use super::{Db, Error, FolderPath, Result, open_index};
-
-    #[test]
-    fn rebuilding_replaces_a_corrupt_disposable_index() -> Result<()> {
-        let root = TestDir::create()?;
-        let store = root.store()?;
-        fs::write(store.paths.index(), b"corrupt index\n".repeat(128))?;
-        assert!(open_index(&store, true)?.has_folder(&FolderPath::parse("/disk1")?)?);
-        Ok(())
-    }
-
-    #[test]
-    fn rebuilding_repairs_corruption_detected_after_opening_the_index() -> Result<()> {
-        let root = TestDir::create()?;
-        let store = root.store()?;
-        let folder = FolderPath::parse("/disk1/example")?;
-        fs::create_dir(store.paths.folder(&folder))?;
-        assert!(open_index(&store, true)?.has_folder(&folder)?);
-
-        let index = store.paths.index();
-        damage_folder_index(&index)?;
-        let (db, _) = Db::open(&index)?;
-        assert!(matches!(db.rebuild(None, |_| Ok(())), Err(Error::Index(_))));
-        drop(db);
-        assert!(open_index(&store, true)?.has_folder(&folder)?);
-        Ok(())
-    }
-
-    fn damage_folder_index(index: &Path) -> Result<()> {
-        let connection = rusqlite::Connection::open(index)?;
-        let page_size: u64 = connection.query_row("PRAGMA page_size", [], |row| row.get(0))?;
-        let page: u64 = connection.query_row(
-            "SELECT rootpage FROM sqlite_schema WHERE name='folder_parent'",
-            [],
-            |row| row.get(0),
-        )?;
-        drop(connection);
-        fs::OpenOptions::new()
-            .write(true)
-            .open(index)?
-            .write_all_at(&[0], (page - 1) * page_size)?;
-        Ok(())
-    }
+    let pending = publication::recover(store)?;
+    let db = maintenance::build_index(store, &pending)?;
+    store.clean_stages()?;
+    Ok(db)
 }
