@@ -53,8 +53,10 @@ pub fn same_volume(left: &Path, right: &Path) -> io::Result<bool> {
     }
     #[cfg(windows)]
     {
-        let volume =
-            |path: &Path| winsafe::GetVolumePathName(native_path(path)?).map_err(windows_error);
+        // Win32 preserves the input's drive or verbatim prefix in the returned mount path.
+        let volume = |path: &Path| {
+            winsafe::GetVolumePathName(native_path(&path.canonicalize()?)?).map_err(windows_error)
+        };
         Ok(volume(left)?.eq_ignore_ascii_case(&volume(right)?))
     }
 }
@@ -67,6 +69,5 @@ fn native_path(path: &Path) -> io::Result<&str> {
 
 #[cfg(windows)]
 fn windows_error(code: winsafe::co::ERROR) -> io::Error {
-    let raw: u32 = code.into();
-    io::Error::from_raw_os_error(i32::from_ne_bytes(raw.to_ne_bytes()))
+    io::Error::from_raw_os_error(u32::from(code).cast_signed())
 }
