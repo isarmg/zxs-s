@@ -28,7 +28,7 @@ def main():
         (data / "readme.txt").write_bytes(b"ordinary contents")
         result = cli("prepare", data, "--bundle", "工程")
         assert cli("scan", data)["status"] == "prepared"
-        assert Path(result["originals"]) == data.resolve() / ".zxs/originals"
+        assert Path(result["originals"]).samefile(data / ".zxs" / "originals")
         assert result["containers"] == 2
         assert (data / "readme.txt" / "v000001" / "readme.txt").read_bytes() == b"ordinary contents"
         assert (data / ".zxs" / "originals" / "工程" / "子目录" / "笔记.txt").read_bytes() == b"nested contents"
