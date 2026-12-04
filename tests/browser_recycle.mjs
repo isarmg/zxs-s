@@ -141,8 +141,9 @@ for (const [moving, title, reconnect] of [
   const release = Promise.withResolvers();
   t.after(release.resolve);
   const fixture = await startFixture(t, { secondDisk: moving, async observeServer(request, response) {
-    const match = /^\/containers\/([0-9a-f]+)$/.exec(new URL(request.url, "http://localhost").pathname);
-    if (!match || request.method !== (moving ? "PATCH" : "DELETE")) return;
+    const pathname = new URL(request.url, "http://localhost").pathname;
+    const match = (moving ? /^\/containers\/([0-9a-f]+)\/move$/ : /^\/containers\/([0-9a-f]+)$/).exec(pathname);
+    if (!match || request.method !== (moving ? "POST" : "DELETE")) return;
     mutations.push(match[1]);
     if (mutations.length === 2) {
       reachedSecond.resolve();

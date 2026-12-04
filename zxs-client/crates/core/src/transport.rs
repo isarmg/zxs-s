@@ -19,9 +19,9 @@ use ureq::{
 
 use crate::domain::{
     Blake3Hash, Commit, ConflictReason, Container, ContainerId, ContainerPage, Detail, Error,
-    Filter, Folder, FolderMove, FolderPage, FolderPath, METADATA_LIMIT, NewContainer, NewVersion,
-    Patch, RecycleFilter, RecycleId, RecyclePage, Recycled, Restore, Result, Session, SessionToken,
-    Version, VersionNum, invalid, validate_tags,
+    Filter, Folder, FolderPage, FolderPath, METADATA_LIMIT, NewContainer, NewVersion, PathMove,
+    RecycleFilter, RecycleId, RecyclePage, Recycled, Restore, Result, Session, SessionToken,
+    TagChanges, Version, VersionNum, invalid, validate_tags,
 };
 
 pub(crate) use folders::KnownFolders;
@@ -290,13 +290,13 @@ mod tests {
     use super::{Body, ConflictReason, Error, Response, remote_error};
 
     #[test]
-    fn tag_edits_retry_only_on_a_complete_bounded_conflict_response() -> crate::Result<()> {
+    fn conflict_reasons_require_a_complete_bounded_response() -> crate::Result<()> {
         let limit = super::METADATA_LIMIT;
         for (size, expected) in [
-            (limit, Some(ConflictReason::TagsChanged)),
+            (limit, Some(ConflictReason::PathChanged)),
             (limit + 1, None),
         ] {
-            let mut bytes = br#"{"message":"changed","reason":"tags_changed"}"#.to_vec();
+            let mut bytes = br#"{"message":"changed","reason":"path_changed"}"#.to_vec();
             bytes.resize(size, b' ');
             let response = Response::builder()
                 .status(409)
@@ -312,8 +312,6 @@ mod tests {
         for (status, wire, expected) in [
             (409, "path_changed", Some(ConflictReason::PathChanged)),
             (409, "version_changed", Some(ConflictReason::VersionChanged)),
-            (409, "tags_changed", Some(ConflictReason::TagsChanged)),
-            (409, "container_busy", Some(ConflictReason::ContainerBusy)),
             (409, "target_occupied", Some(ConflictReason::TargetOccupied)),
             (
                 409,
@@ -323,7 +321,7 @@ mod tests {
             (409, "future_reason", None),
             (409, "", None),
             (400, "version_changed", None),
-            (503, "container_busy", None),
+            (503, "path_changed", None),
         ] {
             let mut json = serde_json::json!({"code":"conflict", "message":"original detail"});
             if !wire.is_empty() {

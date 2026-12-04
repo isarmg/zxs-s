@@ -4,8 +4,8 @@ use serde::Serialize;
 
 use super::{Remote, Result, SyncIssue, SyncReport, Workspace};
 use crate::domain::{
-    ConflictReason, Container, ContainerId, Error, FileName, Folder, FolderPath, Patch, RecycleId,
-    invalid,
+    ConflictReason, Container, ContainerId, Error, FileName, Folder, FolderPath, PathMove,
+    RecycleId, invalid,
 };
 
 #[derive(Default, Serialize)]
@@ -230,18 +230,16 @@ impl Remote {
         &self,
         path: &FolderPath,
         item: &Container,
-        folder: FolderPath,
+        destination: FolderPath,
         workspace: Option<&Workspace>,
         report: &mut SyncReport,
     ) -> Result<FileReceipt> {
-        let change = Patch {
-            folder: Some(folder),
-            name: Some(item.name.clone()),
-            expected_path: Some(path.clone()),
-            ..Patch::default()
+        let change = PathMove {
+            from: path.clone(),
+            to: destination,
         };
         let id = &item.container_id;
-        let moved = self.patch_existing(id, &change)?;
+        let moved = self.move_file_existing(id, &change)?;
         if let Some(workspace) = workspace {
             match workspace.db.track_for_container(id) {
                 Ok(Some(track)) => {
@@ -299,8 +297,9 @@ impl Remote {
                 active.clone_from(&path);
                 let receipt = match target {
                     Some(target) => {
-                        let folder = rebase(&item.folder, source, target)?;
-                        self.move_listed(&path, &item, folder, workspace, &mut report)
+                        let destination =
+                            rebase(&item.folder, source, target)?.child(&item.name)?;
+                        self.move_listed(&path, &item, destination, workspace, &mut report)
                     }
                     None => self.recycle_listed(&path, &item),
                 };

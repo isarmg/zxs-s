@@ -32,6 +32,12 @@ def main():
         marker = tomllib.loads((data / ".zxs/disk.toml").read_text(encoding="utf-8"))
         assert marker["kind"] == "data" and marker["disk_id"] == result["disk_id"]
         assert result["containers"] == 2
+        for name in ("readme.txt", "工程.zip"):
+            container = data / name
+            metadata = json.loads((container / ".zxs").read_bytes())
+            assert set(metadata) == {"container_id", "tags", "created_at", "updated_at"}
+            version = json.loads((container / "v000001" / ".zxs").read_bytes())
+            assert (version["version"], version["name_at_commit"]) == (1, name)
         assert (data / "readme.txt" / "v000001" / "readme.txt").read_bytes() == b"ordinary contents"
         assert (data / ".zxs" / "originals" / "工程" / "子目录" / "笔记.txt").read_bytes() == b"nested contents"
         with ZipFile(data / "工程.zip" / "v000001" / "工程.zip") as archive:

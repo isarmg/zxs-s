@@ -3,6 +3,7 @@ mod progress;
 mod ui;
 
 use std::{
+    collections::BTreeSet,
     io::{self, BufRead, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -12,8 +13,9 @@ use clap::Parser;
 use commands::{Cli, Command, RecycleCommand};
 use serde::Serialize;
 use zxs_core::{
-    Catalog, CommitOutcome, FileState, Filter, Folder, FolderMove, METADATA_LIMIT, Patch, Profile,
-    RecycleFilter, Remote, Restore, Result, Workspace, configured_workspace, invalid,
+    Catalog, CommitOutcome, ContainerId, FileName, FileState, Filter, Folder, FolderPath,
+    METADATA_LIMIT, PathMove, Profile, RecycleFilter, Remote, Restore, Result, TagChanges,
+    Workspace, configured_workspace, invalid,
 };
 
 fn main() -> ExitCode {
@@ -119,7 +121,7 @@ fn execute_remote(root: &Path, remote: &Remote, command: Command) -> Result<()> 
         Command::MvFolder { from, to } => emit_folder(Workspace::move_folder(
             root,
             remote,
-            &FolderMove { from, to },
+            &PathMove { from, to },
         )?),
         Command::Rmdir { folder, recursive } => {
             emit_folder(remote.delete_folder(&folder, recursive)?)
@@ -133,24 +135,18 @@ fn execute_remote(root: &Path, remote: &Remote, command: Command) -> Result<()> 
             tags,
             clear_tags,
         } => {
-            let mut patch = Patch {
-                folder,
-                name,
-                expected_path,
-                ..Patch::default()
-            };
             if clear_tags || tags.is_some() {
-                patch.expected_tags = Some(remote.summary(&id)?.tags.into_iter().collect());
-                patch.tags = Some(tags.into_iter().flatten().collect());
-            } else if patch.expected_path.is_none()
-                && (patch.folder.is_some() || patch.name.is_some())
-            {
-                let current = remote.summary(&id)?;
-                patch.expected_path = Some(current.folder.child(&current.name)?);
+                let observed: BTreeSet<_> = remote.summary(&id)?.tags.into_iter().collect();
+                let desired: BTreeSet<_> = tags.into_iter().flatten().collect();
+                return emit(remote.edit_tags(
+                    &id,
+                    &TagChanges {
+                        add: &desired - &observed,
+                        remove: &observed - &desired,
+                    },
+                )?);
             }
-            let (updated, report) = Workspace::patch_file(root, remote, &id, &patch)?;
-            warn_sync_issues(&report);
-            emit(updated)
+            move_file(root, remote, &id, folder, name, expected_path)
         }
         Command::Recycle { action } => match action.unwrap_or(RecycleCommand::Ls {
             cursor: None,
@@ -168,6 +164,33 @@ fn execute_remote(root: &Path, remote: &Remote, command: Command) -> Result<()> 
         }
         _ => Err(invalid("command does not use a remote server")),
     }
+}
+
+fn move_file(
+    root: &Path,
+    remote: &Remote,
+    id: &ContainerId,
+    folder: Option<FolderPath>,
+    name: Option<FileName>,
+    expected_path: Option<FolderPath>,
+) -> Result<()> {
+    if folder.is_none() && name.is_none() {
+        return emit(remote.summary(id)?);
+    }
+    let from = if let Some(from) = expected_path {
+        from
+    } else {
+        let current = remote.summary(id)?;
+        current.folder.child(&current.name)?
+    };
+    let folder = folder
+        .or_else(|| from.parent())
+        .ok_or_else(|| invalid("无效的原始路径"))?;
+    let name = name.map_or_else(|| FileName::parse(from.basename()), Ok)?;
+    let to = folder.child(&name)?;
+    let (updated, report) = Workspace::move_file(root, remote, id, &PathMove { from, to })?;
+    warn_sync_issues(&report);
+    emit(updated)
 }
 
 fn emit_folder((folder, report): (Folder, zxs_core::SyncReport)) -> Result<()> {

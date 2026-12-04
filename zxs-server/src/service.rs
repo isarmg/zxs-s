@@ -20,7 +20,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::{
     domain::{
         Blake3Hash, Change, Commit, Container, ContainerId, ContainerPage, Detail, Error, FileName,
-        Filter, FolderPath, NewContainer, NewVersion, Patch, RecycleFilter, RecycleId, RecycleInfo,
+        Filter, FolderPath, NewContainer, NewVersion, RecycleFilter, RecycleId, RecycleInfo,
         RecyclePage, Recycled, Restore, Result, SessionToken, TxId, Version, VersionNum, invalid,
         sort_tags,
     },
@@ -41,19 +41,21 @@ pub struct State {
     store: Store,
     db: Db,
     config: Config,
-    writes: Arc<writes::Writes>,
+    writes: writes::Writes,
     password_check: Arc<tokio::sync::Mutex<()>>,
     sessions: Mutex<HashSet<blake3::Hash>>,
     needs_recovery: AtomicBool,
     transfers: Arc<Semaphore>,
     short_reads: Arc<Semaphore>,
+    _data_disk_locks: Vec<File>,
     _disk_lock: File,
 }
 
 pub fn sync_disks(mut store: Store, mut config: Config, _lock: File) -> Result<bool> {
     let added = store.extend_registrations(&mut config)?;
     store.bind_online(&config)?;
-    open_index(&store, added)?;
+    let _data_disk_locks = store.lock_data_disks()?;
+    load_index(&store)?;
     if added {
         store.save_config(&config)?;
     }
@@ -61,18 +63,20 @@ pub fn sync_disks(mut store: Store, mut config: Config, _lock: File) -> Result<b
 }
 
 impl State {
-    pub fn open(store: Store, config: Config, lock: File, rebuild: bool) -> Result<Self> {
-        let db = open_index(&store, rebuild)?;
+    pub fn open(store: Store, config: Config, lock: File) -> Result<Self> {
+        let data_disk_locks = store.lock_data_disks()?;
+        let db = load_index(&store)?;
         Ok(Self {
             store,
             db,
             config,
-            writes: Arc::default(),
+            writes: writes::Writes::default(),
             password_check: Arc::default(),
             sessions: Mutex::default(),
             needs_recovery: AtomicBool::new(false),
             transfers: Arc::new(Semaphore::new(8)),
             short_reads: Arc::new(Semaphore::new(4)),
+            _data_disk_locks: data_disk_locks,
             _disk_lock: lock,
         })
     }
@@ -138,28 +142,15 @@ impl State {
         lookup: impl Fn() -> Result<T>,
         location: impl Fn(&T) -> (&FolderPath, &FileName),
     ) -> Result<(T, ResourceGuard<'_>)> {
-        let (value, (), guard) = self.lock_at(lookup, location, |folder, name| {
-            let path = folder.child(name)?;
-            let guard = self.lock_resources(&[Resource::Container(id), Resource::Path(&path)])?;
-            Ok(((), guard))
-        })?;
-        Ok((value, guard))
-    }
-
-    fn lock_at<'state, T, Plan>(
-        &'state self,
-        lookup: impl Fn() -> Result<T>,
-        location: impl Fn(&T) -> (&FolderPath, &FileName),
-        acquire: impl Fn(&FolderPath, &FileName) -> Result<(Plan, ResourceGuard<'state>)>,
-    ) -> Result<(T, Plan, ResourceGuard<'state>)> {
         self.healthy()?;
         let mut before = lookup()?;
         loop {
             let (folder, name) = location(&before);
-            let (plan, guard) = acquire(folder, name)?;
+            let path = folder.child(name)?;
+            let guard = self.lock_resources(&[Resource::Container(id), Resource::Path(&path)])?;
             let current = lookup()?;
             if location(&current) == (folder, name) {
-                return Ok((current, plan, guard));
+                return Ok((current, guard));
             }
             before = current;
         }
@@ -196,19 +187,10 @@ impl State {
         }
     }
 
-    fn available(
-        &self,
-        target: (&FolderPath, &FileName),
-        previous: Option<&Container>,
-    ) -> Result<()> {
-        self.require_parent(target.0)?;
-        self.db
-            .check_container(target, previous.map(|container| &container.id))?;
-        if previous.is_none_or(|container| (&container.folder, &container.name) != target) {
-            self.store
-                .require_vacant_target(&target.0.child(target.1)?)?;
-        }
-        Ok(())
+    fn require_vacant_container(&self, path: &FolderPath) -> Result<()> {
+        self.require_parent(&path.parent().ok_or(Error::Recovery)?)?;
+        self.db.check_container(path)?;
+        self.store.require_vacant_target(path)
     }
 }
 
@@ -261,45 +243,29 @@ fn new_container_id() -> Result<ContainerId> {
     ContainerId::parse(hex(bytes))
 }
 
-pub fn open_index(store: &Store, rebuild: bool) -> Result<Db> {
+fn load_index(store: &Store) -> Result<Db> {
+    store.sync_online_disks()?;
     store.prepare()?;
-    let recover = || {
-        let (db, missing) = Db::open(&store.paths.index())?;
-        publication::recover(store, &db, rebuild || missing, !missing)?;
-        Ok(db)
-    };
-    match recover() {
-        Err(Error::Index(rusqlite::Error::SqliteFailure(error, _)))
-            if matches!(
-                error.code,
-                rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
-            ) =>
-        {
-            tracing::warn!(%error, "rebuilding corrupt index from disk");
-            store.discard_index()?;
-            recover()
-        }
-        result => result,
-    }
+    let db = maintenance::rebuild(store)?;
+    store.clean_stages()?;
+    Ok(db)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, os::unix::fs::FileExt, path::Path};
+    use std::fs;
 
     use crate::test_support::{TestDir, prepare_disk};
 
-    use super::{Db, Error, FolderPath, Result, open_index, sync_disks};
+    use super::{Error, FolderPath, Result, load_index, sync_disks};
 
     #[test]
     fn history_preparation_preserves_path_version_and_missing_errors() -> Result<()> {
-        use super::{
-            FileName, NewContainer, NewVersion, Patch, State, UploadHeaders, UploadIntent,
-        };
+        use super::{FileName, NewContainer, NewVersion, State, UploadHeaders, UploadIntent};
 
         let root = TestDir::create()?;
         let store = root.store()?;
-        let state = State::open(store.clone(), TestDir::config(&store), store.lock()?, true)?;
+        let state = State::open(store.clone(), TestDir::config(&store), store.lock()?)?;
         let upload = |intent| -> Result<_> {
             let upload = state.begin_upload(
                 &intent,
@@ -318,13 +284,11 @@ mod tests {
             name: FileName::parse("before.txt")?,
             tags: Vec::new(),
         }))?;
-        let moved = state.patch(
+        let moved = state.move_container(
             &original.id,
-            Patch {
-                expected_path: Some(original.folder.child(&original.name)?),
-                name: Some(FileName::parse("after.txt")?),
-                folder: None,
-                ..Patch::default()
+            &crate::domain::FolderMove {
+                from: original.folder.child(&original.name)?,
+                to: FolderPath::parse("/disk1/after.txt")?,
             },
         )?;
         assert!(matches!(
@@ -351,65 +315,42 @@ mod tests {
     }
 
     #[test]
-    fn rebuilding_replaces_a_corrupt_disposable_index() -> Result<()> {
-        let root = TestDir::create()?;
-        let store = root.store()?;
-        fs::write(store.paths.index(), b"corrupt index\n".repeat(128))?;
-        assert!(open_index(&store, true)?.has_folder(&FolderPath::parse("/disk1")?)?);
-        Ok(())
-    }
-
-    #[test]
-    fn rebuilding_repairs_corruption_detected_after_opening_the_index() -> Result<()> {
+    fn startup_rebuilds_the_catalog_from_online_directories() -> Result<()> {
         let root = TestDir::create()?;
         let store = root.store()?;
         let folder = FolderPath::parse("/disk1/example")?;
-        fs::create_dir(store.paths.folder(&folder))?;
-        assert!(open_index(&store, true)?.has_folder(&folder)?);
+        let previous = load_index(&store)?;
+        assert!(!previous.has_folder(&folder)?);
 
-        let index = store.paths.index();
-        damage_folder_index(&index)?;
-        let (db, _) = Db::open(&index)?;
-        assert!(matches!(db.rebuild(None, |_| Ok(())), Err(Error::Index(_))));
-        drop(db);
-        assert!(open_index(&store, true)?.has_folder(&folder)?);
+        fs::create_dir(store.paths.folder(&folder))?;
+        let current = load_index(&store)?;
+        assert!(current.has_folder(&folder)?);
+        assert!(!previous.has_folder(&folder)?);
+        assert!(!store.paths.system().join("index.sqlite").exists());
         Ok(())
     }
 
     #[test]
-    fn syncing_disks_rebuilds_a_partially_corrupt_index() -> Result<()> {
+    fn syncing_disks_validates_new_content_before_saving_registrations() -> Result<()> {
         let root = TestDir::create()?;
-        let store = root.store()?;
+        let mut store = root.store()?;
         let config = TestDir::config(&store);
-        let existing = FolderPath::parse("/disk1/existing")?;
-        fs::create_dir(store.paths.folder(&existing))?;
-        open_index(&store, true)?;
-        damage_folder_index(&store.paths.index())?;
+        store.save_config(&config)?;
 
         let added = FolderPath::parse("/disk2/added")?;
         prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
-        fs::create_dir(store.paths.folder(&added))?;
-        assert!(sync_disks(store.clone(), config, store.lock()?)?);
-        assert_eq!(store.config()?.data_disks[1].name.as_str(), "disk2");
-        let (db, _) = Db::open(&store.paths.index())?;
-        assert!(db.has_folder(&existing)?);
-        assert!(db.has_folder(&added)?);
-        Ok(())
-    }
+        let path = store.paths.folder(&added);
+        fs::write(&path, b"unexpected file")?;
+        assert!(sync_disks(store.clone(), config.clone(), store.lock()?).is_err());
+        assert_eq!(store.config()?.data_disks, config.data_disks);
 
-    fn damage_folder_index(index: &Path) -> Result<()> {
-        let connection = rusqlite::Connection::open(index)?;
-        let page_size: u64 = connection.query_row("PRAGMA page_size", [], |row| row.get(0))?;
-        let page: u64 = connection.query_row(
-            "SELECT rootpage FROM sqlite_schema WHERE name='folder_parent'",
-            [],
-            |row| row.get(0),
-        )?;
-        drop(connection);
-        fs::OpenOptions::new()
-            .write(true)
-            .open(index)?
-            .write_all_at(&[0], (page - 1) * page_size)?;
+        fs::remove_file(&path)?;
+        fs::create_dir(&path)?;
+        assert!(sync_disks(store.clone(), config, store.lock()?)?);
+        let saved = store.config()?;
+        assert_eq!(saved.data_disks[1].name.as_str(), "disk2");
+        store.bind_online(&saved)?;
+        assert!(load_index(&store)?.has_folder(&added)?);
         Ok(())
     }
 }

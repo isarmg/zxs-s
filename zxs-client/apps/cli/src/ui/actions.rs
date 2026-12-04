@@ -1,8 +1,8 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zxs_core::{
-    Catalog, ContainerId, FileName, Filter, FolderMove, FolderPath, Patch, Profile, Prune,
-    RecycleFilter, RecycleId, Remote, Restore, Result, TransferObserver, VersionNum, Workspace,
+    Catalog, ContainerId, FileName, Filter, FolderPath, PathMove, Profile, RecycleFilter,
+    RecycleId, Remote, Restore, Result, TagChanges, TransferObserver, VersionNum, Workspace,
     invalid, select_workspace,
 };
 
@@ -44,10 +44,6 @@ enum Action {
     Summary {
         id: ContainerId,
     },
-    Prune {
-        id: ContainerId,
-        prune: Prune,
-    },
     RecycleList {
         filter: RecycleFilter,
     },
@@ -64,9 +60,13 @@ enum Action {
         id: RecycleId,
         patch: Restore,
     },
-    Patch {
+    MoveFile {
         id: ContainerId,
-        patch: Patch,
+        change: PathMove,
+    },
+    EditTags {
+        id: ContainerId,
+        changes: TagChanges,
     },
     BrowseWorkspace {
         directory: PathBuf,
@@ -211,12 +211,15 @@ fn with_remote(remote: &Remote, root: &Path, action: Action) -> Result<Reply> {
         }
         Action::MoveFolder { from, folder, name } => {
             let to = folder.child(&name)?;
-            let (folder, report) = Workspace::move_folder(root, remote, &FolderMove { from, to })?;
+            let (folder, report) = Workspace::move_folder(root, remote, &PathMove { from, to })?;
             serialize(crate::folder_receipt(&folder, &report))
         }
-        Action::Patch { id, patch } => {
-            let (container, report) = Workspace::patch_file(root, remote, &id, &patch)?;
+        Action::MoveFile { id, change } => {
+            let (container, report) = Workspace::move_file(root, remote, &id, &change)?;
             serialize(json!({ "container": container, "issues": report.issues }))
+        }
+        Action::EditTags { id, changes } => {
+            serialize(json!({ "container": remote.edit_tags(&id, &changes)?, "issues": [] }))
         }
         Action::Recycle {
             id,
@@ -238,7 +241,6 @@ fn with_remote(remote: &Remote, root: &Path, action: Action) -> Result<Reply> {
         Action::List { filter } => serialize(Catalog::open(remote, root)?.list(&filter)?),
         Action::Detail { id } => serialize(remote.detail(&id)?),
         Action::Summary { id } => serialize(remote.summary(&id)?),
-        Action::Prune { id, prune } => serialize(remote.prune(&id, &prune)?),
         Action::RecycleList { filter } => serialize(Catalog::open(remote, root)?.recycle(&filter)?),
         _ => Err(invalid("unsupported UI action")),
     }

@@ -1,21 +1,36 @@
 use std::{
+    fs,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     domain::{
-        ArchivedContainer, Container, ContainerMeta, Detail, DiskName, Error, FolderPath,
-        RecycleId, RecycleInfo, Recycled, Result, TxId, Version, invalid, sort_tags,
+        ArchivedContainer, Container, Detail, DiskName, Error, FileName, FolderPath, RecycleId,
+        RecycleInfo, Recycled, Result, TxId, Version, invalid,
     },
-    store::integrity::{read_versions, verified_versions},
+    store::integrity::finish_copy,
 };
 
-use super::{Layout, RecycleManifest, Store, copy_tree, rename_into, require_container};
+use super::{
+    Layout, Store, copy_tree,
+    moving::{publish_then_retire, retire},
+    read_json, require_container,
+};
 use crate::store::{
     DiskKind,
-    fs_ops::{container_meta, write_staged_json},
+    fs_ops::{
+        container_meta, read_version_files, validate_version, version_numbers, write_staged_json,
+    },
 };
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecycleManifest {
+    original_name: FileName,
+}
 
 impl Store {
     pub fn prepare_archive(&self, tx: &TxId, entry: &Recycled, expected: &Detail) -> Result<()> {
@@ -26,15 +41,13 @@ impl Store {
         let copy = || {
             require_container(&source, &entry.container.id)?;
             copy_tree(&source, &container)?;
+            Self::prepare_copy(&container, expected, &entry.container.id)?;
             write_staged_json(
                 &Layout::metadata(&incoming),
                 &RecycleManifest {
-                    recycle_id: entry.recycle.recycle_id.clone(),
-                    recycled_at: entry.recycle.recycled_at,
                     original_name: entry.container.name.clone(),
                 },
-            )?;
-            Self::prepare_copy(&container, expected, &entry.container.id)
+            )
         };
         match copy() {
             Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound => Err(Error::Conflict(
@@ -53,34 +66,29 @@ impl Store {
         tx: &TxId,
         entry: &Recycled,
     ) -> Result<PathBuf> {
-        rename_into(
+        let source_disk = self.paths.data_disk(source)?;
+        publish_then_retire(
             &self.paths.stage(DiskKind::Recycle, &entry.recycle_disk, tx),
             &self.paths.recycled_entry(entry),
-        )?;
-        self.detach_source(source, tx)
+            &self.paths.folder(source),
+            self.paths.stage(DiskKind::Data, &source_disk, tx),
+        )
     }
 
     pub fn verify_archive(&self, disk: &DiskName, batch: &Path) -> Result<(RecycleId, usize)> {
-        let (manifest, meta) = self.archive_entry(disk, batch)?;
-        let path = batch.join(manifest.original_name.as_str());
-        let count = verified_versions(&path, &meta, None)?.len();
-        Ok((manifest.recycle_id, count))
+        let (recycle, _, path) = self.archive_entry(disk, batch)?;
+        let (_, count) = Self::verify_versions(&path)?;
+        Ok((recycle.recycle_id, count))
     }
 
     pub fn archive_snapshot(&self, disk: &DiskName, batch: &Path) -> Result<Recycled> {
-        let (manifest, meta) = self.archive_entry(disk, batch)?;
-        let path = batch.join(manifest.original_name.as_str());
-        let versions = read_versions(&path, &meta)?;
-        let mut container = ArchivedContainer::at(manifest.original_name, meta);
-        container.tags = sort_tags(container.tags);
-        container.latest_blake3 = versions.last().map(|version| version.blake3.clone());
+        let (recycle, name, path) = self.archive_entry(disk, batch)?;
+        let versions = read_version_files(&path)?;
+        let head = versions.last().ok_or(Error::Recovery)?;
         Ok(Recycled {
-            recycle: RecycleInfo {
-                recycle_id: manifest.recycle_id,
-                recycled_at: manifest.recycled_at,
-            },
+            recycle,
             recycle_disk: disk.clone(),
-            container,
+            container: ArchivedContainer::at(name, container_meta(&path)?, head),
         })
     }
 
@@ -88,48 +96,64 @@ impl Store {
         &self,
         disk: &DiskName,
         batch: &Path,
-    ) -> Result<(RecycleManifest, ContainerMeta)> {
-        let (manifest, meta) = Self::read_recycled(batch)
-            .map_err(|error| invalid(format!("{}: {error}", batch.display())))?;
-        if self
-            .paths
-            .recycle_batch(disk, &manifest.recycle_id, manifest.recycled_at)
-            != batch
+    ) -> Result<(RecycleInfo, FileName, PathBuf)> {
+        let damaged = || Error::IncompleteHistory(batch.into());
+        if batch.parent() != Some(self.paths.disk_root(DiskKind::Recycle, disk).as_path())
+            || !fs::symlink_metadata(batch)?.is_dir()
         {
-            return Err(Error::IncompleteHistory(batch.into()));
+            return Err(damaged());
         }
-        Ok((manifest, meta))
+        let (timestamp, id) = batch
+            .file_name()
+            .and_then(|value| value.to_str())
+            .and_then(|name| name.split_once('_'))
+            .ok_or_else(damaged)?;
+        let recycled_at: u64 = timestamp.parse().map_err(|_| damaged())?;
+        if timestamp != recycled_at.to_string() {
+            return Err(damaged());
+        }
+        let recycle_id = RecycleId::parse(id).map_err(|_| damaged())?;
+        let manifest: RecycleManifest = read_json(&Layout::metadata(batch))
+            .map_err(|error| invalid(format!("{}: {error}", batch.display())))?;
+        let path = batch.join(manifest.original_name.as_str());
+        if !fs::symlink_metadata(&path)?.is_dir() {
+            return Err(damaged());
+        }
+        for child in fs::read_dir(batch)? {
+            let child = child?;
+            if child.file_name() != ".zxs" && child.path() != path {
+                return Err(Error::IncompleteHistory(child.path()));
+            }
+        }
+        let recycle = RecycleInfo {
+            recycle_id,
+            recycled_at,
+        };
+        Ok((recycle, manifest.original_name, path))
     }
 
-    pub fn checked_batch(&self, entry: &Recycled) -> Result<PathBuf> {
+    fn indexed_archive(&self, entry: &Recycled) -> Result<(PathBuf, PathBuf)> {
         self.require_disk(DiskKind::Recycle, &entry.recycle_disk)?;
         let batch = self.paths.recycled_entry(entry);
-        Self::check_archive_summary(entry, &batch)?;
-        Ok(batch)
+        let (_, name, path) = self
+            .archive_entry(&entry.recycle_disk, &batch)
+            .map_err(|_| Error::IncompleteHistory(batch.clone()))?;
+        if name != entry.container.name {
+            return Err(Error::IncompleteHistory(batch));
+        }
+        Ok((batch, path))
     }
 
-    pub(in crate::store) fn check_archive_summary(expected: &Recycled, batch: &Path) -> Result<()> {
-        let (manifest, meta) =
-            Self::read_recycled(batch).map_err(|_| Error::IncompleteHistory(batch.into()))?;
-        if manifest.recycle_id != expected.recycle.recycle_id
-            || manifest.recycled_at != expected.recycle.recycled_at
-            || manifest.original_name != expected.container.name
-            || !expected.container.matches_pointer(&meta)
-        {
-            return Err(Error::IncompleteHistory(batch.into()));
-        }
-        let head = Layout::version(
-            &batch.join(manifest.original_name.as_str()),
-            meta.latest_version,
-        );
-        let version: Version = super::read_json(&Layout::metadata(&head))
-            .map_err(|_| Error::IncompleteHistory(head.clone()))?;
-        if version.number != meta.latest_version
-            || Some(version.blake3) != expected.container.latest_blake3
-        {
-            return Err(Error::IncompleteHistory(head));
-        }
-        Ok(())
+    pub fn check_batch(&self, entry: &Recycled) -> Result<()> {
+        let (batch, path) = self.indexed_archive(entry)?;
+        let damaged = |_| Error::IncompleteHistory(batch.clone());
+        let number = version_numbers(&path)
+            .map_err(damaged)?
+            .into_iter()
+            .max()
+            .ok_or(Error::Recovery)?;
+        let head = validate_version(&Layout::version(&path, number), number).map_err(damaged)?;
+        require_archive_summary(entry, &batch, &path, &head)
     }
 
     pub fn prepare_restore(
@@ -138,22 +162,13 @@ impl Store {
         copied: &Path,
         c: &Container,
     ) -> Result<Vec<Version>> {
-        let batch = self.checked_batch(entry)?;
-        let source = batch.join(entry.container.name.as_str());
+        let (batch, source) = self.indexed_archive(entry)?;
+        let versions =
+            read_version_files(&source).map_err(|_| Error::IncompleteHistory(batch.clone()))?;
+        let head = versions.last().ok_or(Error::Recovery)?;
+        require_archive_summary(entry, &batch, &source, head)?;
         copy_tree(&source, copied)?;
-        let metadata = container_meta(copied)?;
-        if !entry.container.matches_pointer(&metadata) {
-            return Err(Error::IncompleteHistory(source));
-        }
-        let versions = verified_versions(copied, &metadata, None)?;
-        if versions.last().map(|latest| &latest.blake3) != entry.container.latest_blake3.as_ref() {
-            return Err(Error::IncompleteHistory(source));
-        }
-        write_staged_json(
-            &Layout::metadata(copied),
-            &c.metadata(metadata.first_retained_version),
-        )?;
-        Ok(versions)
+        finish_copy(copied, &entry.container, &versions, |_| Some(c.metadata()))
     }
 
     pub(super) fn install_restore(
@@ -162,13 +177,33 @@ impl Store {
         entry: &Recycled,
         tx: &TxId,
     ) -> Result<PathBuf> {
-        self.publish_staged_tree(&container.folder.child(&container.name)?, tx)?;
-        self.detach_archive(entry, tx)
+        let destination = container.folder.child(&container.name)?;
+        let disk = self.paths.data_disk(&destination)?;
+        publish_then_retire(
+            &self.paths.staged_tree(&disk, tx),
+            &self.paths.folder(&destination),
+            &self.paths.recycled_entry(entry),
+            self.paths.stage(DiskKind::Recycle, &entry.recycle_disk, tx),
+        )
     }
 
     pub(super) fn detach_archive(&self, entry: &Recycled, tx: &TxId) -> Result<PathBuf> {
-        let trash = self.paths.trash(DiskKind::Recycle, &entry.recycle_disk, tx);
-        rename_into(&self.paths.recycled_entry(entry), &trash)?;
-        Ok(trash)
+        retire(
+            &self.paths.recycled_entry(entry),
+            self.paths.stage(DiskKind::Recycle, &entry.recycle_disk, tx),
+        )
     }
+}
+
+fn require_archive_summary(
+    entry: &Recycled,
+    batch: &Path,
+    path: &Path,
+    head: &Version,
+) -> Result<()> {
+    let meta = container_meta(path).map_err(|_| Error::IncompleteHistory(batch.into()))?;
+    if ArchivedContainer::at(entry.container.name.clone(), meta, head) != entry.container {
+        return Err(Error::IncompleteHistory(batch.into()));
+    }
+    Ok(())
 }

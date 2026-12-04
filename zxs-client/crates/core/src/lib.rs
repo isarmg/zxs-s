@@ -9,9 +9,9 @@ mod zip_bundle;
 
 pub use domain::{
     Blake3Hash, Commit, CommitTarget, ConflictReason, Container, ContainerId, ContainerPage,
-    Detail, Error, FileName, FileState, Filter, Folder, FolderMove, FolderPath, LocalPath,
-    METADATA_LIMIT, NewContainer, NewVersion, Patch, Prune, RecycleFilter, RecycleId, Restore,
-    Result, Session, SessionToken, Version, VersionNum, invalid,
+    Detail, Error, FileName, FileState, Filter, Folder, FolderPath, LocalPath, METADATA_LIMIT,
+    NewContainer, NewVersion, PathMove, RecycleFilter, RecycleId, Restore, Result, Session,
+    SessionToken, TagChanges, Version, VersionNum, invalid,
 };
 pub use service::{
     Catalog, Checkout, CheckoutRequest, CheckoutResult, CommitOutcome, CommitRequest,

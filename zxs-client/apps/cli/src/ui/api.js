@@ -35,18 +35,17 @@ export async function post(route, data, transfer = null, expectedTarget = null) 
   return result;
 }
 
-const changesFilePath = patch => Boolean(patch.name || patch.folder);
 const showsFileFolders = (app, ...folders) => folders.includes(app.state.folder) ||
   Boolean($("search").value || $("filters").elements.tag.value);
 const transferLabels = {
   checkout: "检出", commit: "提交", commit_directory: "提交目录", sync: "同步",
-  restore: "还原", patch: "更新文件",
+  restore: "还原", move_file: "更新文件",
 };
 export function api(action, args = {}, expectedTarget = target, { recoverAfterCurrentDialog = false } = {}) {
-  const label = action === "patch" && !changesFilePath(args.patch) ? null : transferLabels[action];
+  const label = transferLabels[action];
   const version = getDialogVersion();
   const send = id => post("/api", { action, ...args }, id, expectedTarget?.key);
-  return (label ? withTransfer(label, send, action !== "restore" && action !== "patch") : send(null)).catch(async error => {
+  return (label ? withTransfer(label, send, action !== "restore" && action !== "move_file") : send(null)).catch(async error => {
     const recoveryDialog = recoverAfterCurrentDialog ? getDialogVersion() : version;
     const current = () => expectedTarget === target && canReportDialog(recoveryDialog);
     if (error.status === 401 && action !== "login" && action !== "session" && current()) {
@@ -61,7 +60,7 @@ async function update(app, action, args, shouldRefresh = () => true, refreshMiss
   const recoverAfterCurrentDialog = action === "recycle" || action === "move_folder" || args.recursive;
   const result = await api(action, args, origin, { recoverAfterCurrentDialog }).catch(async error => {
     if (origin === target && error.status === 404 && refreshMissing() &&
-        ((app.state.view === "files" && ["patch", "recycle", "move_folder", "delete_folder"].includes(action)) ||
+        ((app.state.view === "files" && ["move_file", "edit_tags", "recycle", "move_folder", "delete_folder"].includes(action)) ||
          (app.state.view === "recycle" && args.id && ["restore", "purge"].includes(action)) ||
          (app.state.view === "workspace" && ["checkout", "commit", "sync_delete"].includes(action)))) {
       await app.load(false, null);
@@ -69,7 +68,7 @@ async function update(app, action, args, shouldRefresh = () => true, refreshMiss
     if (origin === target) throw error;
   });
   const acknowledged = result && origin === target &&
-    (["recycle", "restore", "purge", "move_folder", "delete_folder"].includes(action) || (action === "patch" && changesFilePath(args.patch)));
+    ["recycle", "restore", "purge", "move_file", "move_folder", "delete_folder"].includes(action);
   if (origin === target && !result?.password_rejected &&
       (action !== "checkout" || app.state.view === "workspace") && shouldRefresh(result)) {
     const keepCurrentRead = action === "checkout" || action === "commit_directory" ||
@@ -286,20 +285,20 @@ export function switchAccount(app) {
 
 export function edit(app, container, bundle) {
   const title = bundle ? "移动或重命名目录包" : "移动或重命名文件";
-  const expectedPath = container.folder + "/" + container.name;
+  const from = container.folder + "/" + container.name;
   dialog(title, pathFields(container.name, container.folder), { label: "保存", submit: async (form, isOpen) => {
-    const patch = { name: form.get("name"), folder: form.get("folder") };
-    for (const [field, value] of Object.entries(patch)) if (value === container[field]) delete patch[field];
-    if (!Object.keys(patch).length) return;
-    if (bundle && patch.name && !isZipName(patch.name)) throw new Error("目录包名称须以 .zip 结尾");
-    patch.expected_path = expectedPath;
-    const result = await update(app, "patch", { id: container.container_id, patch }, saved => {
+    const name = form.get("name"), requestedFolder = form.get("folder");
+    if (name.includes("/")) throw new Error("文件名不能包含路径分隔符");
+    const to = requestedFolder + "/" + name;
+    if (from === to) return;
+    if (bundle && name !== container.name && !isZipName(name)) throw new Error("目录包名称须以 .zip 结尾");
+    const result = await update(app, "move_file", { id: container.container_id, change: { from, to } }, saved => {
       const { view, folder } = app.state;
       if (view === "workspace") return true;
       if (view !== "files") return false;
       const destination = saved.container.folder;
       return showsFileFolders(app, container.folder, destination) ||
-        (patch.folder && destination.startsWith(folder + "/"));
+        (requestedFolder !== container.folder && destination.startsWith(folder + "/"));
     });
     return showPathUpdate(result, isOpen);
   } });
@@ -333,56 +332,20 @@ function showPathUpdate(result, isOpen, verb) {
   return recoverAfterReport(result);
 }
 
-async function pruneWhenAvailable(id, prune, origin) {
-  let delay = 250;
-  while (origin === target) {
-    try { return await api("prune", { id, prune }, origin, { recoverAfterCurrentDialog: true }); }
-    catch (error) { if (error.status !== 409 || error.reason !== "container_busy") throw error; }
-    await new Promise(resolve => setTimeout(resolve, delay));
-    delay = Math.min(2000, delay * 2);
-  }
-}
-
-export function pruneHistory(app, id, versions, button) {
-  const file = app.state.selectedFile;
-  if (file?.container_id !== id) return;
-  const path = file.folder + "/" + file.name;
-  const first = versions[0].version, latest = versions.at(-1).version;
-  const choice = field("boundary", "版本号或保留版数", { type: "number", required: true, min: 1, value: latest });
-  const count = field("count", "按保留版数计算", { type: "checkbox" });
-  dialog("裁剪历史", [choice, count], { label: "下一步", submit: form => {
-    const value = Number(form.get("boundary"));
-    const boundary = form.has("count") ? latest + 1 - value : value;
-    if (!Number.isInteger(boundary) || boundary <= first || boundary > latest) throw new Error("请输入有效的保留范围。");
-    dialog("确认裁剪历史", [create("p", path, "meta"), create("p", `永久删除 v${first}–v${boundary - 1}，保留 v${boundary}–v${latest}。`)], {
-      label: "永久删除", danger: true, submit: () => confirmedInBackground(app, button, "裁剪历史", path, async (_here, origin) => {
-        await pruneWhenAvailable(id, { first_retained_version: boundary,
-          expected_first_retained_version: first, expected_latest_version: latest }, origin).catch(async error => {
-          if (origin === target && error.status === 404 && app.state.view === "files" && showsFileFolders(app, file.folder)) await app.load(false, null);
-          if (error.reason === "version_changed") throw new Error("服务器上的历史已变化，请刷新后重新选择。");
-          throw error;
-        });
-        if (origin !== target) return;
-        show("历史版本已裁剪，本地文件已保留。");
-        if (app.state.selectedFile?.container_id === id) await app.detail(id, false, false, null, { background: true }).catch(() => {});
-      }),
-    });
-  } });
-}
-
 export function editTags(app, container) {
-  const expected = [...container.tags];
+  const observed = new Set(container.tags);
   dialog("编辑标签", [
     create("p", container.folder + "/" + container.name, "meta"),
-    field("tags", "标签，用逗号分隔", { value: expected.filter(Boolean).join(",") }),
-    ...(expected.includes("") ? [field("keep_empty", "空标签", { type: "checkbox", checked: true })] : []),
+    field("tags", "标签，用逗号分隔", { value: [...observed].filter(Boolean).join(",") }),
+    ...(observed.has("") ? [field("keep_empty", "空标签", { type: "checkbox", checked: true })] : []),
   ], { label: "保存", submit: async form => {
     const tags = new Set(form.get("tags").split(/[,，]/).filter(Boolean));
     if (form.has("keep_empty")) tags.add("");
-    if (tags.size === expected.length && expected.every(tag => tags.has(tag))) return;
+    const changes = { add: [...tags].filter(tag => !observed.has(tag)), remove: [...observed].filter(tag => !tags.has(tag)) };
+    if (!changes.add.length && !changes.remove.length) return;
     const id = container.container_id, saves = target.tagSaves, save = Symbol();
     saves.set(id, save);
-    await update(app, "patch", { id, patch: { tags: [...tags], expected_tags: expected } }, ({ container: saved }) => {
+    await update(app, "edit_tags", { id, changes }, ({ container: saved }) => {
       if (app.state.view !== "files") return false;
       const tag = $("filters").elements.tag.value;
       if (saves.get(id) === save) app.updateFileTags(saved, !tag || saved.tags.includes(tag));

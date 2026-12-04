@@ -1,23 +1,18 @@
-use std::{sync::mpsc, thread, time::Duration};
-
 use rusqlite::{Connection, StatementStatus, named_params};
 
-use crate::{
-    domain::{
-        Blake3Hash, Change, Container, ContainerId, DiskName, Error, FileName, Filter, FolderPath,
-        RecycleId, RecycleInfo, Recycled, Result, TagName, VersionNum,
-    },
-    test_support::TestDir,
+use crate::domain::{
+    Blake3Hash, Change, Container, ContainerId, DiskName, Error, FileName, Filter, FolderPath,
+    RecycleId, RecycleInfo, Recycled, Result, TagName, VersionNum,
 };
 
 use super::{
-    Db, LIST_CONTAINERS, LIST_TAGGED_CONTAINERS, REBUILD_SCHEMA, add_container, apply_change,
+    Db, LIST_CONTAINERS, LIST_TAGGED_CONTAINERS, SCHEMA, add_container, apply_change,
     container_listing,
 };
 
 fn listing_fixture() -> Result<Connection> {
     let connection = Connection::open_in_memory()?;
-    connection.execute_batch(REBUILD_SCHEMA)?;
+    connection.execute_batch(SCHEMA)?;
     connection.execute_batch(
         "WITH RECURSIVE entries(i) AS (
             VALUES(0) UNION ALL SELECT i+1 FROM entries WHERE i<19999
@@ -25,7 +20,7 @@ fn listing_fixture() -> Result<Connection> {
             SELECT CASE WHEN i<10000 THEN '/disk' ELSE printf('/disk/%03d',(i-10000)/1000) END,
                    printf('%06d',i) FROM entries
          )
-         INSERT INTO containers(id,folder,name,latest_blake3,data) SELECT name,folder,name,'','{}' FROM keys",
+         INSERT INTO containers(id,folder,name,data) SELECT name,folder,name,'{}' FROM keys",
     )?;
     Ok(connection)
 }
@@ -33,14 +28,14 @@ fn listing_fixture() -> Result<Connection> {
 fn patch_fixture() -> Result<(Connection, Container)> {
     let connection = Connection::open_in_memory()?;
     connection.execute_batch("PRAGMA foreign_keys=ON")?;
-    connection.execute_batch(REBUILD_SCHEMA)?;
+    connection.execute_batch(SCHEMA)?;
     let container = Container {
         id: ContainerId::parse("a".repeat(32))?,
         folder: FolderPath::parse("/disk/work")?,
         name: FileName::parse("old.txt")?,
         tags: vec![TagName::parse("first")?, TagName::parse("second")?],
         latest_version: VersionNum::FIRST,
-        latest_blake3: Some(Blake3Hash::parse("a".repeat(64))?),
+        latest_blake3: Blake3Hash::parse("a".repeat(64))?,
         created_at: 1,
         updated_at: 1,
     };
@@ -61,7 +56,7 @@ fn path_patch_writes_one_parent_row_and_preserves_its_summary() -> Result<()> {
     let (connection, previous) = patch_fixture()?;
     let tx = connection.unchecked_transaction()?;
     tx.execute_batch(
-        "CREATE TEMP TRIGGER keep_summary BEFORE UPDATE OF data,latest_blake3
+        "CREATE TEMP TRIGGER keep_summary BEFORE UPDATE OF data
         ON containers BEGIN SELECT RAISE(ABORT,'path patch rewrote metadata'); END",
     )?;
     let renamed = Container {
@@ -69,7 +64,7 @@ fn path_patch_writes_one_parent_row_and_preserves_its_summary() -> Result<()> {
         ..previous.clone()
     };
     let changes = tx.total_changes();
-    super::patch_container(&tx, &previous, &renamed)?;
+    super::move_container(&tx, &previous, &renamed)?;
     assert_eq!(tx.total_changes() - changes, 1);
     assert_eq!(
         super::rows::container(&tx, &previous.id)?,
@@ -83,13 +78,13 @@ fn path_patch_writes_one_parent_row_and_preserves_its_summary() -> Result<()> {
     };
     super::put_folder(&tx, &moved.folder)?;
     let changes = tx.total_changes();
-    super::patch_container(&tx, &renamed, &moved)?;
+    super::move_container(&tx, &renamed, &moved)?;
     // One container, one version and two tags changed IDs.
     assert_eq!(tx.total_changes() - changes, 4);
     assert!(super::rows::container(&tx, &previous.id)?.is_none());
     assert_eq!(super::rows::container(&tx, &moved.id)?, Some(moved));
     assert!(matches!(
-        super::patch_container(&tx, &previous, &renamed),
+        super::move_container(&tx, &previous, &renamed),
         Err(Error::Recovery)
     ));
     Ok(())
@@ -100,15 +95,18 @@ fn tag_patch_only_updates_summary_and_tag_rows() -> Result<()> {
     let (connection, previous) = patch_fixture()?;
     let tx = connection.unchecked_transaction()?;
     tx.execute_batch(
-        "CREATE TEMP TRIGGER keep_location BEFORE UPDATE OF id,folder,name,latest_blake3
-        ON containers BEGIN SELECT RAISE(ABORT,'tag patch rewrote location or hash'); END",
+        "CREATE TEMP TRIGGER keep_location BEFORE UPDATE OF id,folder,name
+        ON containers BEGIN SELECT RAISE(ABORT,'tag patch rewrote location'); END",
     )?;
     let tagged = Container {
         tags: vec![TagName::parse("new")?],
         updated_at: 2,
         ..previous.clone()
     };
-    super::patch_container(&tx, &previous, &tagged)?;
+    let changes = tx.total_changes();
+    super::update_tags(&tx, &tagged)?;
+    // One summary update, two removed tags and one inserted tag.
+    assert_eq!(tx.total_changes() - changes, 4);
     assert_eq!(
         super::rows::container(&tx, &previous.id)?,
         Some(tagged.clone())
@@ -127,7 +125,7 @@ fn tag_patch_only_updates_summary_and_tag_rows() -> Result<()> {
     )?);
     tx.execute("DELETE FROM containers WHERE id=?1", [previous.id.as_str()])?;
     assert!(matches!(
-        super::patch_container(&tx, &previous, &tagged),
+        super::update_tags(&tx, &tagged),
         Err(Error::Recovery)
     ));
     Ok(())
@@ -138,7 +136,7 @@ fn reidentification_collision_preserves_the_original_container_and_history() -> 
     let (connection, previous) = patch_fixture()?;
     let occupied = ContainerId::parse("b".repeat(32))?;
     connection.execute(
-        "INSERT INTO containers(id,folder,name,latest_blake3,data) VALUES (?1,'/other','neighbor','','{}')",
+        "INSERT INTO containers(id,folder,name,data) VALUES (?1,'/other','neighbor','{}')",
         [occupied.as_str()],
     )?;
     let target = Container {
@@ -148,7 +146,7 @@ fn reidentification_collision_preserves_the_original_container_and_history() -> 
     };
     let failed = super::write_index(&connection, |tx| {
         super::put_folder(tx, &target.folder)?;
-        super::patch_container(tx, &previous, &target)
+        super::move_container(tx, &previous, &target)
     });
     assert!(matches!(failed, Err(Error::Index(error))
         if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation)));
@@ -198,7 +196,7 @@ fn moved_tree_keeps_unique_paths_and_seeks_by_the_new_prefix() -> Result<()> {
 #[test]
 fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<()> {
     let connection = Connection::open_in_memory()?;
-    connection.execute_batch(REBUILD_SCHEMA)?;
+    connection.execute_batch(SCHEMA)?;
     let tx = connection.unchecked_transaction()?;
     let folder = FolderPath::parse("/disk/Work")?;
     let id = ContainerId::parse("a".repeat(32))?;
@@ -207,12 +205,12 @@ fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<
     add_container(
         &tx,
         &Container {
-            id: id.clone(),
+            id,
             folder: folder.clone(),
             name: FileName::parse("Report.txt")?,
             tags: Vec::new(),
             latest_version: VersionNum::FIRST,
-            latest_blake3: Some(Blake3Hash::parse("b".repeat(64))?),
+            latest_blake3: Blake3Hash::parse("b".repeat(64))?,
             created_at: 1,
             updated_at: 1,
         },
@@ -220,7 +218,7 @@ fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<
     let alias = FolderPath::parse("/disk/Work/Report.txt")?;
     let distinct = FolderPath::parse("/disk/Work/report.TXT")?;
     let expected = "the path is occupied by a container: /disk/Work/Report.txt";
-    assert!(matches!(super::paths::container_slot(&tx, &alias, None),
+    assert!(matches!(super::paths::container_slot(&tx, &alias),
         Err(Error::TargetOccupied(message)) if message == expected));
     assert!(matches!(super::paths::folder_target(&tx, &alias, None),
         Err(Error::TargetOccupied(message)) if message == expected));
@@ -231,8 +229,7 @@ fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<
         assert!(matches!(super::paths::require_parent(&tx, parent),
             Err(Error::TargetOccupied(message)) if message == "a container occupies ancestor /disk/Work/Report.txt"));
     }
-    super::paths::container_slot(&tx, &alias, Some(&id))?;
-    super::paths::container_slot(&tx, &distinct, None)?;
+    super::paths::container_slot(&tx, &distinct)?;
 
     let missing = folder.child(&FileName::parse("absent")?)?;
     let child = missing.child(&FileName::parse("new")?)?;
@@ -254,7 +251,7 @@ fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<
         Err(Error::Missing(_))
     ));
     super::paths::folder_target(&tx, &renamed, None)?;
-    super::paths::container_slot(&tx, &renamed, Some(&id))?;
+    super::paths::container_slot(&tx, &renamed)?;
     super::paths::folder_target(&tx, &renamed, Some(&folder))?;
     Ok(())
 }
@@ -299,6 +296,11 @@ fn recycling_requires_the_exact_source_and_preserves_neighboring_entries() -> Re
 fn a_duplicate_version_preserves_the_indexed_metadata() -> Result<()> {
     let (connection, container) = patch_fixture()?;
     let tx = connection.unchecked_transaction()?;
+    assert!(tx.query_row(
+        "SELECT wr AND strict FROM pragma_table_list WHERE name='versions'",
+        [],
+        |row| row.get::<_, bool>(0)
+    )?);
     let proposed = crate::domain::Version {
         number: VersionNum::FIRST,
         created_at: 1,
@@ -341,7 +343,7 @@ fn id_lookup_omits_missing_and_repeated_ids_without_sorting() -> Result<()> {
     let mut lookup = connection.prepare(super::LOOKUP_CONTAINERS)?;
     let mut ids = lookup
         .query_map([r#"["019999","000000","absent","019999"]"#], |row| {
-            row.get::<_, String>(4)
+            row.get::<_, String>("id")
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     ids.sort_unstable();
@@ -390,7 +392,7 @@ fn recursive_pages_seek_past_siblings_between_parent_and_children() -> Result<()
     let connection = listing_fixture()?;
     connection.execute_batch(
         "UPDATE containers SET folder='/disk-old' WHERE folder='/disk';
-         INSERT INTO containers(id,folder,name,latest_blake3,data) VALUES ('parent','/disk','z','','{}')",
+         INSERT INTO containers(id,folder,name,data) VALUES ('parent','/disk','z','{}')",
     )?;
     let mut listing = connection.prepare(LIST_CONTAINERS)?;
     for (cursor, expected) in [("", ["z", "010000"]), ("z", ["010000", "010001"])] {
@@ -488,37 +490,23 @@ fn tagged_pages_use_the_tag_index_for_sparse_filters() -> Result<()> {
 }
 
 #[test]
-fn sqlite_waits_for_locks_and_readers_skip_a_busy_slot() -> Result<()> {
-    let directory = TestDir::create()?;
-    let (db, missing) = Db::open(&directory.0.join("index.sqlite"))?;
-    assert!(missing);
-    db.rebuild(None, |_| Ok(()))?;
-    let held = db.readers[0].lock().map_err(|_| Error::Recovery)?;
-    let timeout = thread::scope(|scope| {
-        let (sender, receiver) = mpsc::channel();
-        let db = &db;
-        scope.spawn(move || {
-            let result: Result<u64> = db.read().and_then(|reader| {
-                Ok(reader.pragma_query_value(None, "busy_timeout", |row| row.get(0))?)
-            });
-            let _ = sender.send(result);
-        });
-        let result = receiver.recv_timeout(Duration::from_secs(2));
-        drop(held);
-        result
-    });
-    assert_eq!(timeout.map_err(|_| Error::Recovery)??, 5_000);
+fn each_index_has_an_independent_memory_database() -> Result<()> {
+    let indexed = Db::new()?;
+    let fresh = Db::new()?;
+    let folder = FolderPath::parse("/disk")?;
+    indexed.write(|tx| super::put_folder(tx, &folder))?;
+    assert!(indexed.has_folder(&folder)?);
+    assert!(!fresh.has_folder(&folder)?);
     Ok(())
 }
 
 #[test]
 fn oversized_catalog_pages_return_a_cursor_for_the_remaining_items() -> Result<()> {
-    let root = TestDir::create()?;
-    let (db, _) = Db::open(&root.0.join("index.sqlite"))?;
+    let db = Db::new()?;
     let folder = FolderPath::parse("/disk")?;
     let disk = DiskName::parse("recycle")?;
     let hash = Blake3Hash::parse("a".repeat(64))?;
-    db.rebuild(None, |tx| {
+    db.write(|tx| {
         super::put_folder(tx, &folder)?;
         for index in 0..257 {
             let id = format!("{index:032x}");
@@ -528,7 +516,7 @@ fn oversized_catalog_pages_return_a_cursor_for_the_remaining_items() -> Result<(
                 name: FileName::parse(format!("{index:03}"))?,
                 tags: vec![],
                 latest_version: VersionNum::FIRST,
-                latest_blake3: Some(hash.clone()),
+                latest_blake3: hash.clone(),
                 created_at: 1,
                 updated_at: 1,
             };
@@ -571,8 +559,7 @@ fn oversized_catalog_pages_return_a_cursor_for_the_remaining_items() -> Result<(
 
 #[test]
 fn folder_lists_exclude_the_parent_and_similarly_named_neighbors() -> Result<()> {
-    let root = TestDir::create()?;
-    let (db, _) = Db::open(&root.0.join("index.sqlite"))?;
+    let db = Db::new()?;
     let paths = [
         "/",
         "/disk",
@@ -582,7 +569,7 @@ fn folder_lists_exclude_the_parent_and_similarly_named_neighbors() -> Result<()>
         "/disk/a/中/子",
         "/disk/a0",
     ];
-    db.rebuild(None, |tx| {
+    db.write(|tx| {
         for path in paths {
             super::put_folder(tx, &FolderPath::parse(path)?)?;
         }

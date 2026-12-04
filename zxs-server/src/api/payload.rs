@@ -21,7 +21,7 @@ pub async fn send(
         let permit = if let Ok(permit) = Arc::clone(&slots).try_acquire_owned() {
             permit
         } else {
-            // A queued request must not keep a pruned or recycled payload alive.
+            // A queued request must not keep a recycled payload alive.
             drop(file);
             let permit = slots.acquire_owned().await.map_err(|_| Error::Recovery)?;
             (version, file) = open().await?;

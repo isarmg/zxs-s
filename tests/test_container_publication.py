@@ -14,10 +14,10 @@ from time import monotonic, sleep
 from unittest import skipUnless
 
 from behavior_support import ServerCase
-from smoke import context_connection, upload_headers
+from smoke import PREPARE, context_connection, upload_headers
 
 
-# Only the fixture's server loads this shim. The first matching fsync waits for the
+# Only fixture processes load this shim. The first matching fsync waits for the
 # test to close its socket after the real Linux system call succeeds.
 PAUSE_FSYNC = r"""
 #include <errno.h>
@@ -92,6 +92,9 @@ class ContainerPublication(ServerCase):
                      ZXS_TEST_SYNC_SOCKET=str(address))
         t.start()
         t.login_session()
+        return self.sync_listener(address)
+
+    def sync_listener(self, address):
         listener = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
         listener.bind(str(address))
         self.addCleanup(address.unlink, missing_ok=True)
@@ -123,11 +126,11 @@ class ContainerPublication(ServerCase):
         self.assertEqual(self.payload(cid, 2), (name + " v2").encode())
 
     @contextmanager
-    def crash_after_sync(self, directory, method, path, body=None):
+    def crash_after_sync(self, directory, method, path, body=None, status=200):
         t = self.zxs
         listener = self.watch_sync(directory)
         with ThreadPoolExecutor(1) as pool:
-            request = pool.submit(t.http, method, path, 200, body)
+            request = pool.submit(t.http, method, path, status, body)
             with self.at_sync(listener):
                 yield
                 t.stop(crash=True)
@@ -143,8 +146,9 @@ class ContainerPublication(ServerCase):
         t.make_folders(target)
         destination = t.data / target.lstrip("/")
         live = t.data / source.lstrip("/") / name
-        move = {"expected_path": f"{source}/{name}", "folder": target}
-        with self.crash_after_sync(destination, "PATCH", f"/containers/{cid}", move):
+        move = {"from": f"{source}/{name}", "to": f"{target}/{name}"}
+        with self.crash_after_sync(destination, "POST", f"/containers/{cid}/move", move):
+            self.assertFalse((t.data / ".zxs/inflight").exists())
             self.assertEqual(json.loads((live / ".zxs").read_bytes())["container_id"], cid)
             new_id = json.loads((destination / name / ".zxs").read_bytes())["container_id"]
             self.assertNotEqual(new_id, cid)
@@ -162,8 +166,8 @@ class ContainerPublication(ServerCase):
         archive = t.recycle / "rec1"
         live = t.data / source.lstrip("/") / name
         with self.crash_after_sync(archive, "DELETE", f"/containers/{cid}?expected_version=2"):
-            batch, = archive.glob("????-??-??_*")
-            self.assertEqual(list((archive / ".zxs/incoming").iterdir()), [])
+            batch, = archive.glob("[0-9]*_*")
+            self.assertEqual(list((archive / ".zxs/staging").iterdir()), [])
             self.assertEqual(json.loads((live / ".zxs").read_bytes())["container_id"], cid)
             self.assertEqual(json.loads((batch / name / ".zxs").read_bytes())["container_id"], cid)
         entry, = t.http("GET", "/recycle", 200)[0]["entries"]
@@ -174,6 +178,90 @@ class ContainerPublication(ServerCase):
         self.assertNotEqual(saved["container_id"], cid)
         self.assert_history(saved["container_id"], name, versions)
         self.assert_history(cid, name, versions)
+
+    def test_interrupted_prune_keeps_remaining_versions_until_explicit_retry(self):
+        t = self.zxs
+        folder, name = "/disk1/history", "notes.txt"
+        cid, versions = self.history_file(folder, name)
+        latest = self.append(cid, 2, b"v3")["version"]
+        disk = t.data / "disk1"
+        container = disk / "history" / name
+        metadata = (container / ".zxs").read_bytes()
+        relative = f"history/{name}"
+        t.stop()
+        address = self.library.parent / "sync.sock"
+        env = dict(t.env, LD_PRELOAD=str(self.library), ZXS_TEST_SYNC_DIR=str(container),
+                   ZXS_TEST_SYNC_SOCKET=str(address))
+        listener = self.sync_listener(address)
+        with subprocess.Popen([PREPARE, *t.prune_args(disk, relative, 3)], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as prune:
+            try:
+                with self.at_sync(listener):
+                    self.assertFalse((container / "v000001").exists())
+                    self.assertTrue((container / "v000002").is_dir())
+                    retired, = (disk / ".zxs/staging").glob(f"*/v000001/{name}")
+                    self.assertEqual(retired.read_bytes(), name.encode())
+                    with self.assertRaisesRegex(AssertionError, "data disk disk1 is locked by another process"):
+                        t.start()
+                    t.stop()
+                    self.assertEqual(retired.read_bytes(), name.encode())
+                    prune.kill()
+                    prune.wait(timeout=5)
+            finally:
+                if prune.poll() is None:
+                    prune.kill()
+
+        t.start()
+        t.login_session()
+        self.assertEqual((container / ".zxs").read_bytes(), metadata)
+        self.assertEqual(self.detail(cid)["versions"], [versions[1], latest])
+        self.assertEqual(self.payload(cid, 2), (name + " v2").encode())
+        self.assertFalse(list((disk / ".zxs/staging").iterdir()))
+        t.stop()
+        self.assertEqual(t.prune(disk, relative, 3), {"removed": [2], "retained": [3]})
+        t.start()
+        t.login_session()
+        self.assertEqual(self.detail(cid)["versions"], [latest])
+        self.assertEqual(self.payload(cid, 3), b"v3")
+
+    def test_interrupted_renumber_exposes_one_complete_history_on_restart(self):
+        t = self.zxs
+        folder, name = "/disk1/renumber", "notes.txt"
+        cid, versions = self.history_file(folder, name)
+        latest = self.append(cid, 2, b"third version")["version"]
+        disk = t.data / "disk1"
+        container = disk / "renumber" / name
+        relative = f"renumber/{name}"
+        t.stop()
+
+        address = self.library.parent / "sync.sock"
+        env = dict(t.env, LD_PRELOAD=str(self.library), ZXS_TEST_SYNC_DIR=str(container.parent),
+                   ZXS_TEST_SYNC_SOCKET=str(address))
+        listener = self.sync_listener(address)
+        arguments = [*t.prune_args(disk, relative, 2), "--renumber", "--expected-id", cid]
+        with subprocess.Popen([PREPARE, *arguments], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as prune:
+            try:
+                with self.at_sync(listener):
+                    old, = (disk / ".zxs/staging").iterdir()
+                    self.assertEqual(json.loads((old / ".zxs").read_bytes())["container_id"], cid)
+                    self.assertEqual((old / "v000001" / name).read_bytes(), name.encode())
+                    new_id = json.loads((container / ".zxs").read_bytes())["container_id"]
+                    self.assertNotEqual(new_id, cid)
+                    prune.kill()
+                    prune.wait(timeout=5)
+            finally:
+                if prune.poll() is None:
+                    prune.kill()
+
+        t.start()
+        t.login_session()
+        t.http("GET", f"/containers/{cid}", 404)
+        self.assertEqual(self.detail(new_id)["versions"], [versions[1] | {"version": 1},
+                                                          latest | {"version": 2}])
+        self.assertEqual(self.payload(new_id, 1), (name + " v2").encode())
+        self.assertEqual(self.payload(new_id, 2), b"third version")
+        self.assertFalse(list((disk / ".zxs/staging").iterdir()))
 
     def wait_for_stage(self, directory, pattern):
         deadline = monotonic() + 5
@@ -200,9 +288,6 @@ class ContainerPublication(ServerCase):
             writing = pool.submit(self.append, cid, 1, b"winner")
             with self.at_sync(listener):
                 self.assertTrue((t.path(first) / "v000002/first").is_file())
-                busy = t.prune(cid, 1, 1, 1, status=409)
-                self.assertEqual(busy["code"], "conflict")
-                self.assertEqual(busy["reason"], "container_busy")
                 # Neither root can be a container path or block a whole disk during preflight.
                 for container, claimed, status, code in [
                     (others[0], "/disk1", 409, "path_changed"),
@@ -233,8 +318,8 @@ class ContainerPublication(ServerCase):
             writing = pool.submit(self.append, cid, 1, b"new revision")
             with self.at_sync(listener):
                 self.assertTrue((self.zxs.path(container) / "v000002/draft").is_file())
-                edit = {"expected_path": "/disk1/team/draft", "name": "final"}
-                rename = self.send_edit(f"/containers/{cid}", edit)
+                edit = {"from": "/disk1/team/draft", "to": "/disk1/team/final"}
+                rename = self.send_edit(f"/containers/{cid}/move", edit, "POST")
                 indexed, = self.listing(ids=cid)["containers"]
                 self.assertEqual(indexed["latest_version"], 1)
                 self.assertFalse(select([rename.sock], [], [], .25)[0], "rename replied before publication")
@@ -257,8 +342,6 @@ class ContainerPublication(ServerCase):
         first = self.create(original + "/nested", "draft", b"original", tags=["before"])
         cid = first["container"]["container_id"]
         latest = self.append(cid, 1, b"revision")
-        history_id = self.create(original, "history", b"v1")["container"]["container_id"]
-        retained = self.append(history_id, 1, b"v2")["version"]
         t.http("POST", "/folders", 201, {"folder": "/disk1/archive"})
         listener = self.watch_sync(t.data / "disk1/archive")
         with ThreadPoolExecutor(1) as pool:
@@ -266,13 +349,12 @@ class ContainerPublication(ServerCase):
             with self.at_sync(listener):
                 self.assertTrue((t.data / "disk1/archive/team/nested/draft/v000002/draft").is_file())
                 route = f"/containers/{cid}"
-                tagging = self.send_edit(route, {"expected_tags": ["before"], "tags": ["after"]})
-                prune = self.send_edit(f"/containers/{history_id}/prune", {"first_retained_version": 2,
-                                       "expected_latest_version": 2, "expected_first_retained_version": 1}, "POST")
-                stale = self.send_edit(route, {"expected_path": original + "/nested/draft", "name": "other"})
+                tagging = self.send_edit(route + "/tags", {"add": ["after"], "remove": ["before"]})
+                stale = self.send_edit(route + "/move",
+                                       {"from": original + "/nested/draft", "to": original + "/nested/other"}, "POST")
                 indexed, = self.listing(ids=cid)["containers"]
                 self.assertEqual(indexed["folder"], original + "/nested")
-                self.assertFalse(select([tagging.sock, stale.sock, prune.sock], [], [], .25)[0])
+                self.assertFalse(select([tagging.sock, stale.sock], [], [], .25)[0])
             self.assertEqual(move.result()[0]["folder"], moved)
         response = tagging.getresponse()
         data = response.read()
@@ -283,24 +365,19 @@ class ContainerPublication(ServerCase):
         response = stale.getresponse()
         self.assertEqual(response.status, 409)
         self.assertEqual(json.loads(response.read())["reason"], "path_changed")
-        response = prune.getresponse()
-        self.assertEqual(response.status, 204, response.read())
-        self.assertEqual(self.detail(history_id)["versions"], [retained])
-        t.http("GET", f"/containers/{history_id}/versions/1/payload", 404)
-        self.assertEqual(self.payload(history_id, 2), b"v2")
         self.assertEqual(self.detail(cid),
                          {"container": updated, "versions": [first["version"], latest["version"]]})
         self.assertEqual(self.payload(cid, 1), b"original")
         self.assertEqual(self.payload(cid, 2), b"revision")
 
-    def test_marker_storage_full_before_and_after_rename(self):
+    def test_storage_full_during_tag_preparation_and_publication(self):
         t = self.zxs
         item = self.create("/disk1", "original", b"original")["container"]
-        route = f"/containers/{item['container_id']}"
-        inflight = t.data / ".zxs/inflight"
+        route = f"/containers/{item['container_id']}/tags"
+        staging = t.data / "disk1/.zxs/staging"
         trigger = t.root / "fail-one-sync"
-        edit = {"tags": ["new"], "expected_tags": []}
-        for pattern, published in [(inflight / "*.tmp", False), (inflight, True)]:
+        edit = {"add": ["new"], "remove": []}
+        for pattern, published in [(staging / "*.tmp", False), (t.path(item), True)]:
             with self.subTest(published=published):
                 t.stop()
                 t.env.update(LD_PRELOAD=str(self.library), ZXS_TEST_FULL_PATTERN=str(pattern),
@@ -311,26 +388,25 @@ class ContainerPublication(ServerCase):
                 error, _ = t.http("PATCH", route, 507, edit)
                 self.assertEqual(error["code"], "storage_full")
                 self.assertFalse(trigger.exists())
-                self.assertEqual(json.loads((t.path(item) / ".zxs").read_bytes())["tags"], [])
+                tags = ["new"] if published else []
+                self.assertEqual(json.loads((t.path(item) / ".zxs").read_bytes())["tags"], tags)
+                self.assertFalse((t.data / ".zxs/inflight").exists())
                 if published:
-                    marker, = inflight.iterdir()
-                    self.assertEqual(marker.suffix, ".dirty")
                     for _ in range(2):
                         self.assertEqual(t.http("GET", "/folders?folder=/disk2", 503)[0]["code"], "recovery_required")
                     log = (t.root / "server.log").read_text()
                     self.assertEqual(log.count("entering recovery mode"), 1)
-                    self.assertIn(marker.stem, log)
-                    self.assertIn("publish_marker", log)
+                    self.assertIn("apply_files", log)
                     self.assertIn("No space left on device", log)
                 else:
-                    self.assertEqual(list(inflight.iterdir()), [])
-                    self.assertEqual(list((t.data / "disk1/.zxs/staging").iterdir()), [])
+                    self.assertEqual(list(staging.iterdir()), [])
                     t.http("POST", "/folders", 201, {"folder": "/disk2/independent"})
                     self.assertNotIn("entering recovery mode", (t.root / "server.log").read_text())
         t.stop()
         t.start()
         t.login_session()
-        self.assertEqual(t.http("PATCH", route, 200, edit)[0]["tags"], ["new"])
+        self.assertEqual(self.detail(item["container_id"])["container"]["tags"], ["new"])
+        self.assertEqual(list(staging.iterdir()), [])
 
     def test_crash_mid_publication_recovers_without_losing_acknowledged_sibling(self):
         t = self.zxs
@@ -385,14 +461,14 @@ class ContainerPublication(ServerCase):
         t.http("POST", "/folders", 201, {"folder": "/disk1/final"})
         target = t.data / "disk1/final"
         listener = self.watch_sync(target)
-        fields = {"folder": "/disk1/final", "name": "shared"}
+        destination = "/disk1/final/shared"
         with ThreadPoolExecutor(1) as pool:
-            rename = pool.submit(t.http, "PATCH", f"/containers/{first}", 200,
-                                 fields | {"expected_path": "/disk1/source/first"})
+            rename = pool.submit(t.http, "POST", f"/containers/{first}/move", 200,
+                                 {"from": "/disk1/source/first", "to": destination})
             with self.at_sync(listener):
                 self.assertTrue((target / "shared").is_dir())
-                other = self.send_edit(f"/containers/{second}",
-                                        fields | {"expected_path": "/disk1/other/second"})
+                other = self.send_edit(f"/containers/{second}/move",
+                                       {"from": "/disk1/other/second", "to": destination}, "POST")
                 folder = self.send_edit("/folders", {"from": "/disk1/source", "to": "/disk1/moved"})
             self.assertEqual(rename.result()[0]["name"], "shared")
         reject = other.getresponse()

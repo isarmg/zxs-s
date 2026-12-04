@@ -1,19 +1,11 @@
 mod paths;
 mod queries;
-mod rebuild;
 mod rows;
 pub use paths::put_folder;
-pub(crate) use rebuild::check_indexed_paths;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    path::Path,
-    sync::{
-        Mutex, MutexGuard,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, Params, Transaction, params};
 
@@ -23,21 +15,19 @@ use crate::domain::{
 };
 use rows::json;
 
-const REBUILD_SCHEMA: &str = "
-DROP TABLE IF EXISTS main.versions; DROP TABLE IF EXISTS main.tags; DROP TABLE IF EXISTS main.containers;
-DROP TABLE IF EXISTS main.folders; DROP TABLE IF EXISTS main.recycle_bin;
+const SCHEMA: &str = "
 CREATE TABLE folders(path TEXT PRIMARY KEY, parent_key TEXT NOT NULL) STRICT;
 CREATE INDEX folder_parent ON folders(parent_key,path);
 CREATE TABLE containers(
     id TEXT PRIMARY KEY, folder TEXT NOT NULL, name TEXT NOT NULL,
     path_key TEXT GENERATED ALWAYS AS (folder||'/'||name) VIRTUAL NOT NULL UNIQUE,
-    latest_blake3 TEXT NOT NULL, data TEXT NOT NULL
+    data TEXT NOT NULL
 ) STRICT;
 CREATE INDEX by_folder ON containers(folder,name,id);
 CREATE TABLE versions(
     id TEXT NOT NULL REFERENCES containers(id) ON UPDATE CASCADE ON DELETE CASCADE,
     version INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(id,version)
-) STRICT;
+) STRICT, WITHOUT ROWID;
 CREATE TABLE tags(
     id TEXT NOT NULL REFERENCES containers(id) ON UPDATE CASCADE ON DELETE CASCADE,
     tag TEXT NOT NULL, PRIMARY KEY(id,tag)
@@ -46,7 +36,7 @@ CREATE INDEX by_tag ON tags(tag,id);
 CREATE TABLE recycle_bin(id TEXT PRIMARY KEY, recycled_at INTEGER NOT NULL, recycle_disk TEXT NOT NULL, data TEXT NOT NULL) STRICT;
 CREATE INDEX recycle_time ON recycle_bin(recycled_at DESC,id DESC);";
 
-const FIND_CONTAINER: &str = "SELECT folder,name,latest_blake3,data,id FROM containers WHERE id=?1";
+const FIND_CONTAINER: &str = "SELECT folder,name,data,id FROM containers WHERE id=?1";
 const FIND_PAYLOAD: &str =
     "SELECT c.folder,c.name,v.version,v.data FROM containers c LEFT JOIN versions v
     ON v.id=c.id AND v.version=?2 WHERE c.id=?1";
@@ -57,7 +47,7 @@ const LIST_RECYCLED: &str = "SELECT id,recycled_at,recycle_disk,data FROM recycl
 macro_rules! container_listing_sql {
     ($from:literal, $tag:literal) => {
         concat!(
-            "WITH hits AS NOT MATERIALIZED (SELECT c.folder,c.name,c.latest_blake3,c.data,c.id FROM ",
+            "WITH hits AS NOT MATERIALIZED (SELECT c.folder,c.name,c.data,c.id FROM ",
             $from, " WHERE ", $tag, " AND (:keyword IS NULL OR instr(c.name,:keyword)>0))",
             " SELECT * FROM hits WHERE folder=:folder AND :cursor_folder=:folder AND (name,id)>(:cursor_name,:cursor_id)",
             " UNION ALL SELECT * FROM hits WHERE (folder,name,id)>(max(:cursor_folder,:desc_start),:cursor_name,:cursor_id)",
@@ -78,7 +68,7 @@ const LIST_TAGGED_CONTAINERS: &str = container_listing_sql!(
 const LIST_FOLDERS: &str = "SELECT path FROM folders WHERE parent_key=?1 ORDER BY path";
 const LIST_DESCENDANTS: &str = "SELECT path FROM folders WHERE path>?1 AND path<?2 ORDER BY path";
 const LOOKUP_CONTAINERS: &str = "
-    SELECT folder,name,latest_blake3,data,id FROM containers
+    SELECT folder,name,data,id FROM containers
     WHERE id IN (SELECT value FROM json_each(?1))";
 const FOLDER_OCCUPIED: &str = "SELECT EXISTS(SELECT 1 FROM containers WHERE folder=?1)
     OR EXISTS(SELECT 1 FROM folders WHERE parent_key=?1)";
@@ -103,66 +93,33 @@ fn container_listing(read: &Connection, filter: &Filter, limit: usize) -> Result
 }
 
 pub struct Db {
-    writer: Mutex<Connection>,
-    readers: Vec<Mutex<Connection>>,
-    cursor: AtomicUsize,
+    connection: Mutex<Connection>,
 }
 
 impl Db {
-    pub fn open(path: &Path) -> Result<(Self, bool)> {
-        let setup = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;";
-        let writer = rows::open(path, setup)?;
-        let empty = rows::index_empty(&writer)?;
-        writer.execute_batch(
-            "CREATE TABLE IF NOT EXISTS online_disks(snapshot TEXT PRIMARY KEY) STRICT;",
-        )?;
-        let readers = (0..8)
-            .map(|_| rows::open(path, "PRAGMA query_only=ON;").map(Mutex::new))
-            .collect::<Result<_>>()?;
-        Ok((
-            Self {
-                writer: Mutex::new(writer),
-                readers,
-                cursor: AtomicUsize::new(0),
-            },
-            empty,
-        ))
-    }
-
-    pub fn online_matches(&self, online: &str) -> Result<bool> {
-        let db = self.read()?;
-        Ok(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM online_disks WHERE snapshot=?1)",
-            [online],
-            |r| r.get(0),
-        )?)
+    pub fn new() -> Result<Self> {
+        let connection = Connection::open_in_memory()?;
+        connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;")?;
+        connection.execute_batch(SCHEMA)?;
+        Ok(Self {
+            connection: Mutex::new(connection),
+        })
     }
 
     pub fn write(&self, change: impl FnOnce(&Transaction<'_>) -> Result<()>) -> Result<()> {
-        let writer = self.writer.lock().map_err(|_| Error::Recovery)?;
-        write_index(&writer, change)
+        write_index(&*self.lock()?, change)
     }
 
-    fn read(&self) -> Result<MutexGuard<'_, Connection>> {
-        let start = self.cursor.fetch_add(1, Ordering::Relaxed) % self.readers.len();
-        self.readers
-            .iter()
-            .cycle()
-            .skip(start)
-            .take(self.readers.len())
-            .find_map(|reader| reader.try_lock().ok())
-            .map_or_else(
-                || self.readers[start].lock().map_err(|_| Error::Recovery),
-                Ok,
-            )
+    fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.connection.lock().map_err(|_| Error::Recovery)
     }
 }
 
 fn write_index(
-    writer: &Connection,
+    connection: &Connection,
     change: impl FnOnce(&Transaction<'_>) -> Result<()>,
 ) -> Result<()> {
-    let tx = writer.unchecked_transaction()?;
+    let tx = connection.unchecked_transaction()?;
     change(&tx)?;
     tx.commit().map_err(Into::into)
 }
@@ -174,15 +131,13 @@ fn execute(tx: &Transaction<'_>, sql: &str, parameters: impl Params) -> Result<(
 
 fn add_container(tx: &Transaction<'_>, c: &Container) -> Result<()> {
     paths::require_folder(tx, &c.folder)?;
-    paths::container_slot(tx, &c.folder.child(&c.name)?, None)?;
-    let sql = "INSERT INTO containers(id,folder,name,latest_blake3,data) VALUES(?1,?2,?3,?4,?5)
+    paths::container_slot(tx, &c.folder.child(&c.name)?)?;
+    let sql = "INSERT INTO containers(id,folder,name,data) VALUES(?1,?2,?3,?4)
         ON CONFLICT(id) DO NOTHING";
-    let hash = c.latest_blake3.as_ref().ok_or(Error::Recovery)?;
     let parameters = params![
         c.id.as_str(),
         c.folder.as_str(),
         c.name.as_str(),
-        hash.as_str(),
         rows::container_data(c)?
     ];
     let changed = tx.prepare_cached(sql)?.execute(parameters)?;
@@ -236,12 +191,7 @@ fn put_commit(tx: &Transaction<'_>, commit: &Commit) -> Result<()> {
     if commit.version.number == VersionNum::FIRST {
         add_container(tx, c)?;
     } else {
-        tx.prepare_cached("UPDATE containers SET latest_blake3=?1,data=?2 WHERE id=?3")?
-            .execute(params![
-                c.latest_blake3.as_ref().ok_or(Error::Recovery)?.as_str(),
-                rows::container_data(c)?,
-                c.id.as_str()
-            ])?;
+        update_summary(tx, c)?;
     }
     put_version(tx, &c.id, &commit.version)
 }
@@ -258,21 +208,21 @@ fn change_container_row(tx: &Transaction<'_>, sql: &str, parameters: impl Params
     }
 }
 
-fn patch_container(
-    tx: &Transaction<'_>,
-    previous: &Container,
-    container: &Container,
-) -> Result<()> {
-    let id = previous.id.as_str();
-    if previous.tags != container.tags {
-        change_container_row(
-            tx,
-            "UPDATE containers SET data=?1 WHERE id=?2",
-            params![rows::container_data(container)?, id],
-        )?;
-        execute(tx, "DELETE FROM tags WHERE id=?1", [id])?;
-        return put_tags(tx, container);
-    }
+fn update_summary(tx: &Transaction<'_>, container: &Container) -> Result<()> {
+    change_container_row(
+        tx,
+        "UPDATE containers SET data=?1 WHERE id=?2",
+        params![rows::container_data(container)?, container.id.as_str()],
+    )
+}
+
+fn update_tags(tx: &Transaction<'_>, container: &Container) -> Result<()> {
+    update_summary(tx, container)?;
+    execute(tx, "DELETE FROM tags WHERE id=?1", [container.id.as_str()])?;
+    put_tags(tx, container)
+}
+
+fn move_container(tx: &Transaction<'_>, previous: &Container, container: &Container) -> Result<()> {
     if previous.folder != container.folder {
         paths::require_folder(tx, &container.folder)?;
     }
@@ -284,7 +234,7 @@ fn patch_container(
             container.id.as_str(),
             container.folder.as_str(),
             container.name.as_str(),
-            id,
+            previous.id.as_str(),
         ],
     )
 }
@@ -292,11 +242,12 @@ fn patch_container(
 pub fn apply_change(tx: &Transaction<'_>, change: &Change) -> Result<()> {
     match change {
         Change::Publish { commit } => put_commit(tx, commit),
-        Change::Patch {
+        Change::UpdateTags(container) => update_tags(tx, container),
+        Change::MoveContainer {
             previous,
             container,
             ..
-        } => patch_container(tx, previous, container),
+        } => move_container(tx, previous, container),
         Change::Recycle { source, entry } => {
             change_container_row(
                 tx,
@@ -309,14 +260,6 @@ pub fn apply_change(tx: &Transaction<'_>, change: &Change) -> Result<()> {
             remove_recycle(tx, entry)?;
             put_detail(tx, detail)
         }
-        Change::Prune {
-            container,
-            retired_versions,
-        } => execute(
-            tx,
-            "DELETE FROM versions WHERE id=?1 AND version<?2",
-            params![container.id.as_str(), retired_versions.end.get()],
-        ),
         Change::CreateFolder { folder } => {
             let parent = folder.parent().ok_or(Error::Recovery)?;
             paths::require_folder(tx, &parent)?;

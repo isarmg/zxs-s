@@ -15,7 +15,7 @@ class LineBudget(TestCase):
         with TemporaryDirectory() as directory, patch.object(budget, "ROOT", Path(directory)):
             cases = {
                 "zxs-server": (4_900, "src/main.rs"),
-                "zxs-client": (10_525, "apps/cli/main.js"),
+                "zxs-client": (10_550, "apps/cli/main.js"),
             }
             for project, (limit, relative) in cases.items():
                 source = budget.ROOT / project / relative

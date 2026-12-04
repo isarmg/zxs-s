@@ -9,7 +9,7 @@ use super::{
     input_error, invalid, token,
 };
 use crate::{
-    domain::{Commit, Container, FolderPath, Patch, Prune, Recycled, Restore},
+    domain::{Commit, Container, FolderMove, FolderPath, Recycled, Restore, TagEdit},
     service::{UploadHeaders, UploadIntent},
 };
 
@@ -45,23 +45,26 @@ pub async fn logout(AxState(state): AxState<Shared>, headers: HeaderMap) -> Resu
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn patch(
+pub async fn update_tags(
     AxState(state): AxState<Shared>,
     Path(id): Path<ContainerId>,
-    body: ResultJson<Patch>,
+    body: ResultJson<TagEdit>,
 ) -> Result<Json<Container>> {
-    let patch = checked(body)?;
-    blocking(move || state.patch(&id, patch)).await.map(Json)
+    let edit = checked(body)?;
+    blocking(move || state.update_tags(&id, edit))
+        .await
+        .map(Json)
 }
 
-pub async fn prune(
+pub async fn move_container(
     AxState(state): AxState<Shared>,
     Path(id): Path<ContainerId>,
-    body: ResultJson<Prune>,
-) -> Result<StatusCode> {
-    let request = checked(body)?;
-    blocking(move || state.prune(&id, request)).await?;
-    Ok(StatusCode::NO_CONTENT)
+    body: ResultJson<FolderMove>,
+) -> Result<Json<Container>> {
+    let movement = checked(body)?;
+    blocking(move || state.move_container(&id, &movement))
+        .await
+        .map(Json)
 }
 
 pub async fn recycle(

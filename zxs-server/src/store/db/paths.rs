@@ -1,7 +1,7 @@
 use rusqlite::{Connection, Transaction, params};
 
 use super::{Db, FOLDER_OCCUPIED, LONGEST_PATH, rows};
-use crate::domain::{ContainerId, Error, FileName, FolderPath, MAX_PATH_BYTES, Result};
+use crate::domain::{Error, FolderPath, MAX_PATH_BYTES, Result};
 
 const MOVE_FOLDERS: &str = "UPDATE folders SET
     path=?2||substr(path,length(?1)+1),
@@ -12,20 +12,15 @@ const MOVE_CONTAINERS: &str = "UPDATE containers SET folder=?2||substr(folder,le
 
 impl Db {
     pub fn require_folder(&self, path: &FolderPath) -> Result<()> {
-        require_folder(&*self.read()?, path)
+        require_folder(&*self.lock()?, path)
     }
 
     pub fn require_parent(&self, parent: &FolderPath) -> Result<()> {
-        require_parent(&*self.read()?, parent)
+        require_parent(&*self.lock()?, parent)
     }
 
-    pub fn check_container(
-        &self,
-        (folder, name): (&FolderPath, &FileName),
-        except: Option<&ContainerId>,
-    ) -> Result<()> {
-        let path = folder.child(name)?;
-        container_slot(&*self.read()?, &path, except)
+    pub fn check_container(&self, path: &FolderPath) -> Result<()> {
+        container_slot(&*self.lock()?, path)
     }
 
     pub fn check_move_folder(&self, from: &FolderPath, to: &FolderPath) -> Result<()> {
@@ -37,7 +32,7 @@ impl Db {
                 "a folder cannot move into its own subtree".into(),
             ));
         }
-        let conn = self.read()?;
+        let conn = self.lock()?;
         require_folder(&conn, from)?;
         folder_target(&conn, to, Some(from))?;
         let (old_len, new_len) = (from.as_str().len(), to.as_str().len());
@@ -55,7 +50,7 @@ impl Db {
     }
 
     pub fn check_delete_folder(&self, folder: &FolderPath) -> Result<()> {
-        let conn = self.read()?;
+        let conn = self.lock()?;
         require_folder(&conn, folder)?;
         let occupied = conn
             .prepare_cached(FOLDER_OCCUPIED)?
@@ -73,12 +68,8 @@ pub(super) fn descendants(key: &str) -> (String, String) {
     (format!("{trimmed}/"), format!("{trimmed}0"))
 }
 
-pub(super) fn container_slot(
-    conn: &Connection,
-    path: &FolderPath,
-    except: Option<&ContainerId>,
-) -> Result<()> {
-    match occupant(conn, path, (None, except))? {
+pub(super) fn container_slot(conn: &Connection, path: &FolderPath) -> Result<()> {
+    match occupant(conn, path, None)? {
         Some(true) => Err(conflict("the path is occupied by folder", path)),
         Some(false) => Err(conflict("the path is occupied by a container:", path)),
         None => Ok(()),
@@ -90,7 +81,7 @@ pub(super) fn folder_target(
     path: &FolderPath,
     except: Option<&FolderPath>,
 ) -> Result<()> {
-    match occupant(conn, path, (except, None))? {
+    match occupant(conn, path, except)? {
         Some(true) => Err(conflict("folder already exists as", path)),
         Some(false) => Err(conflict("the path is occupied by a container:", path)),
         None => Ok(()),
@@ -100,15 +91,11 @@ pub(super) fn folder_target(
 fn occupant(
     conn: &Connection,
     path: &FolderPath,
-    (folder, container): (Option<&FolderPath>, Option<&ContainerId>),
+    except_folder: Option<&FolderPath>,
 ) -> Result<Option<bool>> {
     let sql = "SELECT 1 FROM folders WHERE path=?1 AND path IS NOT ?2
-               UNION ALL SELECT 0 FROM containers WHERE path_key=?1 AND id IS NOT ?3";
-    let parameters = params![
-        path.as_str(),
-        folder.map(FolderPath::as_str),
-        container.map(ContainerId::as_str)
-    ];
+               UNION ALL SELECT 0 FROM containers WHERE path_key=?1";
+    let parameters = params![path.as_str(), except_folder.map(FolderPath::as_str)];
     rows::one(conn, sql, parameters, |row| Ok(row.get(0)?))
 }
 
@@ -144,7 +131,7 @@ pub(super) fn require_parent(conn: &Connection, parent: &FolderPath) -> Result<(
     let mut path = parent;
     let mut ancestor;
     loop {
-        match occupant(conn, path, (None, None))? {
+        match occupant(conn, path, None)? {
             Some(true) if path == parent => return Ok(()),
             Some(true) => break,
             Some(false) => return Err(conflict("a container occupies ancestor", path)),

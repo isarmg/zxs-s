@@ -30,6 +30,7 @@ impl TestDir {
         let mut store = Store {
             paths: Layout::new(data, recycle),
         };
+        fs::create_dir(store.paths.system())?;
         store.paths.data_disks = store.register_disks(DiskKind::Data, &[])?;
         store.paths.recycle_disks = store.register_disks(DiskKind::Recycle, &[])?;
         store.prepare()?;

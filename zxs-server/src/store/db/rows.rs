@@ -1,5 +1,3 @@
-use std::{path::Path, time::Duration};
-
 use rusqlite::{Connection, Params, Row, types::ValueRef};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -11,9 +9,10 @@ use crate::domain::{
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct IndexedContainer<Tags> {
+struct IndexedContainer<Tags, Hash> {
     tags: Tags,
     latest_version: VersionNum,
+    latest_blake3: Hash,
     created_at: u64,
     updated_at: u64,
 }
@@ -85,6 +84,7 @@ pub(super) fn container_data(container: &Container) -> Result<String> {
     json(&IndexedContainer {
         tags: &container.tags,
         latest_version: container.latest_version,
+        latest_blake3: &container.latest_blake3,
         created_at: container.created_at,
         updated_at: container.updated_at,
     })
@@ -132,31 +132,15 @@ fn location(row: &Row<'_>) -> Result<(FolderPath, FileName)> {
 
 pub(super) fn container_row(row: &Row<'_>) -> Result<Container> {
     let (folder, name) = location(row)?;
-    let hash = Blake3Hash::parse(row.get::<_, String>(2)?)?;
-    let metadata: IndexedContainer<Vec<TagName>> = decode_json(row, 3)?;
+    let metadata: IndexedContainer<Vec<TagName>, Blake3Hash> = decode_json(row, 2)?;
     Ok(Container {
-        id: ContainerId::parse(row.get::<_, String>(4)?)?,
+        id: ContainerId::parse(row.get::<_, String>(3)?)?,
         folder,
         name,
         tags: metadata.tags,
         latest_version: metadata.latest_version,
-        latest_blake3: Some(hash),
+        latest_blake3: metadata.latest_blake3,
         created_at: metadata.created_at,
         updated_at: metadata.updated_at,
     })
-}
-
-pub(super) fn open(path: &Path, setup: &str) -> Result<Connection> {
-    let connection = Connection::open(path)?;
-    connection.busy_timeout(Duration::from_secs(5))?;
-    connection.execute_batch(setup)?;
-    Ok(connection)
-}
-
-pub(super) fn index_empty(connection: &Connection) -> Result<bool> {
-    Ok(connection.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='containers')",
-        [],
-        |row| row.get(0),
-    )?)
 }

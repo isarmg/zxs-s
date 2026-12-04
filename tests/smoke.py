@@ -14,9 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
-import tomllib
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlencode
 import zipfile
@@ -66,32 +64,29 @@ class Test:
         return process.stdout
 
     def offline(self, command, *args):
-        if command == "init":
-            for parent, kind, names in ((self.data, "data", ("disk1", "disk2")),
-                                        (self.recycle, "recycle", ("rec1", "rec2"))):
-                for name in names:
-                    self.prepare_disk(parent / name, kind)
-        out = self.local(SERVER, ["--data-dir", self.data, "--recycle-dir", self.recycle, command, *args])
-        if command == "init":
-            config = self.data / ".zxs/config.toml"
-            fresh = config.read_text()
-            assert 'listen = "0.0.0.0:7738"' in fresh
-            assert "layout =" not in fresh
-            assert 'kind = "data"' in (self.data / "disk1/.zxs/disk.toml").read_text()
-            assert 'kind = "recycle"' in (self.recycle / "rec1/.zxs/disk.toml").read_text()
+        roots = ["--data-dir", self.data, "--recycle-dir", self.recycle]
+        if command != "init":
+            return self.local(SERVER, [*roots, command, *args])
+        self.prepare_default_disks()
+        out = self.local(PREPARE, ["init-library", *roots, *args])
+        assert "Storage initialized" in out
+        config = self.data / ".zxs/config.toml"
+        fresh = config.read_text()
+        assert 'listen = "0.0.0.0:7738"' in fresh
+        assert "layout =" not in fresh
+        assert stat.S_IMODE(config.stat().st_mode) == 0o600
+        assert 'kind = "data"' in (self.data / "disk1/.zxs/disk.toml").read_text()
+        assert 'kind = "recycle"' in (self.recycle / "rec1/.zxs/disk.toml").read_text()
         return out
+
+    def prepare_default_disks(self):
+        for parent, kind, names in ((self.data, "data", ("disk1", "disk2")),
+                                    (self.recycle, "recycle", ("rec1", "rec2"))):
+            for name in names:
+                self.prepare_disk(parent / name, kind)
 
     def prepare_disk(self, disk, kind):
         return json.loads(self.local(PREPARE, ["init", disk, "--kind", kind]))
-
-    def mark_dirty(self, *disks):
-        assert self.process is None
-        disk_ids = [tomllib.loads((disk / ".zxs/disk.toml").read_text())["disk_id"] for disk in disks]
-        assert disk_ids and len(set(disk_ids)) == len(disk_ids)
-        marker = self.data / ".zxs/inflight" / (os.urandom(16).hex() + ".dirty")
-        with marker.open("x", encoding="utf-8") as record:
-            json.dump(disk_ids, record)
-        return marker
 
     def login_session(self):
         login, _ = self.http("POST", "/sessions", 201, {"password": PASSWORD})
@@ -104,10 +99,8 @@ class Test:
 
     def start(self):
         log = self.root / "server.log"
-        # Recovery syncs the entire affected filesystem before announcing the listener.
-        pending = self.data / ".zxs/inflight"
-        recovering = any(pending.glob("*.dirty"))
-        timeout = 60 if recovering else 5
+        # Startup syncs the online filesystems before announcing the listener.
+        timeout = 60
         with log.open("ab") as output, log.open("rb") as reader:
             reader.seek(0, os.SEEK_END)
             self.process = subprocess.Popen(
@@ -177,20 +170,28 @@ class Test:
         conn.endheaders()
         return conn
 
-    def prune(self, cid, first, latest, previous, status=204):
-        return self.http("POST", f"/containers/{cid}/prune", status, {
-            "first_retained_version": first,
-            "expected_latest_version": latest,
-            "expected_first_retained_version": previous,
-        })[0]
+    @staticmethod
+    def prune_args(disk, path, retain_from=None):
+        args = ["prune", str(disk), path]
+        if retain_from is not None:
+            args.extend(["--retain-from", str(retain_from)])
+        return args
+
+    def prune(self, disk, path, retain_from=None, expected=0, renumber=False, expected_id=None):
+        args = self.prune_args(disk, path, retain_from)
+        if renumber:
+            args.append("--renumber")
+        if expected_id is not None:
+            args.extend(["--expected-id", expected_id])
+        output = self.local(PREPARE, args, expected=expected)
+        return json.loads(output) if expected == 0 else None
 
     def path(self, container):
         return self.data / container["folder"].lstrip("/") / container["name"]
 
     def archived(self, entry):
         recycle = entry["recycle"]
-        date = datetime.fromtimestamp(recycle["recycled_at"], timezone.utc).date()
-        return self.recycle / entry["recycle_disk"] / f"{date}_{recycle['recycle_id']}"
+        return self.recycle / entry["recycle_disk"] / f"{recycle['recycled_at']}_{recycle['recycle_id']}"
 
 
 def upload_headers(params, digest=None):
@@ -525,7 +526,8 @@ def requested_page_sizes_and_tags(t):
         selected[f"{folder}/{container['name']}"] = container["container_id"]
         if index == 0:
             assert container["tags"] == sorted(set(tags))
-            changed = t.http("PATCH", f"/containers/{container['container_id']}", 200, {"expected_tags": container["tags"], "tags": tags})[0]
+            changed = t.http("PATCH", f"/containers/{container['container_id']}/tags", 200,
+                             {"add": tags, "remove": []})[0]
             assert changed["tags"] == sorted(set(tags))
     page = t.cli(t.a, "ls", folder, "--limit", 202)
     assert len(page["containers"]) == 202 and page["next_cursor"]
@@ -553,9 +555,7 @@ def recovery(t, cid):
     assert not (t.data / "disk1/crash.bin").exists()
     t.stop(crash=True)
     broken.close()
-    (t.data / ".zxs/index.sqlite").unlink()
-    for suffix in ("-wal", "-shm"):
-        (t.data / f".zxs/index.sqlite{suffix}").unlink(missing_ok=True)
+    assert not list((t.data / ".zxs").glob("index.sqlite*"))
     t.start()
     t.http("GET", f"/containers/{cid}", 401)
     t.login_session()
@@ -563,10 +563,13 @@ def recovery(t, cid):
     assert t.http("GET", f"/containers/{cid}", 200)[0]["container"]["latest_version"] == 4
     assert not list((t.data / "disk1/.zxs/staging").iterdir())
     assert not (t.data / "disk1/crash.bin").exists()
-    assert t.prune(cid, 3, 4, 1) == b""
+    assert not (t.data / ".zxs/inflight").exists()
+    container = t.http("GET", f"/containers/{cid}", 200)[0]["container"]
     t.stop()
+    _, disk, *subfolders = container["folder"].split("/")
+    relative = "/".join([*subfolders, container["name"]])
+    assert t.prune(t.data / disk, relative, 3) == {"removed": [1, 2], "retained": [3, 4]}
     assert "Verified" in t.offline("verify")
-    assert "Index rebuilt" in t.offline("rebuild-index")
     t.start()
     t.login_session()
     detail, _ = t.http("GET", f"/containers/{cid}", 200)
@@ -577,28 +580,20 @@ def recovery(t, cid):
     assert committed["version"]["version"] == 5
     t.stop()
     metadata = t.path(committed["container"]) / ".zxs"
-    current = json.loads(metadata.read_bytes())
-    assert current["first_retained_version"] == 3
-    # A stopped-service fixture for an append interrupted after publishing v000005.
-    dirty = t.mark_dirty(t.data / committed["container"]["folder"].split("/")[1])
-    previous = current | {"latest_version": 4}
-    metadata.write_text(json.dumps(previous))
+    current = metadata.read_bytes()
     t.start()
     t.login_session()
-    assert json.loads(metadata.read_bytes()) == current
-    assert not dirty.exists()
+    assert metadata.read_bytes() == current
     assert t.http("GET", f"/containers/{cid}", 200)[0]["versions"][-1] == committed["version"]
     assert t.http("GET", f"/containers/{cid}/versions/5/payload", 200)[0] == b"next after prune"
     t.stop()
     historical = t.path(committed["container"]) / "v000003/demo.txt"
     assert historical.is_file()
     historical.chmod(0o644)
-    for command in ("verify", "rebuild-index"):
-        t.local(SERVER, ["--data-dir", t.data, command], expected=1)
+    t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
     historical.chmod(0o444)
-    metadata.write_text(json.dumps(previous))
-    t.local(SERVER, ["--data-dir", t.data, "rebuild-index"], expected=1)
-    metadata.write_text(json.dumps(current))
+    assert metadata.read_bytes() == current
+    assert not list((t.data / ".zxs").glob("index.sqlite*"))
     assert "Verified" in t.offline("verify")
     t.start()
     t.login_session()
@@ -803,7 +798,7 @@ def folder_lifecycle(t):
         t.cli(t.a, "commit", source, "--folder", "/disk1/Tree/Nested")
     meta = tree / "Nested/Alpha.txt/.zxs"
     saved, stamp = meta.read_bytes(), meta.stat().st_mtime_ns
-    assert set(json.loads(saved)) == {"container_id", "tags", "first_retained_version", "latest_version", "created_at", "updated_at"}
+    assert set(json.loads(saved)) == {"container_id", "tags", "created_at", "updated_at"}
     mirror = t.root / "tree-mirror"
     mirror.mkdir()
     t.cli(mirror, "sync", "--folder", "/disk1/Tree")
@@ -823,8 +818,7 @@ def folder_lifecycle(t):
     meta = t.data / "disk2/Moved/Library/Nested/Alpha.txt/.zxs"
     destination_meta = json.loads(meta.read_bytes())
     assert destination_meta["container_id"] != source_meta["container_id"]
-    for field in ("tags", "first_retained_version", "latest_version"):
-        assert destination_meta[field] == source_meta[field]
+    assert destination_meta == source_meta | {"container_id": destination_meta["container_id"]}
     t.http("GET", f"/containers/{source_meta['container_id']}", 404)
 
     # Another workspace cannot infer a cross-disk ID replacement.
@@ -991,17 +985,14 @@ def disk_registration_and_version_history(t):
 
     disk.unlink()
     assert "Verified" not in t.local(SERVER, ["verify", "--data-dir", t.data], expected=1)
-    t.local(SERVER, ["rebuild-index", "--data-dir", t.data], expected=1)
-    disk.write_text(json.dumps(saved | {"latest_version": 2}))
-    t.local(SERVER, ["rebuild-index", "--data-dir", t.data], expected=1)
+    t.local(SERVER, serve, expected=1)
     incomplete = saved.copy()
-    del incomplete["first_retained_version"]
+    del incomplete["container_id"]
     disk.write_text(json.dumps(incomplete))
-    for command in ("verify", "rebuild-index"):
-        t.local(SERVER, [command, "--data-dir", t.data], expected=1)
+    t.local(SERVER, ["verify", "--data-dir", t.data], expected=1)
+    t.local(SERVER, serve, expected=1)
 
     disk.write_text(json.dumps(saved))
-    assert "Index rebuilt" in t.offline("rebuild-index")
     t.start()
     t.login_session()
     detail = t.http("GET", f"/containers/{cid}", 200)[0]
@@ -1154,10 +1145,7 @@ def main():
     ) as recycle:
         t = Test(Path(root), Path(recycle))
         t.offline("init")
-        with open_database(t.data / ".zxs/index.sqlite") as db:
-            assert {name for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")} == {
-                "folders", "containers", "versions", "tags", "recycle_bin", "online_disks",
-            }
+        assert not list((t.data / ".zxs").glob("index.sqlite*"))
         imported = t.root / "seed-client"
         folder = imported / "disk1/导入"
         folder.mkdir(parents=True)

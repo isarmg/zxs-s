@@ -66,15 +66,13 @@ fn input_error<E: std::error::Error + 'static>(
 pub fn router(state: Shared) -> Router {
     let protected = Router::new()
         .route("/containers", get(list).post(writes::upload))
+        .route("/containers/{id}", get(detail).delete(writes::recycle))
         .route(
-            "/containers/{id}",
-            // A tag edit carries both the observed and requested metadata.
-            patch(writes::patch)
-                .layer(DefaultBodyLimit::max(2 * METADATA_LIMIT))
-                .get(detail)
-                .delete(writes::recycle),
+            "/containers/{id}/tags",
+            // The removed and added sets can each approach the on-disk metadata limit.
+            patch(writes::update_tags).layer(DefaultBodyLimit::max(2 * METADATA_LIMIT)),
         )
-        .route("/containers/{id}/prune", post(writes::prune))
+        .route("/containers/{id}/move", post(writes::move_container))
         .route("/containers/{id}/versions", post(writes::upload))
         .route(
             "/containers/{id}/versions/{version}/payload",
@@ -161,8 +159,6 @@ impl Error {
         match self {
             Self::PathChanged(_) => conflict("path_changed"),
             Self::VersionChanged(_) => conflict("version_changed"),
-            Self::TagsChanged => conflict("tags_changed"),
-            Self::ContainerBusy => conflict("container_busy"),
             Self::TargetOccupied(_) => conflict("target_occupied"),
             Self::FolderNotEmpty => conflict("folder_not_empty"),
             Self::Conflict(_) => (StatusCode::CONFLICT, "conflict", None),

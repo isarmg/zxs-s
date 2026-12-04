@@ -1,0 +1,66 @@
+digraph zxs_server {
+    graph [rankdir=TB, bgcolor="white", pad=.32, nodesep=.32, ranksep=.78,
+           labelloc=t, label="多盘 zxs-server · 请求与恢复", fontname="Noto Sans CJK SC", fontsize=22];
+    node [shape=box, style="rounded,filled", color="#667c8e", fillcolor="#f3f6f9",
+          fontname="Noto Sans CJK SC", fontsize=12, margin=".18,.11"];
+    edge [color="#50677a", arrowsize=.7, fontname="Noto Sans CJK SC", fontsize=10];
+    boot [shape=oval, label="启动服务"];
+    bind [label="取得库根进程排他锁\n核对已登记盘身份，跳过离线盘\n锁定在线数据盘的身份文件"];
+    recovery [fillcolor="#fff1df", label="同步所有在线盘的文件系统\n扫描正式容器和回收目录\n按版本编号升序建立内存 SQLite 索引"];
+    ready [shape=diamond, label="同步和扫描成功？"];
+    blocked [shape=oval, label="报告错误并保留暂存"];
+    clean [label="清理每块在线盘的暂存"];
+    start [shape=oval, label="监听 HTTP 请求"];
+    session [shape=diamond, label="会话请求？"];
+    login [label="POST /sessions · 验证口令并签发会话\nDELETE /sessions/current · 验证并撤销当前会话"];
+    auth [shape=diamond, label="会话有效？"];
+    reject [shape=oval, label="返回 401"];
+    route [shape=diamond, label="按接口分流"];
+    reads [fillcolor="#e8f3ed", label="GET /folders · 目录清单\nGET /containers · 容器查询\nGET /containers/{id} · 升序版本历史\nGET /recycle · 回收清单"];
+    payload [fillcolor="#e8f3ed", label="GET / HEAD /containers/{id}/versions/{v}/payload\n按容器和路径加锁打开原件，检查类型与长度\n释放锁，GET 流式返回原件"];
+    query [shape=parallelogram, label="返回查询结果或文件响应"];
+    upload [fillcolor="#e9f2ff", label="POST /containers · 创建首版\nPOST /containers/{id}/versions · 追加版本\n预检目标与版本，在目标盘流式写暂存\n校验大小和 BLAKE3"];
+    tags [fillcolor="#e9f2ff", label="PATCH /containers/{id}/tags · 改标签\n接收新增、移除的标签集合"];
+    move [fillcolor="#e9f2ff", label="POST /containers/{id}/move · 改名或移动\n接收完整源路径和目标路径"];
+    folders [fillcolor="#e9f2ff", label="POST /folders · 创建目录\nPATCH /folders · 同盘移动目录\nDELETE /folders · 删除空目录"];
+    recycle [fillcolor="#e9f2ff", label="DELETE /containers/{id} · 回收\nPOST /recycle/{id}/restore · 还原\nDELETE /recycle/{id} · 彻底清除"];
+    copy [label="跨盘移动、回收和还原\n复制到目标盘暂存，回读校验"];
+    locks [label="取得涉及的容器、路径或回收项锁"];
+    check [shape=diamond, label="发布条件满足？\n版本、原路径、目标空位或归档状态"];
+    refused [shape=oval, label="返回错误并释放资源"];
+    disk [label="切换正式目录或替换元数据并刷盘\n跨盘移动、回收和还原共用发布流程\n目标正式发布并刷盘后移出源"];
+    index [label="提交内存 SQLite 事务\n释放资源锁，清理各盘退役内容"];
+    ok [shape=oval, label="返回操作回执"];
+
+    boot -> bind -> recovery -> ready;
+    ready -> blocked [label="否"];
+    ready -> clean [label="是"];
+    clean -> start -> session;
+    session -> login [label="是"];
+    session -> auth [label="否"];
+    login -> ok [style=dashed, constraint=false];
+    auth -> reject [label="否"];
+    auth -> route [label="是"];
+    route -> reads;
+    route -> payload;
+    reads -> query;
+    payload -> query;
+    route -> upload;
+    route -> tags;
+    route -> move;
+    route -> folders;
+    route -> recycle;
+    upload -> locks;
+    tags -> locks;
+    move -> locks [label="同盘"];
+    folders -> locks;
+    recycle -> locks [label="彻底清除"];
+    move -> copy [label="跨盘移动"];
+    recycle -> copy [label="回收 / 还原"];
+    copy -> locks;
+    locks -> check;
+    check -> refused [label="否"];
+    check -> disk [label="是"];
+    disk -> index -> ok;
+    disk -> boot [style=dashed, label="故障后重启", constraint=false];
+}

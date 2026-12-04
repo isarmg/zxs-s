@@ -46,14 +46,6 @@ impl Version {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Prune {
-    pub first_retained_version: VersionNum,
-    pub expected_latest_version: VersionNum,
-    pub expected_first_retained_version: VersionNum,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Detail {
@@ -88,16 +80,11 @@ pub struct NewVersion {
     pub expected_path: FolderPath,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Patch {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected_path: Option<FolderPath>,
-    pub folder: Option<FolderPath>,
-    pub name: Option<FileName>,
-    pub tags: Option<BTreeSet<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected_tags: Option<BTreeSet<String>>,
+pub struct TagChanges {
+    pub add: BTreeSet<String>,
+    pub remove: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -161,7 +148,7 @@ pub struct Folder {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FolderMove {
+pub struct PathMove {
     pub from: FolderPath,
     pub to: FolderPath,
 }

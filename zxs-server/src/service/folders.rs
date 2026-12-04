@@ -11,7 +11,7 @@ impl State {
     pub fn create_folder(&self, folder: FolderPath) -> Result<(Folder, bool)> {
         self.folder_disk(&folder)?;
         let tx_id = new_tx_id()?;
-        let created = self.publish((), &[Resource::Path(&folder)], || {
+        let created = self.publish(&[Resource::Path(&folder)], || {
             self.require_parent(&folder.parent().ok_or(Error::Recovery)?)?;
             if self.db.has_folder(&folder)? {
                 self.store.require_folder_on_disk(&folder)?;
@@ -34,7 +34,7 @@ impl State {
             return Err(invalid("a folder move must stay on the same data disk"));
         }
         let tx_id = new_tx_id()?;
-        self.publish((), &[Resource::Path(from), Resource::Path(to)], || {
+        self.publish(&[Resource::Path(from), Resource::Path(to)], || {
             if from == to {
                 self.db.require_folder(from)?;
                 self.require_parent(&to.parent().ok_or(Error::Recovery)?)?;
@@ -64,7 +64,7 @@ impl State {
     pub fn remove_folder(&self, folder: FolderPath) -> Result<Folder> {
         self.folder_disk(&folder)?;
         let tx_id = new_tx_id()?;
-        self.publish((), &[Resource::Path(&folder)], || {
+        self.publish(&[Resource::Path(&folder)], || {
             self.db.check_delete_folder(&folder)?;
             self.store.check_empty_folder(&folder)?;
             let change = Change::DeleteFolder {

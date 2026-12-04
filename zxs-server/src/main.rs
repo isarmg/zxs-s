@@ -12,7 +12,6 @@ mod store;
 mod test_support;
 
 use std::{
-    fs,
     io::{self, BufRead, IsTerminal, Read},
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -41,7 +40,6 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    Init,
     ResetPassword,
     #[command(flatten)]
     Online(OnlineCommand),
@@ -56,7 +54,6 @@ enum OnlineCommand {
     },
     SyncDisks,
     Verify,
-    RebuildIndex,
 }
 
 fn main() -> ExitCode {
@@ -75,7 +72,6 @@ fn main() -> ExitCode {
 
 fn run(args: &Args) -> Result<()> {
     let command = match &args.command {
-        Command::Init => return init(&args.data_dir, args.recycle_dir.as_deref()),
         Command::ResetPassword => None,
         Command::Online(command) => Some(command),
     };
@@ -101,7 +97,7 @@ fn run(args: &Args) -> Result<()> {
     match command {
         OnlineCommand::Serve { listen } => {
             store.bind_online(&config)?;
-            return run_online(State::open(store, config, lock, false)?, *listen, threads);
+            return run_online(State::open(store, config, lock)?, *listen, threads);
         }
         OnlineCommand::SyncDisks => {
             if service::sync_disks(store, config, lock)? {
@@ -113,11 +109,6 @@ fn run(args: &Args) -> Result<()> {
         OnlineCommand::Verify => {
             store.bind_online(&config)?;
             println!("Verified {} versions", service::verify(&store)?);
-        }
-        OnlineCommand::RebuildIndex => {
-            store.bind_online(&config)?;
-            service::open_index(&store, true)?;
-            println!("Index rebuilt");
         }
     }
     Ok(())
@@ -135,34 +126,6 @@ fn run_online(state: State, listen: Option<SocketAddr>, threads: usize) -> Resul
     // Keep the disk lock while the runtime waits for blocking I/O and staging cleanup.
     drop(runtime);
     result
-}
-
-fn init(data: &Path, recycle: Option<&Path>) -> Result<()> {
-    let listen = SocketAddr::from(([0, 0, 0, 0], 7738));
-    let recycle = recycle.ok_or_else(|| invalid("init requires --recycle-dir"))?;
-    let password_hash = service::password_hash(&password()?)?;
-    fs::create_dir_all(data)?;
-    fs::create_dir_all(recycle)?;
-    let paths = Layout::new(data.canonicalize()?, recycle.canonicalize()?);
-    disjoint(&paths)?;
-    let store = Store { paths };
-    fs::create_dir_all(store.paths.system())?;
-    let lock = store.lock()?;
-    if store.paths.config().try_exists()? {
-        return Err(Error::Conflict(
-            "storage has already been initialized".into(),
-        ));
-    }
-    let config = Config {
-        listen,
-        recycle_dir: store.paths.recycle.clone(),
-        password_hash,
-        data_disks: Vec::new(),
-        recycle_disks: Vec::new(),
-    };
-    service::sync_disks(store, config, lock)?;
-    println!("Storage initialized");
-    Ok(())
 }
 
 fn bind_recycle(store: &mut Store, config: &Config, recycle: Option<&Path>) -> Result<()> {

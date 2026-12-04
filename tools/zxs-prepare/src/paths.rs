@@ -13,6 +13,9 @@ use std::{
 
 use serde::Serialize;
 
+#[cfg(all(feature = "full", target_os = "linux"))]
+use rustix::fs::{Mode, OFlags, open};
+
 use crate::{Result, invalid};
 
 pub const SYSTEM: &str = ".zxs";
@@ -257,6 +260,36 @@ pub fn write_bytes(path: &Path, data: &[u8]) -> Result<()> {
     file.write_all(data)?;
     file.sync_all()?;
     Ok(())
+}
+
+#[cfg(all(feature = "full", target_os = "linux"))]
+pub fn open_plain(path: &Path) -> Result<File> {
+    let file = File::from(
+        open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map_err(|error| path_error(path, &io::Error::from(error)))?,
+    );
+    if !file.metadata()?.is_file() {
+        return Err(invalid(format!("应为普通文件 {}", path.display())));
+    }
+    Ok(file)
+}
+
+#[cfg(all(feature = "full", target_os = "linux"))]
+pub fn read_open_text(reader: impl Read, path: &Path) -> Result<String> {
+    const METADATA_LIMIT: u64 = 1024 * 1024;
+    let mut text = String::new();
+    reader
+        .take(METADATA_LIMIT + 1)
+        .read_to_string(&mut text)
+        .map_err(|error| path_error(path, &error))?;
+    if text.len() as u64 > METADATA_LIMIT {
+        return Err(invalid(format!("元数据过大 {}", path.display())));
+    }
+    Ok(text)
 }
 
 #[cfg(feature = "full")]

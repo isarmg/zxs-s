@@ -7,7 +7,7 @@ publish = false
 
 [features]
 default = ["full"]
-full = ["dep:blake3", "dep:ignore", "dep:tiny_http", "dep:zip"]
+full = ["dep:argon2", "dep:blake3", "dep:ignore", "dep:rustix", "dep:tiny_http", "dep:toml", "dep:zeroize", "dep:zip"]
 
 [dependencies]
 zxs-fs = { path = "../../zxs-client/crates/fs" }
@@ -19,6 +19,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tiny_http = { version = "0.12", optional = true }
 zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+argon2 = { version = "0.5", optional = true }
+rustix = { version = "1.1", features = ["fs"], optional = true }
+toml = { version = "0.9", optional = true }
+zeroize = { version = "1.8", optional = true }
 
 [lints.rust]
 unsafe_code = "forbid"

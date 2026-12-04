@@ -68,6 +68,31 @@
         <button id="prepare" class="primary" type="button">准备磁盘</button>
       </aside>
     </div>
+    <details id="prune-panel" class="panel location" hidden>
+      <summary>离线裁剪历史版本</summary>
+      <p class="muted">如该盘正在使用，请先停止服务端。读取盘上的版本后选择保留范围。</p>
+      <form id="history-form" class="prune-form">
+        <label>磁盘目录 <input name="disk" type="text" required placeholder="/mnt/disk1" spellcheck="false"></label>
+        <label>盘内容器路径 <input name="container" type="text" required placeholder="文档/文件.txt" spellcheck="false"></label>
+        <button type="submit">读取版本</button>
+      </form>
+      <form id="prune-form" class="prune-form" hidden>
+        <label>首个保留版本 <select name="retain_from"></select></label>
+        <label><input type="checkbox" name="renumber"> 从 v1 连续编号</label>
+        <button type="submit">核对裁剪</button>
+      </form>
+    </details>
+    <dialog id="prune-confirm" aria-labelledby="prune-title" aria-describedby="prune-detail">
+      <form method="dialog">
+        <h2 id="prune-title">确认裁剪历史版本</h2>
+        <p id="prune-target" class="muted disk-path"></p>
+        <p id="prune-detail"></p>
+        <div class="actions">
+          <button value="cancel" autofocus>取消</button>
+          <button class="primary" value="prune">确认</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-root confirm-detail">
       <form method="dialog">
         <h2 id="confirm-title"></h2>

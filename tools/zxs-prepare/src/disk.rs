@@ -24,7 +24,7 @@ const MARKER: &str = "disk.toml";
 const WORK: &str = "prepare";
 const PENDING: &str = "pending.json";
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, ValueEnum)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum DiskKind {
     Data,
@@ -182,14 +182,14 @@ pub fn resume(path: &Path) -> Result<Report> {
     disk.finish(pending)
 }
 
-struct Disk {
-    root: PathBuf,
-    system: PathBuf,
+pub(super) struct Disk {
+    pub(super) root: PathBuf,
+    pub(super) system: PathBuf,
     work: PathBuf,
 }
 
 impl Disk {
-    fn read(path: &Path) -> Result<Self> {
+    pub(super) fn read(path: &Path) -> Result<Self> {
         let root = paths::root(path)?;
         for parent in root.ancestors().skip(1) {
             let system = parent.join(SYSTEM);
@@ -250,11 +250,11 @@ impl Disk {
         ))
     }
 
-    fn pending(&self) -> PathBuf {
+    pub(super) fn pending(&self) -> PathBuf {
         self.work.join(PENDING)
     }
 
-    fn marker(&self) -> PathBuf {
+    pub(super) fn marker(&self) -> PathBuf {
         self.system.join(MARKER)
     }
 

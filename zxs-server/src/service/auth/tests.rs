@@ -19,12 +19,7 @@ fn setup(root: &TestDir) -> Result<Arc<State>> {
         recycle_disks: store.paths.recycle_disks.clone(),
     };
     store.save_config(&config)?;
-    Ok(Arc::new(State::open(
-        store.clone(),
-        config,
-        store.lock()?,
-        true,
-    )?))
+    Ok(Arc::new(State::open(store.clone(), config, store.lock()?)?))
 }
 
 #[tokio::test]
@@ -43,12 +38,7 @@ async fn restart_revokes_sessions() -> Result<()> {
     state.authorize(&second.token)?;
     let store = state.store.clone();
     drop(state);
-    let state = Arc::new(State::open(
-        store.clone(),
-        store.config()?,
-        store.lock()?,
-        true,
-    )?);
+    let state = Arc::new(State::open(store.clone(), store.config()?, store.lock()?)?);
     assert!(matches!(
         state.authorize(&second.token),
         Err(Error::Unauthorized)

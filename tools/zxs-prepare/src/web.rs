@@ -7,6 +7,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
+#[cfg(target_os = "linux")]
+use crate::prune;
 use crate::{Result, disk, identifier, invalid};
 
 const PAGE: &str = include_str!("../web/index.html");
@@ -58,6 +60,11 @@ impl Local {
             (Method::Get, "/") => Ok(reply(200, "text/html; charset=utf-8", PAGE)),
             (Method::Get, "/style.css") => Ok(reply(200, "text/css; charset=utf-8", CSS)),
             (Method::Get, "/app.js") => Ok(reply(200, "text/javascript; charset=utf-8", JS)),
+            (Method::Get, "/features.js") => Ok(reply(
+                200,
+                "text/javascript; charset=utf-8",
+                format!("export const canPrune = {};\n", cfg!(target_os = "linux")),
+            )),
             (Method::Get, "/api.js") => Ok(reply(
                 200,
                 "text/javascript; charset=utf-8",
@@ -96,6 +103,22 @@ impl Local {
                 bundle,
             } => json(&disk::prepare(&root, mount_name.as_deref(), &bundle)?),
             Action::Resume { root } => json(&disk::resume(&root)?),
+            #[cfg(target_os = "linux")]
+            Action::VersionHistory { disk, container } => json(&prune::inspect(&disk, &container)?),
+            #[cfg(target_os = "linux")]
+            Action::Prune {
+                disk,
+                container,
+                retain_from,
+                renumber,
+                expected,
+            } => json(&prune::prune(
+                &disk,
+                &container,
+                Some(retain_from),
+                renumber,
+                prune::Expected::History(&expected),
+            )?),
         }
     }
 }
@@ -118,6 +141,19 @@ enum Action {
     },
     Resume {
         root: PathBuf,
+    },
+    #[cfg(target_os = "linux")]
+    VersionHistory {
+        disk: PathBuf,
+        container: String,
+    },
+    #[cfg(target_os = "linux")]
+    Prune {
+        disk: PathBuf,
+        container: String,
+        retain_from: u32,
+        renumber: bool,
+        expected: prune::History,
     },
 }
 

@@ -79,7 +79,16 @@ zxs-prepare prepare /mnt/disk1 --bundle '照片/旅行' --bundle '文档/手册.
 
 ## 接入服务端
 
-把准备好的目录作为数据根或回收根的一级挂载目录。首次配置服务端运行 `zxs init --data-dir <数据根> --recycle-dir <回收根>`。向现有服务新增磁盘时，在服务停止期间运行 `zxs --data-dir <数据根> sync-disks`。两种方式均沿用工具写入的盘身份。恢复准备时，工具先核对盘根、原件备份及暂存内容。出现清单之外的项目、缺少预期结果或文件被占用时，工具保留现场，并报告冲突。全部结果就位、暂存清空后才写入 `.zxs/disk.toml`，此时服务端可以登记此盘。Linux 和 macOS 会同时同步文件与目录项。Windows 同步文件，断电后目录项的持久性取决于目标卷。
+把准备好的目录作为数据根或回收根的一级挂载目录。在 Linux 上首次配置服务端，使用 `init-library` 登记两类磁盘。
+
+```sh
+zxs-prepare init-library --data-dir /srv/zxs/data --recycle-dir /srv/zxs/recycle
+zxs --data-dir /srv/zxs/data serve
+```
+
+初始化从环境变量 `ZXS_PASSWORD` 读取密码，也可以通过管道提供一行密码。默认监听 `0.0.0.0:7738`。服务端首次启动时扫描盘上已有的目录和版本，建立内存索引。
+
+向现有服务新增磁盘时，在服务停止期间运行 `zxs --data-dir <数据根> sync-disks`。初始化和新增盘均沿用磁盘准备写入的身份。恢复准备时，工具先核对盘根、原件备份及暂存内容。出现清单之外的项目、缺少预期结果或文件被占用时，工具保留现场，并报告冲突。全部结果就位、暂存清空后才写入 `.zxs/disk.toml`，此时服务端可以登记此盘。Linux 和 macOS 会同时同步文件与目录项。Windows 同步文件，断电后目录项的持久性取决于目标卷。
 
 Linux 服务端使用支持 POSIX 权限的文件系统。Linux 和 macOS 上工具将原件设为 `0444`，Windows 上则设置只读属性。若迁入 Linux 文件系统时未保留 `0444`，在登记前对该准备目录补齐原件模式。以下命令以 `/mnt/disk1` 为准备目录。采用本页的绑定示例时，用 `./zxs-data/disk1`。命令跳过盘根的系统目录和全部 `.zxs` 元数据文件。
 
@@ -88,6 +97,22 @@ find /mnt/disk1 -type d -name .zxs -prune -o -type f ! -name .zxs -exec chmod 04
 ```
 
 登记后可用 `zxs --data-dir <数据根> verify` 核对原件长度与 BLAKE3。
+
+## 离线裁剪历史版本（Linux）
+
+在 Linux 上用 `zxs-prepare prune` 直接处理已准备的数据盘。传入单块盘的根目录和相对于盘根的容器路径。磁盘可以尚未登记，也可以从服务端卸载后挂到另一台机器。工具锁定盘上的 `.zxs/disk.toml`，同一块盘正在被服务端使用时会拒绝操作。本机浏览器界面可展开「离线裁剪历史版本」，先读取盘上历史，再确认操作。
+
+```sh
+zxs-prepare prune /mnt/disk1 文档/文件.txt --inspect
+zxs-prepare prune /mnt/disk1 文档/文件.txt --retain-from 4
+zxs-prepare prune /mnt/disk1 文档/文件.txt --renumber
+zxs-prepare prune /mnt/disk1 文档/文件.txt \
+  --retain-from 4 --renumber --expected-id "$old_id"
+```
+
+`--retain-from 4` 永久移除编号小于 4 的版本。`v4` 必须实际存在，保留版沿用原编号。`--renumber` 将保留的版本按原顺序从 `v1` 连续编号。编号发生变化时，新容器继承保留原件和元数据，获得新的容器 ID。已有客户端工作区可按新 ID 重新建立追踪。裁剪和重新编号一起执行时，将 `--inspect` 返回的旧 ID 传给 `--expected-id`，使同一命令在交换容器后再次运行时被拒绝。
+
+重新编号使用同盘硬链接和原子目录交换。裁剪中断时可重新运行 `--inspect` 核对现状。服务端下次启动会按盘上目录重建索引，并清理未完成操作的暂存。
 
 ## 验证
 

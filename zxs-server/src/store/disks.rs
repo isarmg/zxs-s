@@ -1,10 +1,12 @@
 use std::{
     collections::{BTreeSet, HashSet},
     ffi::OsStr,
-    fs, io,
+    fs::{self, File, TryLockError},
+    io,
     io::ErrorKind,
 };
 
+use rustix::fs::{Mode, OFlags, open};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{DiskId, DiskName, Error, Result, invalid};
@@ -39,6 +41,34 @@ impl Store {
         self.paths.recycle_disks =
             self.online_group(DiskKind::Recycle, &config.recycle_disks, &mut ids)?;
         Ok(())
+    }
+
+    pub fn lock_data_disks(&self) -> Result<Vec<File>> {
+        self.paths
+            .data_disks
+            .iter()
+            .map(|disk| {
+                // The offline tool locks the same immutable marker on the volume.
+                let marker = self.paths.disk_marker(DiskKind::Data, &disk.name);
+                let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+                let file =
+                    File::from(open(&marker, flags, Mode::empty()).map_err(io::Error::from)?);
+                if !file.metadata()?.is_file() {
+                    return Err(invalid(format!(
+                        "expected a regular disk marker: {}",
+                        marker.display()
+                    )));
+                }
+                match file.try_lock() {
+                    Ok(()) => Ok(file),
+                    Err(TryLockError::WouldBlock) => Err(Error::Conflict(format!(
+                        "data disk {} is locked by another process",
+                        disk.name,
+                    ))),
+                    Err(TryLockError::Error(error)) => Err(error.into()),
+                }
+            })
+            .collect()
     }
 
     fn online_group(
@@ -118,12 +148,6 @@ impl Store {
         }
         if data.len() == config.data_disks.len() && recycle.len() == config.recycle_disks.len() {
             return Ok(false);
-        }
-        let mut ids = HashSet::new();
-        for disk in data.iter().chain(&recycle) {
-            if !ids.insert(&disk.disk_id) {
-                return Err(invalid(format!("duplicate disk {}", disk.name)));
-            }
         }
         config.data_disks = data;
         config.recycle_disks = recycle;
@@ -205,7 +229,45 @@ impl Store {
 mod tests {
     use crate::test_support::{TestDir, prepare_disk};
 
-    use super::{Error, Result, fs};
+    use super::{DiskKind, Error, File, Result, TryLockError, fs};
+
+    #[test]
+    fn data_disk_locks_release_on_contention_and_leave_recycle_disks_unlocked() -> Result<()> {
+        let root = TestDir::create()?;
+        let mut store = root.store()?;
+        prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
+        store.paths.data_disks = store.register_disks(DiskKind::Data, &[])?;
+        let marker = |index: usize| {
+            store
+                .paths
+                .disk_marker(DiskKind::Data, &store.paths.data_disks[index].name)
+        };
+        let busy = File::open(marker(1))?;
+        assert!(busy.try_lock().is_ok());
+        assert!(
+            matches!(store.lock_data_disks(), Err(Error::Conflict(message))
+            if message.contains("data disk disk2 is locked"))
+        );
+        let first = File::open(marker(0))?;
+        assert!(first.try_lock().is_ok());
+        drop((busy, first));
+
+        let locks = store.lock_data_disks()?;
+        assert_eq!(locks.len(), 2);
+        for index in 0..2 {
+            assert!(matches!(
+                File::open(marker(index))?.try_lock(),
+                Err(TryLockError::WouldBlock)
+            ));
+        }
+        let recycle = &store.paths.recycle_disks[0].name;
+        assert!(
+            File::open(store.paths.disk_marker(DiskKind::Recycle, recycle))?
+                .try_lock()
+                .is_ok()
+        );
+        Ok(())
+    }
 
     #[test]
     fn recycle_distinguishes_insufficient_space_from_no_online_disk() -> Result<()> {

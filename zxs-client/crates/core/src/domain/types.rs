@@ -131,7 +131,8 @@ impl FolderPath {
         })
     }
 
-    pub(crate) fn basename(&self) -> &str {
+    #[must_use]
+    pub fn basename(&self) -> &str {
         self.0.rsplit('/').next().unwrap_or_default()
     }
 

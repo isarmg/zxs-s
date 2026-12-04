@@ -1,4 +1,6 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
 
 use super::{
     Blake3Hash, ContainerCursor, ContainerId, DiskName, FileName, FolderPath, RecycleCursor,
@@ -18,23 +20,22 @@ macro_rules! define_container_summary {
             pub name: FileName,
             pub tags: Vec<TagName>,
             pub latest_version: VersionNum,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            pub latest_blake3: Option<Blake3Hash>,
+            pub latest_blake3: Blake3Hash,
             pub created_at: u64,
             pub updated_at: u64,
         }
 
         impl $summary {
-            pub fn at($($folder: FolderPath,)? name: FileName, meta: ContainerMeta) -> Self {
+            pub fn at($($folder: FolderPath,)? name: FileName, meta: ContainerMeta, head: &Version) -> Self {
                 Self {
                     id: meta.id,
                     $($folder,)?
                     name,
-                    tags: meta.tags,
-                    latest_version: meta.latest_version,
-                    latest_blake3: None,
+                    tags: super::sort_tags(meta.tags),
+                    latest_version: head.number,
+                    latest_blake3: head.blake3.clone(),
                     created_at: meta.created_at,
-                    updated_at: meta.updated_at,
+                    updated_at: meta.updated_at.max(head.created_at),
                 }
             }
         }
@@ -50,19 +51,15 @@ pub struct ContainerMeta {
     #[serde(rename = "container_id")]
     pub id: ContainerId,
     pub tags: Vec<TagName>,
-    pub first_retained_version: VersionNum,
-    pub latest_version: VersionNum,
     pub created_at: u64,
     pub updated_at: u64,
 }
 
 impl Container {
-    pub fn metadata(&self, first_retained_version: VersionNum) -> ContainerMeta {
+    pub fn metadata(&self) -> ContainerMeta {
         ContainerMeta {
             id: self.id.clone(),
             tags: self.tags.clone(),
-            first_retained_version,
-            latest_version: self.latest_version,
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
@@ -109,22 +106,11 @@ pub struct NewVersion {
     pub expected_path: FolderPath,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Patch {
-    #[serde(default, deserialize_with = "present")]
-    pub expected_path: Option<FolderPath>,
-    pub folder: Option<FolderPath>,
-    pub name: Option<FileName>,
-    pub tags: Option<Vec<TagName>>,
-    #[serde(default, deserialize_with = "present")]
-    pub expected_tags: Option<Vec<TagName>>,
-}
-
-fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
-    input: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(input).map(Some)
+pub struct TagEdit {
+    pub add: BTreeSet<TagName>,
+    pub remove: BTreeSet<TagName>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -150,14 +136,6 @@ pub struct Recycled {
 }
 
 impl ArchivedContainer {
-    pub fn matches_pointer(&self, meta: &ContainerMeta) -> bool {
-        self.id == meta.id
-            && self.created_at == meta.created_at
-            && self.updated_at == meta.updated_at
-            && self.latest_version == meta.latest_version
-            && self.tags == super::sort_tags(meta.tags.clone())
-    }
-
     pub fn restore(&self, restore: Restore) -> Container {
         Container {
             id: self.id.clone(),
@@ -226,17 +204,6 @@ pub struct FolderMove {
     pub to: FolderPath,
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Prune {
-    #[serde(rename = "first_retained_version")]
-    pub retain_from: VersionNum,
-    #[serde(rename = "expected_latest_version")]
-    pub expected_latest: VersionNum,
-    #[serde(rename = "expected_first_retained_version")]
-    pub expected_first: VersionNum,
-}
-
 #[derive(Debug, Serialize)]
 pub struct FolderPage {
     pub folders: Vec<Folder>,
@@ -264,7 +231,8 @@ pub enum Change {
     Publish {
         commit: Box<Commit>,
     },
-    Patch {
+    UpdateTags(Container),
+    MoveContainer {
         previous: Container,
         container: Container,
         staged: bool,
@@ -276,10 +244,6 @@ pub enum Change {
     Restore {
         detail: Detail,
         entry: Recycled,
-    },
-    Prune {
-        container: Container,
-        retired_versions: std::ops::Range<VersionNum>,
     },
     CreateFolder {
         folder: FolderPath,
@@ -298,7 +262,7 @@ pub enum Change {
 mod tests {
     use serde_json::json;
 
-    use super::{ArchivedContainer, Container, ContainerMeta, FileName, FolderPath};
+    use super::{ArchivedContainer, Container, ContainerMeta, FileName, FolderPath, Version};
     use crate::domain::Result;
 
     #[test]
@@ -306,22 +270,29 @@ mod tests {
         let metadata = json!({
             "container_id": "2026040900112233445566778899aabb",
             "tags": ["work"],
-            "first_retained_version": 2,
-            "latest_version": 3,
             "created_at": 100,
             "updated_at": 120
         });
         let meta: ContainerMeta = serde_json::from_value(metadata.clone())?;
         let folder = FolderPath::parse("/disk/Plans")?;
         let name = FileName::parse("estimate.pdf")?;
-        let live = Container::at(folder.clone(), name.clone(), meta.clone());
-        let archived = ArchivedContainer::at(name, meta.clone());
+        let hash = "a".repeat(64);
+        let head: Version = serde_json::from_value(json!({
+            "version": 3,
+            "created_at": 110,
+            "name_at_commit": "estimate.pdf",
+            "size": 1,
+            "blake3": hash,
+        }))?;
+        let live = Container::at(folder.clone(), name.clone(), meta.clone(), &head);
+        let archived = ArchivedContainer::at(name, meta, &head);
 
         let archive_wire = json!({
             "container_id": "2026040900112233445566778899aabb",
             "name": "estimate.pdf",
             "tags": ["work"],
             "latest_version": 3,
+            "latest_blake3": hash,
             "created_at": 100,
             "updated_at": 120
         });
@@ -329,11 +300,14 @@ mod tests {
         live_wire["folder"] = json!("/disk/Plans");
         assert_eq!(serde_json::to_value(&archived)?, archive_wire);
         assert_eq!(serde_json::to_value(&live)?, live_wire);
-        assert_eq!(
-            serde_json::to_value(live.metadata(meta.first_retained_version))?,
-            metadata
-        );
+        assert_eq!(serde_json::to_value(live.metadata())?, metadata);
 
+        let mut null_live_hash = live_wire.clone();
+        let mut null_archive_hash = archive_wire.clone();
+        null_live_hash["latest_blake3"] = serde_json::Value::Null;
+        null_archive_hash["latest_blake3"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<Container>(null_live_hash).is_err());
+        assert!(serde_json::from_value::<ArchivedContainer>(null_archive_hash).is_err());
         assert!(serde_json::from_value::<Container>(archive_wire.clone()).is_err());
         assert!(serde_json::from_value::<ArchivedContainer>(live_wire.clone()).is_err());
         assert_eq!(

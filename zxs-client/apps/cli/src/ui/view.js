@@ -1,4 +1,4 @@
-import { api, checkout, deleteFolder, edit, getTarget, moveFolder, pruneHistory, purge, recycleFile, restoreEntry, submitDirectory, submitLocal, syncDelete, untrack } from "./api.js";
+import { api, checkout, deleteFolder, edit, getTarget, moveFolder, purge, recycleFile, restoreEntry, submitDirectory, submitLocal, syncDelete, untrack } from "./api.js";
 import { $, action, bytes, create, icon, isZipName, show, time } from "./widgets.js";
 
 const views = {
@@ -274,7 +274,6 @@ export function renderDetail(app, { container: { container_id: id, latest_versio
     list.append(item);
   }
   $("detail-content").replaceChildren(list);
-  if (versions.length > 1) $("detail-content").append(action("裁剪历史", button => pruneHistory(app, id, versions, button), { busyKey: operationKey("prune", id) }));
   $("details").hidden = false;
   $("details").scrollTop = 0;
 }

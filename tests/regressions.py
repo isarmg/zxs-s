@@ -5,33 +5,81 @@ import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import socket
+import stat
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
 import time
+import tomllib
 import zipfile
 
-from smoke import CLIENT, SERVER, Test, context_connection, open_database, proxy_requests, upload_headers
+from smoke import CLIENT, PREPARE, SERVER, Test, context_connection, open_database, proxy_requests, upload_headers
 from workspace_selection import ui
 
 
 def registration(t):
     arguments = ["--data-dir", t.data, "--recycle-dir", t.recycle]
+    init = ["init-library", *arguments]
     config = t.data / ".zxs/config.toml"
-    unexpected = t.data / "disk1/existing.txt"
-    unexpected.touch()
-    t.local(SERVER, [*arguments, "init"], expected=1)
+    t.local(PREPARE, init, expected=1)
     assert not config.exists()
+
+    t.prepare_default_disks()
+    marker = t.data / "disk2/.zxs/disk.toml"
+    original = marker.read_text()
+    marker.write_text(original.replace('kind = "data"', 'kind = "recycle"'))
+    t.local(PREPARE, init, expected=1)
+    assert not config.exists()
+    marker.write_text(original)
+
+    pending = marker.parent / "prepare/pending.json"
+    pending.parent.mkdir(exist_ok=True)
+    leftover = dict(tomllib.loads(original), originals=[], published=[], containers=0)
+    pending.write_text(json.dumps(leftover))
+
+    unexpected = t.data / "disk1/existing.txt"
+    unexpected.write_bytes(b"storage has an unexpected entry")
+    temporary = config.with_suffix(".tmp")
+    temporary.symlink_to(unexpected)
+    t.local(PREPARE, init, expected=1)
+    assert temporary.is_symlink() and not config.exists()
+    assert unexpected.read_bytes() == b"storage has an unexpected entry"
+    temporary.unlink()
+    temporary.write_bytes(b"interrupted configuration publication")
+
+    env = dict(t.env)
+    password = env.pop("ZXS_PASSWORD")
+    initialized = subprocess.run([PREPARE, *map(str, init)], env=env, input=password + "\r\n",
+                                 timeout=60, text=True, capture_output=True)
+    assert initialized.returncode == 0 and "Storage initialized" in initialized.stdout, initialized.stderr
+    assert marker.read_text() == original and json.loads(pending.read_text()) == leftover
+    pending.unlink()
+    assert not temporary.exists()
+    previous = config.read_bytes()
+    permissions = config.stat()
+    assert stat.S_IMODE(permissions.st_mode) == 0o600
+    assert not (t.data / "disk1/.zxs/staging").exists()
+    assert not (t.recycle / "rec1/.zxs/staging").exists()
+    t.local(PREPARE, init, expected=1)
+    assert config.read_bytes() == previous and config.stat().st_ino == permissions.st_ino
+    t.local(SERVER, [*arguments, "verify"], expected=1)
+    try:
+        t.start()
+    except AssertionError as error:
+        assert "unexpected entry" in str(error), str(error)
+    else:
+        raise AssertionError("the server accepted a damaged data disk")
+    finally:
+        t.stop()
+    assert unexpected.read_bytes() == b"storage has an unexpected entry"
     unexpected.unlink()
-    t.offline("init")
-    index = t.data / ".zxs/index.sqlite"
-    previous = config.read_bytes(), index.read_bytes()
+    assert not list((t.data / ".zxs").glob("index.sqlite*"))
     bad = t.data / "disk3"
     bad.mkdir()
     (bad / unexpected.name).touch()
     assert "No new disks" in t.offline("sync-disks")
     assert not (bad / ".zxs").exists()
-    assert (config.read_bytes(), index.read_bytes()) == previous
+    assert config.read_bytes() == previous
     bad.rename(t.root / bad.name)
     t.start()
     try:
@@ -47,19 +95,20 @@ def registration(t):
         archived = t.http("DELETE", f"/containers/{expired['container_id']}", 200)[0]
     finally:
         t.stop()
-    previous = config.read_bytes(), index.read_bytes()
-    index_inode = index.stat().st_ino
+    previous = config.read_bytes()
     assert "No new disks" in t.offline("sync-disks")
-    assert (config.read_bytes(), index.read_bytes()) == previous
-    assert index.stat().st_ino == index_inode
+    assert config.read_bytes() == previous
+    assert not list((t.data / ".zxs").glob("index.sqlite*"))
 
     (t.data / "disk3").mkdir()
     t.prepare_disk(t.data / "disk3", "data")
     hidden = t.root / "hidden"
-    for path in (t.path(live), t.archived(archived)):
+    for path in (t.path(live) / "v000001/live.txt",
+                 t.archived(archived) / "archived.txt/v000001/archived.txt"):
         path.rename(hidden)
         t.local(SERVER, [*arguments, "sync-disks"], expected=1)
-        assert (config.read_bytes(), index.read_bytes()) == previous
+        assert config.read_bytes() == previous
+        assert not list((t.data / ".zxs").glob("index.sqlite*"))
         hidden.rename(path)
     assert "Disk registrations updated" in t.offline("sync-disks")
     assert "Verified 2 versions" in t.offline("verify")
@@ -375,8 +424,8 @@ def scoped_remote_edits(t):
     local = parent / "original.txt"
     local.write_text("kept in place")
     cid = t.cli(t.a, "commit", local)["data"]["container"]["container_id"]
-    moved, _ = t.http("PATCH", f"/containers/{cid}", 200,
-           {"expected_path": "/disk1/scope/original.txt", "folder": "/disk2", "name": "moved.txt"})
+    moved, _ = t.http("POST", f'/containers/{cid}/move', 200,
+                      {"from": '/disk1/scope/original.txt', "to": '/disk2/moved.txt'})
     assert moved["container_id"] != cid
     t.http("GET", f"/containers/{cid}", 404)
     t.cli(t.a, "mv-folder", "/disk1/scope", "/disk1/renamed-scope")
@@ -445,7 +494,7 @@ def storage_integrity(t):
         path.chmod(0o444)
 
     rewrite(payload, b"damaged!")
-    t.http("PATCH", f"/containers/{cid}", 500, {"expected_path": f"{folder}/{name}", "folder": "/disk2"})
+    t.http("POST", f'/containers/{cid}/move', 500, {"from": f'{folder}/{name}', "to": f'/disk2/{name}'})
     assert payload.is_file()
     assert not (t.data / "disk2" / name).exists()
     t.http("DELETE", f"/containers/{cid}", 500)
@@ -482,24 +531,21 @@ def missing_history(t):
     original = t.path(entry) / "v000001"
     hidden = t.root / "v1"
     original.rename(hidden)
-    t.http("PATCH", f"/containers/{cid}", 500, {"expected_path": f"{folder}/{name}", "folder": "/disk2"})
+    t.http("POST", f'/containers/{cid}/move', 500, {"from": f'{folder}/{name}', "to": f'/disk2/{name}'})
     t.http("DELETE", f"/containers/{cid}", 500)
     t.stop()
-    for command in ("verify", "rebuild-index"):
-        t.local(SERVER, ["--data-dir", t.data, command], expected=1)
-    index = t.data / ".zxs/index.sqlite"
-    saved_index = t.root / "previous.sqlite"
-    index.rename(saved_index)
-    for command in ("verify", "rebuild-index"):
-        t.local(SERVER, ["--data-dir", t.data, command], expected=1)
-    saved_index.replace(index)
+    t.start()
+    t.login_session()
+    assert [item["version"] for item in t.http("GET", f"/containers/{cid}", 200)[0]["versions"]] == [2]
+    assert not list((t.data / ".zxs").glob("index.sqlite*"))
+    t.stop()
     hidden.rename(original)
     t.start()
     t.login_session()
     assert t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0] == b"first"
     live = t.path(entry)
     live.rename(hidden)
-    t.http("PATCH", f"/containers/{cid}", 409, {"expected_path": f"{folder}/{name}", "folder": "/disk2"})
+    t.http("POST", f'/containers/{cid}/move', 409, {"from": f'{folder}/{name}', "to": f'/disk2/{name}'})
     assert not (t.data / "disk2" / name).exists()
     hidden.rename(live)
     entry = t.http("DELETE", f"/containers/{cid}", 200)[0]
@@ -508,14 +554,14 @@ def missing_history(t):
     record = manifest.read_bytes()
     manifest.unlink()
     t.stop()
-    for command in ("verify", "rebuild-index"):
-        t.local(SERVER, ["--data-dir", t.data, command], expected=1)
-    index = t.data / ".zxs/index.sqlite"
-    saved_index = t.root / "previous.sqlite"
-    index.rename(saved_index)
-    for command in ("verify", "rebuild-index"):
-        t.local(SERVER, ["--data-dir", t.data, command], expected=1)
-    saved_index.replace(index)
+    t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
+    try:
+        t.start()
+    except AssertionError:
+        t.stop()
+    else:
+        raise AssertionError("the server accepted an archive missing its manifest")
+    assert not list((t.data / ".zxs").glob("index.sqlite*"))
     manifest.write_bytes(record)
     archived_first = archive / name / "v000001"
     hidden_archived = archive / "v1.saved"

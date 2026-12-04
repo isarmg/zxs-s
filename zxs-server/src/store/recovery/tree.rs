@@ -5,9 +5,9 @@ use std::{
 
 use rayon::prelude::*;
 
-use super::{Layout, RecycleManifest, Store, entry_exists, read_json};
-use crate::domain::{ContainerMeta, DiskName, Error, FolderPath, RecycleId, Result, invalid};
-use crate::store::{DiskKind, fs_ops::container_meta};
+use super::{Layout, Store, entry_exists};
+use crate::domain::{DiskName, Error, FolderPath, RecycleId, Result, invalid};
+use crate::store::DiskKind;
 
 #[derive(Default)]
 pub struct Tree {
@@ -54,6 +54,7 @@ impl Store {
             .data_disks
             .par_iter()
             .try_fold(Tree::default, |mut tree, disk| {
+                self.require_disk(DiskKind::Data, &disk.name)?;
                 let root = self.paths.disk_root(DiskKind::Data, &disk.name);
                 self.scan_data_tree(&root, &mut tree)?;
                 Ok::<_, Error>(tree)
@@ -109,44 +110,26 @@ impl Store {
         for entry in fs::read_dir(self.paths.disk_root(DiskKind::Recycle, disk))? {
             let entry = entry?;
             let path = entry.path();
-            if entry.file_type()?.is_dir()
-                && (recycle_batch_name(&path) || entry_exists(&Layout::metadata(&path))?)
-            {
+            let directory = entry.file_type()?.is_dir();
+            if looks_like_archive(&path) || (directory && entry_exists(&Layout::metadata(&path))?) {
+                if !directory {
+                    return Err(Error::IncompleteHistory(path));
+                }
                 items.push((disk.clone(), path));
             }
         }
         Ok(items)
     }
-
-    pub(super) fn read_recycled(path: &Path) -> Result<(RecycleManifest, ContainerMeta)> {
-        let manifest: RecycleManifest = read_json(&Layout::metadata(path))?;
-        let directory = path.join(manifest.original_name.as_str());
-        for child in fs::read_dir(path)? {
-            let child = child?;
-            if child.file_name() != ".zxs" && child.path() != directory {
-                return Err(Error::IncompleteHistory(child.path()));
-            }
-        }
-        let meta = container_meta(&directory)?;
-        Ok((manifest, meta))
-    }
 }
 
-fn recycle_batch_name(path: &Path) -> bool {
-    let Some((date, id)) = path
+fn looks_like_archive(path: &Path) -> bool {
+    let Some((timestamp, id)) = path
         .file_name()
         .and_then(|name| name.to_str())
         .and_then(|name| name.split_once('_'))
     else {
         return false;
     };
-    date.len() == 10
-        && date.bytes().enumerate().all(|(index, byte)| {
-            if matches!(index, 4 | 7) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_digit()
-            }
-        })
-        && RecycleId::parse(id).is_ok()
+    (!timestamp.is_empty() && timestamp.bytes().all(|byte| byte.is_ascii_digit()))
+        || RecycleId::parse(id).is_ok()
 }

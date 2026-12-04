@@ -1,4 +1,5 @@
 import { api, hasAccess } from "./api.js";
+import { canPrune } from "./features.js";
 
 const $ = id => document.getElementById(id);
 const isWindows = navigator.userAgent.includes("Windows");
@@ -53,6 +54,7 @@ function setBusy(value) {
   $("read").disabled = value;
   $("workspace").inert = value;
   $("workspace").setAttribute("aria-busy", String(value));
+  $("prune-panel").inert = value;
 }
 
 async function open(root, path, revision) {
@@ -278,6 +280,58 @@ dialog.addEventListener("submit", event => {
     notice("磁盘已准备。" + (result.originals ? count + " 原件保存在 " + result.originals : ""));
   });
 });
+
+if (canPrune) {
+  const historyForm = $("history-form");
+  const pruneForm = $("prune-form");
+  const confirmation = $("prune-confirm");
+  const versionSelect = pruneForm.elements.retain_from;
+  let inspection;
+  let request;
+  $("prune-panel").hidden = false;
+  historyForm.addEventListener("input", () => {
+    inspection = undefined;
+    pruneForm.hidden = true;
+  });
+  historyForm.addEventListener("submit", event => {
+    event.preventDefault();
+    const target = Object.fromEntries(new FormData(historyForm));
+    run(async () => {
+      notice("");
+      pruneForm.hidden = true;
+      const expected = await api({ action: "version_history", ...target });
+      inspection = { ...target, expected };
+      const options = document.createDocumentFragment();
+      for (const version of expected.versions) options.append(new Option(`v${version}`, version));
+      versionSelect.replaceChildren(options);
+      pruneForm.hidden = false;
+    });
+  });
+  pruneForm.addEventListener("submit", event => {
+    event.preventDefault();
+    if (busy || !inspection || confirmation.open) return;
+    const retain_from = Number(versionSelect.value);
+    const renumber = pruneForm.elements.renumber.checked;
+    const count = inspection.expected.versions.indexOf(retain_from);
+    request = { action: "prune", ...inspection, retain_from, renumber };
+    $("prune-target").textContent = `${inspection.disk} · ${inspection.container}`;
+    $("prune-detail").textContent = `永久删除 ${count} 个旧版本，保留从 v${retain_from} 开始的版本。`
+      + (renumber ? " 编号改变时会生成新的容器 ID。" : "");
+    confirmation.showModal();
+  });
+  confirmation.addEventListener("submit", event => {
+    if (event.submitter?.value !== "prune" || !request) return;
+    run(async () => {
+      inspection = undefined;
+      pruneForm.hidden = true;
+      notice("正在裁剪历史版本…");
+      const result = await api(request);
+      notice(`已裁剪 ${result.removed.length} 个旧版本，保留 ${result.retained.length} 个。`
+        + (result.container_id ? ` 新容器 ID 为 ${result.container_id}。` : "")
+        + (result.cleanup_pending ? ` 暂存清理延后，位置为 ${result.cleanup_pending}。` : ""));
+    });
+  });
+}
 
 $("root").placeholder = isWindows ? "D:\\zxs-s" : "/mnt/disk1";
 if (!hasAccess) notice("请使用终端显示的本机链接。", true);

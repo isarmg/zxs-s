@@ -3,10 +3,11 @@ mod transfer;
 use tokio::sync::mpsc::Receiver;
 
 use super::{
-    Blake3Hash, Change, Commit, Container, ContainerId, Error, NewContainer, NewVersion, Resource,
-    Result, StageGuard, State, TxId, Version, VersionNum, new_container_id, new_tx_id, now,
-    sort_tags, writes::WritePermit,
+    Blake3Hash, Change, Commit, Container, ContainerId, Error, FileName, FolderPath, NewContainer,
+    NewVersion, Resource, Result, StageGuard, State, TxId, Version, VersionNum, new_container_id,
+    new_tx_id, now, sort_tags,
 };
+use crate::domain::ContainerMeta;
 use crate::store::{DiskKind, Layout};
 
 pub enum UploadIntent {
@@ -23,11 +24,27 @@ pub struct UploadHeaders {
 pub struct Upload {
     tx_id: TxId,
     headers: UploadHeaders,
-    container: Container,
+    target: UploadTarget,
     next: VersionNum,
-    // Release the append permit before cleaning up an unpublished upload.
-    write: Option<WritePermit>,
     staging: StageGuard,
+}
+
+enum UploadTarget {
+    Create {
+        folder: FolderPath,
+        name: FileName,
+        metadata: ContainerMeta,
+    },
+    Append(Container),
+}
+
+impl UploadTarget {
+    fn location(&self) -> (&FolderPath, &FileName) {
+        match self {
+            Self::Create { folder, name, .. } => (folder, name),
+            Self::Append(container) => (&container.folder, &container.name),
+        }
+    }
 }
 
 impl State {
@@ -37,12 +54,23 @@ impl State {
         headers: UploadHeaders,
     ) -> Result<Box<Upload>> {
         let tx_id = new_tx_id()?;
-        let (container, next, write) = match intent {
+        let (target, next) = match intent {
             UploadIntent::Create(params) => {
                 let path = params.folder.child(&params.name)?;
                 let _guard = self.lock_resources(&[Resource::Path(&path)])?;
-                let container = self.prepare_new(params.clone())?;
-                (container, VersionNum::FIRST, None)
+                self.require_vacant_container(&path)?;
+                let created_at = now();
+                let draft = UploadTarget::Create {
+                    folder: params.folder.clone(),
+                    name: params.name.clone(),
+                    metadata: ContainerMeta {
+                        id: new_container_id()?,
+                        tags: sort_tags(params.tags.clone()),
+                        created_at,
+                        updated_at: created_at,
+                    },
+                };
+                (draft, VersionNum::FIRST)
             }
             UploadIntent::Append(id, params) => {
                 let _guard = if params.expected_path.require_child().is_ok() {
@@ -64,81 +92,83 @@ impl State {
                 }
                 check_expected(container.latest_version, params.expected_version)?;
                 let next = container.latest_version.next()?;
-                (container, next, Some(self.writes.admit(id)?))
+                (UploadTarget::Append(container), next)
             }
         };
-        let disk = self.store.paths.data_disk(&container.folder)?;
+        let disk = self.store.paths.data_disk(target.location().0)?;
         let staging = self.store.stage(DiskKind::Data, &disk, &tx_id)?;
         let upload = Box::new(Upload {
             tx_id,
             headers,
-            container,
+            target,
             next,
-            write,
             staging,
         });
         upload.staging.create_version_dir(next)?;
         Ok(upload)
     }
 
-    fn prepare_new(&self, params: NewContainer) -> Result<Container> {
-        self.available((&params.folder, &params.name), None)?;
-        let created_at = now();
-        Ok(Container {
-            id: new_container_id()?,
-            folder: params.folder,
-            name: params.name,
-            tags: sort_tags(params.tags),
-            latest_version: VersionNum::FIRST,
-            latest_blake3: None,
-            created_at,
-            updated_at: created_at,
-        })
-    }
-
     /// Publishes a received upload; `blake3` is the hash `Upload::receive` computed.
-    pub fn finish_upload(&self, mut upload: Upload, blake3: Blake3Hash) -> Result<Commit> {
+    pub fn finish_upload(&self, upload: Upload, blake3: Blake3Hash) -> Result<Commit> {
+        let updated_at = match &upload.target {
+            UploadTarget::Create { metadata, .. } => metadata.updated_at,
+            UploadTarget::Append(container) => container.updated_at,
+        };
         let version = Version {
             number: upload.next,
-            created_at: now(),
-            name_at_commit: upload.container.name.clone(),
+            created_at: now().max(updated_at),
+            name_at_commit: upload.target.location().1.clone(),
             size: upload.headers.size,
             blake3,
         };
-        upload.container.updated_at = version.created_at;
-        upload.staging.prepare_upload(&version, &upload.container)?;
-        let id = upload.container.id.clone();
-        let path = upload.container.folder.child(&upload.container.name)?;
-        self.publish(
-            upload.write,
-            &[Resource::Container(&id), Resource::Path(&path)],
-            || {
-                let mut container = self.publication_target(upload.container, upload.next)?;
-                container.latest_version = upload.next;
-                container.latest_blake3 = Some(version.blake3.clone());
-                let commit = Commit { container, version };
-                let change = Change::Publish {
-                    commit: Box::new(commit.clone()),
-                };
-                let cleanup = self.transact(&upload.tx_id, &change)?;
-                Ok((commit, cleanup))
-            },
-        )
+        let container = match upload.target {
+            UploadTarget::Create {
+                folder,
+                name,
+                metadata,
+            } => {
+                upload.staging.prepare_upload(&version, Some(&metadata))?;
+                Container::at(folder, name, metadata, &version)
+            }
+            UploadTarget::Append(container) => {
+                upload.staging.prepare_upload(&version, None)?;
+                container
+            }
+        };
+        let id = container.id.clone();
+        let path = container.folder.child(&container.name)?;
+        self.publish(&[Resource::Container(&id), Resource::Path(&path)], || {
+            let mut container = self.publication_target(container, upload.next, &path)?;
+            container.updated_at = container.updated_at.max(version.created_at);
+            container.latest_version = upload.next;
+            container.latest_blake3 = version.blake3.clone();
+            let commit = Commit { container, version };
+            let change = Change::Publish {
+                commit: Box::new(commit.clone()),
+            };
+            let cleanup = self.transact(&upload.tx_id, &change)?;
+            Ok((commit, cleanup))
+        })
     }
 
-    fn publication_target(&self, container: Container, next: VersionNum) -> Result<Container> {
+    fn publication_target(
+        &self,
+        container: Container,
+        next: VersionNum,
+        path: &FolderPath,
+    ) -> Result<Container> {
         if next == VersionNum::FIRST {
-            self.available((&container.folder, &container.name), None)?;
+            self.require_vacant_container(path)?;
             return Ok(container);
         }
-        let mut current = self.container(&container.id)?;
+        let current = self.container(&container.id)?;
         if current.name != container.name || current.folder != container.folder {
             return Err(Error::PathChanged(
                 "container moved or was renamed during upload".into(),
             ));
         }
         check_expected(current.latest_version, container.latest_version)?;
-        current.updated_at = now();
+        self.store.check_append(&current)?;
         Ok(current)
     }
 }
@@ -156,7 +186,7 @@ impl Upload {
     /// Writes and seals the payload, returning its verified BLAKE3 hash.
     pub fn receive(&self, chunks: Receiver<Vec<u8>>) -> Result<Blake3Hash> {
         let path =
-            Layout::version(&self.staging.path, self.next).join(self.container.name.as_str());
+            Layout::version(&self.staging.path, self.next).join(self.target.location().1.as_str());
         transfer::receive(
             chunks,
             &path,

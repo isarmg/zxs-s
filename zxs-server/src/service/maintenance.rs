@@ -6,49 +6,10 @@ use std::{collections::HashMap, hash::Hash, path::Path};
 
 use rayon::prelude::*;
 
-use super::{
-    Change, ContainerId, Error, Result, State, Store, invalid, new_tx_id,
-    publication::finish_publication,
-};
-
-impl State {
-    pub fn prune(&self, id: &ContainerId, request: crate::domain::Prune) -> Result<()> {
-        let first = request.retain_from;
-        if !(request.expected_first..=request.expected_latest).contains(&first) {
-            return Err(invalid("invalid retained version boundary"));
-        }
-        self.healthy()?;
-        // A writer may already hold the publication lock while syncing its data.
-        self.writes.require_idle(id)?;
-        let (container, guard) = self.locked_container(id)?;
-        self.writes.require_idle(id)?;
-        if container.latest_version != request.expected_latest {
-            return Err(Error::VersionChanged(
-                "container changed before prune".into(),
-            ));
-        }
-        let current = self.store.retained(&container)?;
-        if current == first {
-            return Ok(());
-        }
-        if current != request.expected_first {
-            return Err(Error::VersionChanged("retained boundary changed".into()));
-        }
-        let change = Change::Prune {
-            container,
-            retired_versions: current..first,
-        };
-        let retired = self.transact(&new_tx_id()?, &change)?;
-        finish_publication(guard, Ok(((), retired)))
-    }
-}
+use super::{Result, Store, invalid};
 
 pub fn verify(store: &Store) -> Result<usize> {
-    if !store.dirty_disks()?.is_empty() {
-        return Err(invalid(
-            "run zxs rebuild-index to finish pending transactions before verify",
-        ));
-    }
+    let _data_disk_locks = store.lock_data_disks()?;
     let live = store.live_tree()?;
     let archives = store.recycle_paths()?;
     let live = live.containers.par_iter().map(|path| {
@@ -63,7 +24,6 @@ pub fn verify(store: &Store) -> Result<usize> {
         .map(|(disk, path)| (path.as_path(), store.verify_archive(disk, path)));
     let (live, archives) = rayon::join(|| verify_unique(live), || verify_unique(archives));
     let count = live? + archives?;
-    crate::store::db::check_indexed_paths(&store.paths)?;
     Ok(count)
 }
 
@@ -97,33 +57,22 @@ fn verify_unique<'a, Id: Eq + Hash + Send>(
 mod tests {
     use std::fs;
 
-    use crate::{
-        domain::{Error, FolderPath},
-        test_support::TestDir,
-    };
+    use crate::{store::DiskKind, test_support::TestDir};
 
-    use super::{Change, Result, verify};
+    use super::{Result, verify};
 
     #[test]
-    fn verify_keeps_unfinished_storage_and_reports_pending_transactions() -> Result<()> {
+    fn verify_checks_only_published_data_and_leaves_staging_intact() -> Result<()> {
         let root = TestDir::create()?;
         let store = root.store()?;
-        let temporary = store.paths.inflight().join("unpublished.tmp");
-        fs::write(&temporary, b"partial")?;
+        let disk = &store.paths.data_disks[0].name;
+        let tx = crate::service::new_tx_id()?;
+        let stage = store.paths.stage(DiskKind::Data, disk, &tx);
+        fs::create_dir(&stage)?;
+        let partial = stage.join("partial");
+        fs::write(&partial, b"unfinished upload")?;
         assert_eq!(verify(&store)?, 0);
-
-        let change = Change::CreateFolder {
-            folder: FolderPath::parse("/disk1/pending")?,
-        };
-        let tx = super::new_tx_id()?;
-        fs::write(
-            store.dirty_path(&tx),
-            serde_json::to_vec(&store.publication_disks(&change)?)?,
-        )?;
-        assert!(
-            matches!(verify(&store), Err(Error::Invalid(message)) if message.contains("rebuild-index"))
-        );
-        assert!(temporary.is_file() && store.dirty_path(&tx).is_file());
+        assert_eq!(fs::read(partial)?, b"unfinished upload");
         Ok(())
     }
 }

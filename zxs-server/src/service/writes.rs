@@ -1,21 +1,12 @@
-use std::{
-    collections::HashMap,
-    sync::{Arc, Condvar, Mutex, MutexGuard},
-};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use super::{ContainerId, Error, FolderPath, RecycleId, Result};
 
-/// FIFO publication locks and in-flight writes to existing container histories.
+/// FIFO publication locks for overlapping resources.
 #[derive(Default)]
 pub(super) struct Writes {
-    state: Mutex<Active>,
+    locks: Mutex<Vec<Arc<[Key]>>>,
     available: Condvar,
-}
-
-#[derive(Default)]
-struct Active {
-    writers: HashMap<ContainerId, usize>,
-    locks: Vec<Arc<[Key]>>,
 }
 
 #[derive(Clone, Copy)]
@@ -56,15 +47,10 @@ pub(super) struct ResourceGuard<'a> {
     keys: Arc<[Key]>,
 }
 
-pub(super) struct WritePermit {
-    owner: Arc<Writes>,
-    id: ContainerId,
-}
-
 impl Writes {
     /// A poisoned lock means a writer panicked mid-update, so the service needs recovery.
-    fn active(&self) -> Result<MutexGuard<'_, Active>> {
-        self.state.lock().map_err(|_| Error::Recovery)
+    fn pending(&self) -> Result<MutexGuard<'_, Vec<Arc<[Key]>>>> {
+        self.locks.lock().map_err(|_| Error::Recovery)
     }
 
     pub(super) fn lock<'r>(
@@ -72,14 +58,13 @@ impl Writes {
         resources: impl IntoIterator<Item = Resource<'r>>,
     ) -> Result<ResourceGuard<'_>> {
         let keys: Arc<[_]> = resources.into_iter().map(Resource::key).collect();
-        let mut state = self.active()?;
-        state.locks.push(Arc::clone(&keys));
+        let mut pending = self.pending()?;
+        pending.push(Arc::clone(&keys));
         // Only earlier conflicting requests have priority. No partially held resource set.
         let _ready = self
             .available
-            .wait_while(state, |state| {
-                state
-                    .locks
+            .wait_while(pending, |pending| {
+                pending
                     .iter()
                     .take_while(|other| !Arc::ptr_eq(other, &keys))
                     .any(|other| other.iter().any(|a| keys.iter().any(|b| a.conflicts(b))))
@@ -91,45 +76,16 @@ impl Writes {
     #[cfg(test)]
     pub(super) fn held(&self, resource: Resource<'_>) -> bool {
         let key = resource.key();
-        self.active()
-            .is_ok_and(|state| state.locks.iter().any(|keys| keys.contains(&key)))
-    }
-
-    // Admission and the prune check both run while holding the container's publication lock.
-    pub(super) fn admit(self: &Arc<Self>, id: &ContainerId) -> Result<WritePermit> {
-        *self.active()?.writers.entry(id.clone()).or_default() += 1;
-        Ok(WritePermit {
-            owner: Arc::clone(self),
-            id: id.clone(),
-        })
-    }
-
-    pub(super) fn require_idle(&self, id: &ContainerId) -> Result<()> {
-        if self.active()?.writers.contains_key(id) {
-            return Err(Error::ContainerBusy);
-        }
-        Ok(())
+        self.pending()
+            .is_ok_and(|pending| pending.iter().any(|keys| keys.contains(&key)))
     }
 }
 
 impl Drop for ResourceGuard<'_> {
     fn drop(&mut self) {
-        if let Ok(mut state) = self.owner.state.lock() {
-            state.locks.retain(|entry| !Arc::ptr_eq(entry, &self.keys));
+        if let Ok(mut pending) = self.owner.locks.lock() {
+            pending.retain(|entry| !Arc::ptr_eq(entry, &self.keys));
             self.owner.available.notify_all();
-        }
-    }
-}
-
-impl Drop for WritePermit {
-    fn drop(&mut self) {
-        if let Ok(mut state) = self.owner.state.lock()
-            && let Some(count) = state.writers.get_mut(&self.id)
-        {
-            *count -= 1;
-            if *count == 0 {
-                state.writers.remove(&self.id);
-            }
         }
     }
 }
@@ -225,22 +181,5 @@ mod tests {
             assert_eq!(movement.recv_timeout(timeout), Ok(true));
             Ok(())
         })
-    }
-
-    #[test]
-    fn a_container_is_busy_until_its_last_writer_leaves() -> Result<()> {
-        let writes = Arc::new(Writes::default());
-        let id = ContainerId::parse("a".repeat(32))?;
-        let unrelated = ContainerId::parse("b".repeat(32))?;
-        let first = writes.admit(&id)?;
-        let second = writes.admit(&id)?;
-        writes.require_idle(&unrelated)?;
-        drop(first);
-        assert!(matches!(
-            writes.require_idle(&id),
-            Err(Error::ContainerBusy)
-        ));
-        drop(second);
-        writes.require_idle(&id)
     }
 }

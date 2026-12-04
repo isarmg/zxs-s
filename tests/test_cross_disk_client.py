@@ -45,37 +45,29 @@ class CrossDiskClient(ServerCase):
         self.assertEqual((t.path(moved) / "v000001/plan.txt").read_bytes(), b"draft")
         self.assertFalse(t.path(original["container"]).exists())
 
-    def test_clear_tags_merges_concurrent_additions_and_stops_on_a_second_conflict(self):
+    def test_clear_tags_keeps_concurrent_additions_in_one_write(self):
         t = self.zxs
-        for race_twice in (False, True):
-            with self.subTest(race_twice=race_twice):
-                item = self.create("/disk1", f"shared-{race_twice}", tags=["original"])["container"]
-                cid = item["container_id"]
-                path = f"/containers/{cid}"
-                snapshots, writes = [], []
+        item = self.create("/disk1", "shared", tags=["original"])["container"]
+        cid = item["container_id"]
+        tags = f"/containers/{cid}/tags"
+        snapshots, writes = [], []
 
-                def edit_after_snapshot(request, response, content):
-                    url = urlsplit(request.path)
-                    if url.path == "/containers" and parse_qs(url.query).get("ids") == [cid]:
-                        latest = json.loads(content)["containers"][0]["tags"]
-                        snapshots.append(latest)
-                        if len(snapshots) == 1 or (race_twice and len(snapshots) == 2):
-                            t.http("PATCH", path, 200, {"expected_tags": latest,
-                                   "tags": [*latest, f"other-{len(snapshots)}"]})
-                    if request.command == "PATCH" and url.path == path:
-                        writes.append(response.status)
-                    return True
+        def edit_after_snapshot(request, response, content):
+            url = urlsplit(request.path)
+            if url.path == "/containers" and parse_qs(url.query).get("ids") == [cid]:
+                snapshots.append(json.loads(content)["containers"][0]["tags"])
+                if len(snapshots) == 1:
+                    t.http("PATCH", tags, 200, {"add": ["concurrent"], "remove": []})
+            if request.command == "PATCH" and url.path == tags:
+                writes.append(response.status)
+            return True
 
-                with proxy_requests(t.port, edit_after_snapshot) as endpoint:
-                    t.cli(t.b, "login", endpoint)
-                    saved, message = self.patch(cid, "--clear-tags", expected=3 if race_twice else 0)
-                self.assertEqual(len(snapshots), 2)
-                self.assertEqual(writes, [409, 409 if race_twice else 200])
-                if race_twice:
-                    self.assertIn("标签再次发生变化", message)
-                    self.assertEqual(self.detail(cid)["container"]["tags"], ["original", "other-1", "other-2"])
-                else:
-                    self.assertEqual(saved["tags"], ["other-1"])
+        with proxy_requests(t.port, edit_after_snapshot) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            saved, _ = self.patch(cid, "--clear-tags")
+        self.assertEqual(snapshots, [["original"]])
+        self.assertEqual(writes, [200])
+        self.assertEqual(saved["tags"], ["concurrent"])
 
     def test_move_uses_new_id_only_in_the_issuing_workspace(self):
         t = self.zxs
@@ -140,7 +132,7 @@ class CrossDiskClient(ServerCase):
         replies = []
 
         def disconnect(request, response, message):
-            if request.command == "PATCH" and request.path == f"/containers/{old}":
+            if request.command == "POST" and request.path == f"/containers/{old}/move":
                 replies.append((response.status, json.loads(message)))
                 return False
             return True
@@ -182,12 +174,12 @@ class CrossDiskClient(ServerCase):
         def wrong_receipt(request, response, body):
             path = urlsplit(request.path).path
             if response.status != 200 or (request.command, path) not in (
-                ("PATCH", f"/containers/{move_id}"), ("DELETE", f"/containers/{recycle_id}")
+                ("POST", f"/containers/{move_id}/move"), ("DELETE", f"/containers/{recycle_id}")
             ):
                 return True
             writes.append((request.command, path))
             result = json.loads(body)
-            if request.command == "PATCH":
+            if request.command == "POST":
                 result["container_id"] = move_id
             else:
                 result["container"]["container_id"] = move_id
@@ -205,7 +197,7 @@ class CrossDiskClient(ServerCase):
             self.assertIsNone(t.cli(t.b, "patch", move_id, "--folder", "/disk2", expected=1))
             (t.b / recycle_path).unlink()
             self.assertIsNone(t.cli(t.b, "sync-delete", recycle_path, expected=1))
-        self.assertEqual(writes, [("PATCH", f"/containers/{move_id}"), ("DELETE", f"/containers/{recycle_id}")])
+        self.assertEqual(writes, [("POST", f"/containers/{move_id}/move"), ("DELETE", f"/containers/{recycle_id}")])
         rows = {row["container_id"]: row["path"] for row in t.cli(t.b, "status")["entries"]}
         self.assertEqual(rows, {move_id: move_path, recycle_id: recycle_path})
         self.assertEqual((t.b / move_path).read_bytes(), b"original")
@@ -277,14 +269,15 @@ class CrossDiskClient(ServerCase):
                 second = self.create(source + "/blocked", "b.txt", b"b")["container"]["container_id"]
                 third = self.create(source + "/clean", "c.txt", b"c")["container"]["container_id"]
                 attempted, removed = [], []
+                suffix = "/move" if moving else ""
 
                 def rename_second(request, response, _):
                     parts = urlsplit(request.path)
-                    if parts.path.startswith("/containers/") and request.command == ("PATCH" if moving else "DELETE"):
+                    if parts.path.startswith("/containers/") and request.command == ("POST" if moving else "DELETE"):
                         attempted.append((parts.path, response.status))
-                        if parts.path == f"/containers/{first}" and response.status == 200:
-                            t.http("PATCH", f"/containers/{second}", 200,
-                                   {"name": "safe.txt", "expected_path": source + "/blocked/b.txt"})
+                        if parts.path == f"/containers/{first}{suffix}" and response.status == 200:
+                            t.http("POST", f"/containers/{second}/move", 200,
+                                   {"from": source + "/blocked/b.txt", "to": source + "/blocked/safe.txt"})
                     if request.command == "DELETE" and parts.path == "/folders":
                         removed.append(parse_qs(parts.query)["folder"][0])
                     return True
@@ -294,8 +287,9 @@ class CrossDiskClient(ServerCase):
                     cmd = ("mv-folder", source, target) if moving else ("rmdir", source, "--recursive")
                     report = t.cli(t.b, *cmd, expected=1)
                 tree = report["tree"]
-                self.assertEqual(attempted, [(f"/containers/{first}", 200), (f"/containers/{second}", 409),
-                                             (f"/containers/{third}", 200)])
+                self.assertEqual(attempted, [(f"/containers/{first}{suffix}", 200),
+                                             (f"/containers/{second}{suffix}", 409),
+                                             (f"/containers/{third}{suffix}", 200)])
                 self.assertEqual(tree["failure"]["path"], source + "/blocked/b.txt")
                 self.assertEqual(report["issues"], [])
                 self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (1, 2))
@@ -362,8 +356,8 @@ class CrossDiskClient(ServerCase):
             cid = path.rsplit("/", 1)[1]
             attempts.append((cid, response.status))
             if cid == ids["a"]:
-                t.http("PATCH", f"/containers/{ids['b']}", 200,
-                       {"name": "renamed", "expected_path": source + "/b"})
+                t.http("POST", f"/containers/{ids['b']}/move", 200,
+                       {"from": source + "/b", "to": source + "/renamed"})
                 self.append(ids["c"], 1, b"new revision")
             return cid != ids["d"]
 

@@ -5,160 +5,96 @@ mod tests;
 mod tree;
 
 use std::{
-    collections::BTreeSet,
-    ffi::OsStr,
     fs, io,
-    ops::Range,
     path::{Path, PathBuf},
 };
-
-use serde::{Deserialize, Serialize};
 
 use super::{
     DiskKind, Layout, Store,
     fs_ops::{
-        container_meta, discard_temp, entries, mkdir, mkdir_new, read_json, remove_empty_folder,
-        remove_file, remove_tree_if_present, rename, rename_into, rename_noreplace, sync,
-        write_staged_json,
+        container_meta, discard_temp, entries, mkdir_new, read_json, remove_empty_folder,
+        remove_file, remove_tree_if_present, rename, rename_into, sync, validate_version,
+        version_numbers, write_staged_json,
     },
 };
 use crate::domain::{
-    Change, Commit, Container, ContainerId, ContainerMeta, DiskId, DiskName, Error, FileName,
-    RecycleId, Result, TxId, VersionNum, invalid,
+    Change, Commit, Container, ContainerId, ContainerMeta, DiskName, Error, Result, TxId,
+    VersionNum, invalid,
 };
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RecycleManifest {
-    recycle_id: RecycleId,
-    recycled_at: u64,
-    original_name: FileName,
-}
-
 impl Store {
-    pub fn dirty_path(&self, tx: &TxId) -> PathBuf {
-        self.paths.inflight().join(format!("{tx}.dirty"))
+    pub fn require_current_container(&self, container: &Container) -> Result<DiskName> {
+        let disk = container.folder.disk()?;
+        self.require_disk(DiskKind::Data, &disk)?;
+        self.require_folder_on_disk(&container.folder)?;
+        require_container(&self.paths.container(container), &container.id)?;
+        Ok(disk)
     }
 
-    pub fn dirty_disks(&self) -> Result<Vec<DiskId>> {
-        let mut dirty = BTreeSet::new();
-        let inflight = self.paths.inflight();
-        if !inflight.try_exists()? {
-            return Ok(Vec::new());
-        }
-        for path in entries(&inflight)? {
-            if path.extension() == Some(OsStr::new("tmp")) {
-                continue;
-            }
-            let tx = path
-                .file_name()
-                .and_then(OsStr::to_str)
-                .and_then(|name| name.strip_suffix(".dirty"));
-            if tx.is_none_or(|id| TxId::parse(id).is_err()) {
-                return Err(invalid(format!(
-                    "unexpected transaction file {} (expected <tx_id>.dirty). Preserve it and use the server version that created it for recovery",
-                    path.display()
-                )));
-            }
-            let disks: Vec<DiskId> = read_json(&path)?;
-            if disks.is_empty() {
-                return Err(invalid(format!(
-                    "transaction file {} lists no disks",
-                    path.display()
-                )));
-            }
-            dirty.extend(disks);
-        }
-        Ok(dirty.into_iter().collect())
-    }
-
-    pub fn retained(&self, c: &Container) -> Result<VersionNum> {
+    pub fn check_append(&self, c: &Container) -> Result<()> {
         self.require_disk(DiskKind::Data, &c.folder.disk()?)?;
-        let meta = require_container(&self.paths.container(c), &c.id)?;
-        if meta.latest_version != c.latest_version {
+        let path = self.paths.container(c);
+        require_container(&path, &c.id)?;
+        let latest = version_numbers(&path)
+            .map_err(|_| Error::Recovery)?
+            .into_iter()
+            .max();
+        if latest != Some(c.latest_version) {
             return Err(Error::Recovery);
         }
-        Ok(meta.first_retained_version)
+        let head = validate_version(&Layout::version(&path, c.latest_version), c.latest_version)
+            .map_err(|_| Error::Recovery)?;
+        if c.latest_blake3 != head.blake3 {
+            return Err(Error::Recovery);
+        }
+        Ok(())
     }
 
     pub fn prepare_publication(&self, tx: &TxId, change: &Change) -> Result<()> {
-        let (c, first) = match change {
-            Change::Publish { commit } if commit.version.number != VersionNum::FIRST => {
-                let c = &commit.container;
-                let old = require_container(&self.paths.container(c), &c.id)?;
-                if commit.version.number != old.latest_version.next()? {
-                    return Err(Error::Recovery);
-                }
-                (c, old.first_retained_version)
-            }
-            Change::Patch {
-                previous,
-                container,
-                staged: false,
-            } => {
-                let first = require_container(&self.paths.container(previous), &previous.id)?
-                    .first_retained_version;
-                if previous.tags == container.tags {
-                    return Ok(());
-                }
-                (container, first)
-            }
-            Change::Prune {
-                container,
-                retired_versions,
-            } => (container, retired_versions.end),
-            _ => return Ok(()),
-        };
-        let pointer = self.pointer_temp(&c.folder.disk()?, tx);
-        write_staged_json(&pointer, &c.metadata(first)).inspect_err(|_| discard_temp(&pointer))
-    }
-
-    pub fn publication_disks(&self, change: &Change) -> Result<BTreeSet<DiskId>> {
         use DiskKind::{Data, Recycle};
 
-        let mut disks = BTreeSet::new();
-        let mut add = |kind, name: &DiskName| {
-            let disk = self
-                .paths
-                .online_disk(kind, name)
-                .ok_or_else(|| Error::DiskUnavailable(name.clone()))?;
-            if disks.insert(disk.disk_id.clone()) {
-                self.check_online_disk(kind, disk)?;
-            }
-            Ok::<_, Error>(())
-        };
         match change {
-            Change::Publish { commit } => add(Data, &commit.container.folder.disk()?)?,
-            Change::Patch {
+            Change::Publish { commit } => self.require_disk(Data, &commit.container.folder.disk()?),
+            Change::UpdateTags(container) => {
+                let disk = self.require_current_container(container)?;
+                let temp = self.metadata_temp(&disk, tx);
+                write_staged_json(&temp, &container.metadata()).inspect_err(|_| discard_temp(&temp))
+            }
+            Change::MoveContainer {
                 previous,
                 container,
-                ..
+                staged,
             } => {
-                add(Data, &previous.folder.disk()?)?;
-                add(Data, &container.folder.disk()?)?;
+                let source = previous.folder.disk()?;
+                let target = container.folder.disk()?;
+                self.require_disk(Data, &source)?;
+                if source != target {
+                    self.require_disk(Data, &target)?;
+                }
+                if !staged {
+                    require_container(&self.paths.container(previous), &previous.id)?;
+                }
+                Ok(())
             }
             Change::Restore { detail, entry } => {
-                add(Data, &detail.container.folder.disk()?)?;
-                add(Recycle, &entry.recycle_disk)?;
+                self.require_disk(Data, &detail.container.folder.disk()?)?;
+                self.require_disk(Recycle, &entry.recycle_disk)
             }
             Change::CreateFolder { folder }
             | Change::DeleteFolder { folder }
-            | Change::MoveFolder { from: folder, .. } => add(Data, &folder.disk()?)?,
+            | Change::MoveFolder { from: folder, .. } => self.require_disk(Data, &folder.disk()?),
             Change::Recycle { source, entry } => {
-                add(Data, &source.disk()?)?;
-                add(Recycle, &entry.recycle_disk)?;
+                self.require_disk(Data, &source.disk()?)?;
+                self.require_disk(Recycle, &entry.recycle_disk)
             }
-            Change::Prune { container, .. } => add(Data, &container.folder.disk()?)?,
-            Change::Purge(entry) => add(Recycle, &entry.recycle_disk)?,
+            Change::Purge(entry) => self.require_disk(Recycle, &entry.recycle_disk),
         }
-        Ok(disks)
     }
 
     pub fn clean_stages(&self) -> Result<()> {
         use rayon::prelude::*;
-        let inflight = self.paths.inflight();
-        sync(&inflight)?;
-        self.paths.spools().into_par_iter().try_for_each(|root| {
+        let staging_roots = self.paths.staging_roots();
+        staging_roots.into_par_iter().try_for_each(|root| {
             entries(&root)?.iter().try_for_each(|path| {
                 if path.extension().is_some_and(|v| v == "tmp") {
                     remove_file(path)
@@ -166,12 +102,7 @@ impl Store {
                     remove_tree_if_present(path)
                 }
             })
-        })?;
-        // Startup owns the process lock. All markers were validated and the index is durable.
-        for path in entries(&inflight)? {
-            remove_file(&path)?;
-        }
-        Ok(())
+        })
     }
 
     pub fn apply(&self, tx: &TxId, change: &Change) -> Result<Option<PathBuf>> {
@@ -180,11 +111,18 @@ impl Store {
                 self.publish(commit, tx)?;
                 None
             }
-            Change::Patch {
+            Change::UpdateTags(container) => {
+                rename(
+                    &self.metadata_temp(&container.folder.disk()?, tx),
+                    &Layout::metadata(&self.paths.container(container)),
+                )?;
+                None
+            }
+            Change::MoveContainer {
                 previous,
                 container,
                 staged,
-            } => self.patch(previous, container, tx, *staged)?,
+            } => self.move_container(previous, container, tx, *staged)?,
             Change::Recycle { source, entry } => Some(self.apply_archive(source, tx, entry)?),
             Change::Restore { detail, entry } => {
                 Some(self.install_restore(&detail.container, entry, tx)?)
@@ -202,38 +140,7 @@ impl Store {
                 remove_empty_folder(&self.paths.folder(folder))?;
                 None
             }
-            Change::Prune {
-                container,
-                retired_versions,
-            } => Some(self.apply_prune(container, retired_versions, tx)?),
         })
-    }
-
-    fn install_pointer(&self, path: &Path, c: &Container, tx: &TxId) -> Result<()> {
-        rename(
-            &self.pointer_temp(&c.folder.disk()?, tx),
-            &Layout::metadata(path),
-        )
-    }
-
-    fn apply_prune(
-        &self,
-        container: &Container,
-        retired_versions: &Range<VersionNum>,
-        tx: &TxId,
-    ) -> Result<PathBuf> {
-        let disk = self.paths.data_disk(&container.folder)?;
-        let path = self.paths.container(container);
-        self.install_pointer(&path, container, tx)?;
-        let retired = self.paths.trash(DiskKind::Data, &disk, tx);
-        mkdir(&retired)?;
-        for number in retired_versions.start.get()..retired_versions.end.get() {
-            let n = VersionNum::new(number)?;
-            rename_noreplace(&Layout::version(&path, n), &Layout::version(&retired, n))?;
-        }
-        sync(&retired)?;
-        sync(&path)?;
-        Ok(retired)
     }
 
     fn publish(&self, commit: &Commit, tx: &TxId) -> Result<()> {
@@ -245,12 +152,11 @@ impl Store {
         if n == VersionNum::FIRST {
             rename_into(&stage, &path)
         } else {
-            rename_into(&Layout::version(&stage, n), &Layout::version(&path, n))?;
-            self.install_pointer(&path, c, tx)
+            rename_into(&Layout::version(&stage, n), &Layout::version(&path, n))
         }
     }
 
-    fn patch(
+    fn move_container(
         &self,
         previous: &Container,
         container: &Container,
@@ -260,16 +166,20 @@ impl Store {
         if staged {
             let from = previous.folder.child(&previous.name)?;
             let to = container.folder.child(&container.name)?;
-            self.publish_staged_tree(&to, tx)?;
-            return Ok(Some(self.detach_source(&from, tx)?));
+            let source_disk = self.paths.data_disk(&from)?;
+            let target_disk = self.paths.data_disk(&to)?;
+            return moving::publish_then_retire(
+                &self.paths.staged_tree(&target_disk, tx),
+                &self.paths.folder(&to),
+                &self.paths.folder(&from),
+                self.paths.stage(DiskKind::Data, &source_disk, tx),
+            )
+            .map(Some);
         }
-        let source = self.paths.container(previous);
-        let target = self.paths.container(container);
-        if source == target {
-            self.install_pointer(&target, container, tx)?;
-        } else {
-            rename_into(&source, &target)?;
-        }
+        rename_into(
+            &self.paths.container(previous),
+            &self.paths.container(container),
+        )?;
         Ok(None)
     }
 }

@@ -130,6 +130,12 @@ main.shell { padding-block: 8px 40px; }
 #notice[data-error="true"] { background: var(--danger-soft); color: var(--danger); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 18%, transparent); }
 #notice[data-error="true"]::before { background: var(--danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 16%, transparent); }
 
+#prune-panel { margin-block-start: 12px; }
+#prune-panel summary { cursor: pointer; font-weight: 600; }
+#prune-panel > :not(summary) { margin-block-start: 12px; }
+.prune-form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.prune-form label:has(input[type="text"]) { flex: 1 1 14rem; }
+
 .workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(17rem, 19rem); gap: 12px; margin-block-start: 12px; align-items: start; }
 .workspace:has(#prepare[hidden]) { grid-template-columns: minmax(0, 1fr); }
 .files { min-width: 0; overflow: hidden; }

@@ -308,8 +308,8 @@ class TransferBehavior(ServerCase):
                     if not moved and request.command == "GET" and request.path == f"/containers?ids={cid}":
                         self.assertEqual(reply.status, 200)
                         t.make_folders("/disk1/Moved")
-                        t.http("PATCH", remote, 200,
-                               {"expected_path": f"/disk1/{name}", "folder": "/disk1/Moved", "name": name.upper()})
+                        t.http("POST", f'{remote}/move', 200,
+                               {"from": f'/disk1/{name}', "to": f'/disk1/Moved/{name.upper()}'})
                         moved = True
                     return True
 
@@ -401,14 +401,15 @@ class TransferBehavior(ServerCase):
                 target = "/disk2/Moved"
                 a = self.create(source, "a.txt", b"a")["container"]["container_id"]
                 b = self.create(source, "b.txt", b"b")["container"]["container_id"]
-                method = "PATCH" if moving else "DELETE"
+                method = "POST" if moving else "DELETE"
+                suffix = "/move" if moving else ""
                 attempts = []
 
                 def lose_first_receipt(request, response, _):
                     path = urlsplit(request.path).path
                     if request.command == method and path.startswith("/containers/"):
                         attempts.append((path, response.status))
-                        return path != f"/containers/{a}"
+                        return path != f"/containers/{a}{suffix}"
                     return True
 
                 operation = ("mv-folder", source, target) if moving else ("rmdir", source, "--recursive")
@@ -416,7 +417,7 @@ class TransferBehavior(ServerCase):
                     t.cli(t.a, "login", endpoint)
                     report = t.cli(t.a, *operation, expected=1)["tree"]
 
-                self.assertEqual(attempts, [(f"/containers/{a}", 200)])
+                self.assertEqual(attempts, [(f"/containers/{a}{suffix}", 200)])
                 self.assertEqual((report["files"], report["remaining_files"]), ([], 2))
                 self.assertEqual(report["failure"]["path"], source + "/a.txt")
                 self.assertEqual(self.detail(b)["container"]["folder"], source)
@@ -451,101 +452,6 @@ class TransferBehavior(ServerCase):
         self.assertEqual(writes, [("POST", 201), ("PATCH", 200), ("DELETE", 200)])
         self.assertEqual(t.http("GET", "/folders?folder=/disk1", 200)[0]["folders"], [])
 
-    def test_prune_requires_a_publication_receipt(self):
-        t = self.zxs
-        cid = self.create("/disk1", "history.txt", b"first")["container"]["container_id"]
-        self.append(cid, 1, b"latest")
-        path = f"/containers/{cid}/prune"
-        prune = {"first_retained_version": 2, "expected_latest_version": 2,
-                 "expected_first_retained_version": 1}
-        unconfirmed = True
-        upstream = []
-
-        def body(request, length):
-            original = request.rfile.read(length)
-            return b" " * length if unconfirmed and request.path == path else original
-
-        def reply(request, response, _):
-            if request.path != path:
-                return True
-            upstream.append(response.status)
-            if not unconfirmed:
-                return True
-            content = b"<html>service temporarily unavailable</html>"
-            request.send_response(200)
-            request.send_header("Content-Type", "text/html")
-            request.send_header("Content-Length", str(len(content)))
-            request.end_headers()
-            request.wfile.write(content)
-            return False
-
-        with proxy_requests(t.port, reply, body) as endpoint, ui(t.a, t.config) as action:
-            action("login", server=endpoint, password=t.env["ZXS_PASSWORD"])
-            with self.assertRaises(AssertionError) as error:
-                action("prune", id=cid, prune=prune)
-            _, _, response = error.exception.args[0]
-            self.assertIn("服务器未确认裁剪", json.loads(response)["message"])
-            self.assertEqual(upstream, [400])
-            self.assertEqual([v["version"] for v in self.detail(cid)["versions"]], [1, 2])
-
-            unconfirmed = False
-            action("prune", id=cid, prune=prune)
-        self.assertEqual(upstream, [400, 204])
-        self.assertEqual([v["version"] for v in self.detail(cid)["versions"]], [2])
-
-    def test_prune_rejects_an_inflight_upload_and_rechecks_the_cut_on_retry(self):
-        t = self.zxs
-        first = self.create("/disk1", "cut.txt", b"oldest")
-        cid = first["container"]["container_id"]
-        second = self.append(cid, 1, b"confirmed latest")["version"]
-        other = self.create("/disk1", "keep.txt", b"unrelated")["container"]["container_id"]
-        base = f"/containers/{cid}"
-        auth = {"Authorization": f"Bearer {t.token}"}
-        confirmed = self.detail(cid)["container"]["latest_version"]
-        self.assertEqual(confirmed, 2)
-        proposal = {"first_retained_version": 2, "expected_latest_version": confirmed,
-                    "expected_first_retained_version": 1}
-        stage = t.data / "disk1/.zxs/staging"
-        def start_append(upload, latest):
-            upload.putrequest("POST", base + "/versions")
-            headers = upload_headers({"expected_version": latest, "expected_path": "/disk1/cut.txt"})
-            headers |= auth | {"Content-Length": "4"}
-            for name, value in headers.items():
-                upload.putheader(name, value)
-            upload.endheaders(b"ne")
-            deadline = monotonic() + 5
-            while not any(stage.rglob("cut.txt")):
-                self.assertLess(monotonic(), deadline, "upload did not reach staging")
-                sleep(.025)
-
-        with context_connection(t.port) as upload:
-            start_append(upload, confirmed)
-            rejected, _ = t.http("POST", base + "/prune", 409, proposal)
-            self.assertEqual(rejected["code"], "conflict")
-            self.assertEqual(rejected["reason"], "container_busy")
-            self.assertEqual(t.http("GET", base + "/versions/1/payload", 200)[0], b"oldest")
-            self.assertEqual(self.append(other, 1, b"independent update")["version"]["version"], 2)
-            upload.send(b"xt")
-            accepted = upload.getresponse()
-            self.assertEqual(accepted.status, 201)
-            third = json.loads(accepted.read())["version"]
-
-        self.assertEqual(self.detail(cid)["versions"], [first["version"], second, third])
-        self.assertEqual(t.http("GET", base + "/versions/3/payload", 200)[0], b"next")
-        stale, _ = t.http("POST", base + "/prune", 409, proposal)
-        self.assertEqual(stale["reason"], "version_changed")
-        current = proposal | {"expected_latest_version": 3}
-        with context_connection(t.port) as cancelled:
-            start_append(cancelled, 3)
-            rejected, _ = t.http("POST", base + "/prune", 409, current)
-            self.assertEqual(rejected["code"], "conflict")
-        deadline = monotonic() + 5
-        while any(stage.iterdir()):
-            self.assertLess(monotonic(), deadline, "cancelled upload did not release staging")
-            sleep(.025)
-        t.http("POST", base + "/prune", 204, current)
-        self.assertEqual(self.detail(cid)["versions"], [second, third])
-
     def test_desktop_disconnect_releases_the_workspace_during_a_move(self):
         self.check_desktop_disconnect_during_move()
 
@@ -561,7 +467,7 @@ class TransferBehavior(ServerCase):
         accepted, release = Event(), Event()
 
         def hold_receipt(request, response, _):
-            if (request.command, request.path, response.status) == ("PATCH", f"/containers/{first}", 200):
+            if (request.command, request.path, response.status) == ("POST", f"/containers/{first}/move", 200):
                 accepted.set()
                 release.wait(8)
                 return False

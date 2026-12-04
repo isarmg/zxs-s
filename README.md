@@ -34,7 +34,7 @@
 ```sh
 zxs-prepare init /srv/zxs/data/disk1 --kind data
 zxs-prepare init /srv/zxs/recycle/rec1 --kind recycle
-printf '%s\n' '<口令>' | zxs init --data-dir /srv/zxs/data --recycle-dir /srv/zxs/recycle
+printf '%s\n' '<口令>' | zxs-prepare init-library --data-dir /srv/zxs/data --recycle-dir /srv/zxs/recycle
 zxs serve --data-dir /srv/zxs/data
 ```
 
@@ -51,11 +51,11 @@ zxs serve --data-dir /srv/zxs/data
 
 ```text
 <数据根>/
-├── .zxs/                            # 全局配置与可重建的 SQLite 索引
+├── .zxs/                            # 全局配置与进程排他锁
 └── disk1/                           # 物理数据盘（客户端显示为 /disk1）
     ├── .zxs/                        # 盘身份标记与本盘暂存区
     └── 文档/方案.docx/              # 容器目录名 = 真实文件名
-        ├── .zxs                     # 容器元数据（ID、标签、保留版本范围）
+        ├── .zxs                     # 容器元数据（ID、标签、时间）
         ├── v000001/
         │   ├── .zxs                 # 版本元数据（时间、大小、BLAKE3）
         │   └── 方案.docx            # 0444 只读原件
@@ -65,9 +65,11 @@ zxs serve --data-dir /srv/zxs/data
 
 <回收根>/
 └── rec1/                            # 物理回收盘（多盘按剩余空间自动分配）
-    ├── .zxs/
-    └── 2026-11-28_<回收ID>/         # 平铺保存移入回收站的原容器与全部版本
+    ├── .zxs/                        # 盘身份标记与本盘暂存区
+    └── <Unix秒>_<回收ID>/            # 批次清单与含全部版本的原容器
 ```
+
+每块盘使用自己的 `.zxs/staging/` 保存待发布或已退役的数据。版本按实际存在的有效目录编号升序排列，最大编号为最新版。服务启动时同步所有在线盘的文件系统，扫描正式目录建立内存 SQLite 索引，再清理在线盘的暂存。
 
 ### 客户端工作区
 
@@ -97,7 +99,7 @@ zxs serve --data-dir /srv/zxs/data
 | --- | --- |
 | [服务端操作流程图][server-flow] | 从客户端请求到服务端校验、磁盘发布和回执的流程 |
 | [docs/manual.md][manual] | CLI 完整命令、本机配置路径、服务端离线运维、源码构建、发行校验与 HTTP 接口表 |
-| [tools/zxs-prepare/README.md][prepare] | 空盘初始化、存量数据盘转换与挂载说明 |
+| [tools/zxs-prepare/README.md][prepare] | 空盘初始化、数据盘转换、建库与离线裁剪 |
 | [zxs-design-document.md][design] | 架构边界、多盘事务恢复、冲突处理与设计指标 |
 | [tests/README.md][tests] | 单元、集成、桌面与浏览器测试说明 |
 

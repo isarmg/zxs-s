@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::{
-    domain::{ContainerId, Error, Folder, FolderMove, LocalPath, Patch, Snapshot},
+    domain::{ContainerId, Error, Folder, LocalPath, PathMove, Snapshot},
     store::{db::Db, layout::Layout},
     zip_bundle::{remove_empty, require_bundle_suffix, zip_stem},
 };
@@ -12,36 +12,35 @@ use crate::{
 use super::{Container, Remote, Result, SyncReport, SyncResult, Track, Workspace};
 
 impl Workspace {
-    /// Updates the remote file and follows the resulting path for its tracked copy.
+    /// Moves the remote file and follows the resulting path for its tracked copy.
     ///
     /// # Errors
-    /// Returns an error if the server rejects the update. Local issues are returned in the report.
-    pub fn patch_file(
+    /// Returns an error if the server rejects the move. Local issues are returned in the report.
+    pub fn move_file(
         root: &Path,
         remote: &Remote,
         id: &ContainerId,
-        patch: &Patch,
+        change: &PathMove,
     ) -> Result<(Container, SyncReport)> {
-        if let Some(name) = &patch.name
-            && zip_stem(name.as_str()).is_none()
+        let name = change.to.basename();
+        if change.from.basename() != name
+            && zip_stem(name).is_none()
             && let Some(index) = Db::read_only(&Layout::index_at(root))?
             && let Some(track) = index.track_for_container(id)?
             && matches!(track.snapshot, Snapshot::Bundle(_))
         {
-            require_bundle_suffix(name.as_str())?;
+            require_bundle_suffix(name)?;
         }
-        let container = remote.patch(id, patch)?;
+        let container = remote.move_file(id, change)?;
         let mut report = SyncReport::default();
-        if (patch.folder.is_some() || patch.name.is_some())
-            && let Err(error) = open_existing(root).and_then(|workspace| {
-                if let Some(workspace) = workspace
-                    && let Some(track) = workspace.db.track_for_container(id)?
-                {
-                    workspace.follow_track(remote, &container, track, &mut report);
-                }
-                Ok(())
-            })
-        {
+        if let Err(error) = open_existing(root).and_then(|workspace| {
+            if let Some(workspace) = workspace
+                && let Some(track) = workspace.db.track_for_container(id)?
+            {
+                workspace.follow_track(remote, &container, track, &mut report);
+            }
+            Ok(())
+        }) {
             let destination = format!("{}/{}", container.folder, container.name);
             report.issue(destination, &error);
         }
@@ -56,7 +55,7 @@ impl Workspace {
     pub fn move_folder(
         root: &Path,
         remote: &Remote,
-        change: &FolderMove,
+        change: &PathMove,
     ) -> Result<(Folder, SyncReport)> {
         change.from.require_child()?;
         change.to.require_child()?;

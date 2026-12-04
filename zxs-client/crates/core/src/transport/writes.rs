@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeSet,
     fs::File,
     io::{self, BufReader, Read, Seek},
     path::Path,
@@ -11,11 +10,11 @@ use serde::Serialize;
 
 use super::{
     Blake3Hash, Body, Commit, Container, ContainerId, Error, Method, NewContainer, NewVersion,
-    Patch, RecycleId, Recycled, Remote, Response, Restore, Result, TransferDirection, VersionNum,
-    checked, decode, invalid,
+    PathMove, RecycleId, Recycled, Remote, Response, Restore, Result, TagChanges,
+    TransferDirection, VersionNum, checked, decode, invalid,
 };
 use crate::{
-    domain::{ConflictReason, FileName, FolderPath, Prune, validate_tags},
+    domain::{FileName, FolderPath, validate_tags},
     store::digest,
 };
 
@@ -156,56 +155,57 @@ impl Remote {
         Ok(commit)
     }
 
+    /// Applies the tags added or removed in this edit.
     /// # Errors
-    ///
-    /// Returns an error if the update is rejected or its outcome cannot be confirmed.
-    pub fn patch(&self, id: &ContainerId, patch: &Patch) -> Result<Container> {
-        let path_edit = patch.folder.is_some() || patch.name.is_some();
-        if path_edit != patch.expected_path.is_some() || (path_edit && patch.tags.is_some()) {
-            return Err(invalid("移动或改名须提供原完整路径，标签须单独更新"));
+    /// Returns an error if the server rejects the change or its outcome cannot be confirmed.
+    pub fn edit_tags(&self, id: &ContainerId, changes: &TagChanges) -> Result<Container> {
+        validate_tags(changes.add.iter().chain(&changes.remove))?;
+        if !changes.add.is_disjoint(&changes.remove) {
+            return Err(invalid("不能同时添加和移除同一标签"));
         }
-        if patch.tags.is_some() != patch.expected_tags.is_some() {
-            return Err(invalid("修改标签须提供编辑时的标签"));
+        let container: Container = decode(self.send_change(
+            Method::PATCH,
+            &format!("/containers/{id}/tags"),
+            Some(changes),
+        )?)?;
+        if container.container_id != *id {
+            return Err(invalid("服务器返回了不同的文件容器"));
         }
-        validate_tags(patch.tags.iter().chain(&patch.expected_tags).flatten())?;
-        if let (Some(from), Some(folder)) = (&patch.expected_path, &patch.folder) {
-            self.prepare_move_parent(from, folder)?;
-        }
-        let result = self.patch_existing(id, patch);
-        if let (Some(seen), Some(wanted), Err(error)) = (&patch.expected_tags, &patch.tags, &result)
-            && error.conflict_reason() == Some(ConflictReason::TagsChanged)
-        {
-            let latest: BTreeSet<_> = self.summary(id)?.tags.into_iter().collect();
-            let removed = seen - wanted;
-            let mut merged = &latest - &removed;
-            merged.extend(wanted.difference(seen).cloned());
-            let retry = Patch {
-                tags: Some(merged),
-                expected_tags: Some(latest),
-                ..Patch::default()
-            };
-            return self.patch_existing(id, &retry);
-        }
-        result
+        Ok(container)
     }
 
-    pub(crate) fn patch_existing(&self, id: &ContainerId, patch: &Patch) -> Result<Container> {
-        let route = format!("/containers/{id}");
-        let container: Container = decode(self.send_change(Method::PATCH, &route, Some(patch))?)?;
-        if let Some(from) = &patch.expected_path {
-            let parent = from.parent();
-            let folder = patch.folder.as_ref().or(parent.as_ref());
-            let name = patch
-                .name
-                .as_ref()
-                .map_or(from.basename(), FileName::as_str);
-            exact_destination(&container, folder, Some(name))?;
-            let same_disk = from.disk()? == container.folder.disk()?;
-            if same_disk != (*id == container.container_id) {
-                return Err(invalid("服务器返回的容器 ID 与移动操作不一致"));
-            }
-        } else if container.container_id != *id {
-            return Err(invalid("服务器返回了不同的文件容器"));
+    /// Moves a container after preparing any missing target directories.
+    /// # Errors
+    /// Returns an error if the server rejects the move or its outcome cannot be confirmed.
+    pub fn move_file(&self, id: &ContainerId, change: &PathMove) -> Result<Container> {
+        change.from.require_child()?;
+        change.to.require_child()?;
+        let parent = change
+            .to
+            .parent()
+            .ok_or_else(|| invalid("无效的目标路径"))?;
+        self.prepare_move_parent(&change.from, &parent)?;
+        self.move_file_existing(id, change)
+    }
+
+    pub(crate) fn move_file_existing(
+        &self,
+        id: &ContainerId,
+        change: &PathMove,
+    ) -> Result<Container> {
+        let container: Container = decode(self.send_change(
+            Method::POST,
+            &format!("/containers/{id}/move"),
+            Some(change),
+        )?)?;
+        if container.folder.child(&container.name)? != change.to {
+            return Err(Error::LocalConflict(
+                "服务器返回的文件路径与请求目标不一致".into(),
+            ));
+        }
+        let same_disk = change.from.disk()? == change.to.disk()?;
+        if same_disk != (*id == container.container_id) {
+            return Err(invalid("服务器返回的容器 ID 与移动操作不一致"));
         }
         Ok(container)
     }
@@ -255,17 +255,6 @@ impl Remote {
             restore.name.as_ref().map(FileName::as_str),
         )?;
         Ok(container)
-    }
-
-    /// Discards versions before the confirmed retained boundary.
-    /// # Errors
-    /// Returns an error if the history changed or the operation cannot be confirmed.
-    pub fn prune(&self, id: &ContainerId, prune: &Prune) -> Result<()> {
-        let path = format!("/containers/{id}/prune");
-        let receipt = self.send_change(Method::POST, &path, Some(prune))?;
-        (receipt.status() == ureq::http::StatusCode::NO_CONTENT)
-            .then_some(())
-            .ok_or_else(|| invalid("服务器未确认裁剪历史"))
     }
 
     pub(super) fn send_change<P: Serialize>(

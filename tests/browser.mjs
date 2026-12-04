@@ -521,7 +521,7 @@ for (const change of ["workspace", "connection"]) {
       await button(peer, "disk0").waitFor();
     }
     const response = page.waitForResponse(reply => reply.url().endsWith("/api") &&
-      reply.request().postDataJSON().action === "patch");
+      reply.request().postDataJSON().action === "edit_tags");
     await dialog.getByRole("button", { name: "保存" }).click();
     assert.equal((await response).status(), 409);
     await dialog.getByRole("alert").getByText(/工作区或服务器已切换/).waitFor();
@@ -627,10 +627,10 @@ test("desktop removes page titles and shows only version history in file details
     const history = detail.locator("#detail-content");
     const versions = name === files[0] ? ["v2", "v1"] : ["v1"];
     assert.equal(await history.locator(":scope > ol").count(), 1);
-    assert.equal(await history.getByRole("button", { name: "裁剪历史", exact: true }).count(), versions.length > 1 ? 1 : 0);
+    assert.equal(await history.getByRole("button", { name: "裁剪历史", exact: true }).count(), 0);
     assert.deepEqual(await history.locator(".version-meta > .badge:first-child").allTextContents(), versions);
     const restore = history.locator(".version-summary").getByRole("button", { name: "恢复到工作区", exact: true });
-    assert.equal(await history.getByRole("button").count(), versions.length + Number(versions.length > 1));
+    assert.equal(await history.getByRole("button").count(), versions.length);
     assert.equal(await restore.locator("svg").count(), versions.length);
     assert.equal(await history.locator(".version-summary > .current-version + button").count(), 1);
     if (name !== files[0]) continue;
@@ -1271,7 +1271,7 @@ async function checkStaleFilesMutation(t, editing) {
   await button(file.name).click();
   await history.waitFor();
   const label = editing ? "移动或重命名文件" : "移入回收站";
-  const action = editing ? "patch" : "recycle";
+  const action = editing ? "move_file" : "recycle";
   await row(file.name).getByRole("button", { name: label, exact: true }).click();
   const filename = dialog.getByRole("textbox", { name: "名称", exact: true });
   if (editing) await filename.fill(draft);
@@ -1324,28 +1324,29 @@ test("rename uses the displayed path and CLI reads the baseline for implicit edi
   const name = dialog.getByRole("textbox", { name: "名称" });
   await name.fill(draft);
 
-  const patch = "PATCH /containers/" + id;
+  const move = "POST /containers/" + id + "/move";
+  const editTags = "PATCH /containers/" + id + "/tags";
   traffic.length = 0;
   await change("--name", newer);
-  assert.deepEqual(traffic.splice(0), ["GET /containers?ids=" + id, patch]);
-  const reply = page.waitForResponse(result => result.url().endsWith("/api") && result.request().postDataJSON().action === "patch");
+  assert.deepEqual(traffic.splice(0), ["GET /containers?ids=" + id, move]);
+  const reply = page.waitForResponse(result => result.url().endsWith("/api") && result.request().postDataJSON().action === "move_file");
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
   const rejected = await reply;
   assert.equal(rejected.status(), 409);
-  assert.deepEqual(rejected.request().postDataJSON().patch, { name: draft, expected_path: oldPath });
+  assert.deepEqual(rejected.request().postDataJSON().change, { from: oldPath, to: file.folder + "/" + draft });
   assert.equal((await rejected.json()).reason, "path_changed");
   await dialog.getByRole("alert").getByText(/刷新/).waitFor();
   assert.equal(await name.inputValue(), draft);
-  assert.deepEqual(traffic.splice(0), [patch]);
+  assert.deepEqual(traffic.splice(0), [move]);
 
   await assert.rejects(change("--name", draft, "--expected-path", oldPath), { code: 3, stderr: /刷新/ });
-  assert.deepEqual(traffic.splice(0), [patch]);
+  assert.deepEqual(traffic.splice(0), [move]);
   const tagged = await change("--tags", "归档");
   assert.deepEqual([tagged.name, tagged.tags], [newer, ["归档"]]);
-  assert.deepEqual(traffic.splice(0), ["GET /containers?ids=" + id, patch]);
+  assert.deepEqual(traffic.splice(0), ["GET /containers?ids=" + id, editTags]);
   const renamed = await change("--name", draft, "--expected-path", file.folder + "/" + newer);
   assert.equal(renamed.name, draft);
-  assert.deepEqual(traffic.splice(0), [patch]);
+  assert.deepEqual(traffic.splice(0), [move]);
 });
 
 async function checkDismissedRename(t, scenario) {
@@ -1370,7 +1371,7 @@ async function checkDismissedRename(t, scenario) {
   const stale = scenario === "refresh";
   if (stale) fixture.cli(source, "recycle", "move", file.container_id);
   const finish = await watchDialogSubmit(page);
-  const { response, release } = await holdApiResponse(page, request => request.action === "patch",
+  const { response, release } = await holdApiResponse(page, request => request.action === "move_file",
     async reply => ({ status: reply.status(), body: await reply.json() }));
   let listingFailures = 0;
   try {
@@ -1441,7 +1442,7 @@ test("a tag update does not reload the recycle list", { timeout: 30_000 }, async
   await button("添加标签").click();
   await dialog.getByRole("textbox", { name: "标签，用逗号分隔" }).fill("新的标签");
   const finish = await watchDialogSubmit(page);
-  const { response, release } = await holdApiResponse(page, request => request.action === "patch");
+  const { response, release } = await holdApiResponse(page, request => request.action === "edit_tags");
   try {
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
     assert.equal(await response, 200);
@@ -1664,7 +1665,7 @@ test("a stale rename after a third-party cross-disk move preserves both copies",
   await button("资料").click();
   await button("移动或重命名文件").click();
   await save();
-  assert.deepEqual(requests("patch"), []);
+  assert.deepEqual(requests("move_file"), []);
 
   await button("移动或重命名文件").click();
   assert.equal(await dialog.getByRole("textbox", { name: "目录路径" }).inputValue(), "/" + folder);
@@ -1675,13 +1676,13 @@ test("a stale rename after a third-party cross-disk move preserves both copies",
   const nameField = dialog.getByRole("textbox", { name: "名称" });
   await nameField.fill(name);
   const rejected = page.waitForResponse(reply => reply.url().endsWith("/api") &&
-    reply.request().postDataJSON().action === "patch");
+    reply.request().postDataJSON().action === "move_file");
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
   assert.equal((await rejected).status(), 404);
   await dialog.getByRole("alert").getByText(/container not found/).waitFor();
   assert.equal(await nameField.inputValue(), name);
-  assert.deepEqual(requests("patch"), [{ action: "patch", id: file.container_id,
-    patch: { name, expected_path: file.folder + "/" + file.name } }]);
+  assert.deepEqual(requests("move_file"), [{ action: "move_file", id: file.container_id,
+    change: { from: file.folder + "/" + file.name, to: file.folder + "/" + name } }]);
   assert.deepEqual(fixture.list("/" + folder), []);
   const [current] = fixture.list(destination);
   assert.deepEqual([current.container_id, current.name, current.latest_version], [moved.container_id, file.name, 1]);
@@ -1741,10 +1742,6 @@ test("a mutation refresh updates the selected file's name and tags without reloa
     assert.equal(await button(renamed).getAttribute("aria-current"), "true");
     assert.ok(await button(renamed).evaluate(node => node === document.activeElement));
     const historyName = await history.getAttribute("aria-label");
-    await button("裁剪历史").click();
-    await button("下一步").click();
-    await dialog.getByText(`/${folder}/${renamed}`, { exact: true }).waitFor();
-    await dialog.getByRole("button", { name: "取消", exact: true }).click();
     await button("添加标签").click();
     const editorPath = await dialog.locator("#dialog-body > p").textContent();
     const tags = dialog.getByRole("textbox", { name: "标签，用逗号分隔", exact: true });
@@ -1929,7 +1926,7 @@ test("a successful tag edit cannot report a failed follow-up listing in another 
   await edit(original);
   await tags.fill(saved);
 
-  const { response, release } = await holdApiResponse(page, request => request.action === "patch");
+  const { response, release } = await holdApiResponse(page, request => request.action === "edit_tags");
   try {
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
     assert.equal(await response, 200);
@@ -1989,8 +1986,8 @@ test("a pending refresh keeps the tag draft while the selected file is renamed",
     await dialog.waitFor({ state: "hidden" });
     const [saved] = fixture.list("/" + folder);
     assert.deepEqual([saved.container_id, saved.name, saved.tags], [original.container_id, name, [draft, "来自另一端"].sort()]);
-    assert.deepEqual(requests("patch"), [{ action: "patch", id: original.container_id,
-      patch: { tags: wanted, expected_tags: original.tags } }]);
+    assert.deepEqual(requests("edit_tags"), [{ action: "edit_tags", id: original.container_id,
+      changes: { add: [draft], remove: ["待移除"] } }]);
   } finally {
     release();
     await page.unrouteAll({ behavior: "wait" });
@@ -2019,7 +2016,7 @@ test("a failed refresh after tagging a renamed file leaves its newer tag editor 
   await tags.fill(saved);
   fixture.cli(source, "patch", original.container_id, "--name", name);
   const finish = await watchDialogSubmit(page);
-  const { response, release } = await holdApiResponse(page, request => request.action === "patch",
+  const { response, release } = await holdApiResponse(page, request => request.action === "edit_tags",
     async reply => ({ status: reply.status(), body: await reply.json() }));
   let failures = 0;
   try {
@@ -2039,7 +2036,7 @@ test("a failed refresh after tagging a renamed file leaves its newer tag editor 
     release();
     await finish();
     assert.equal(failures, 1);
-    assert.equal(requests("patch").length, 1);
+    assert.equal(requests("edit_tags").length, 1);
     const [published] = fixture.list("/" + folder);
     assert.deepEqual([published.container_id, published.name, published.tags], [original.container_id, name, [saved]]);
     assert.equal(await tags.inputValue(), draft);
@@ -2087,7 +2084,7 @@ test("a delayed file rename keeps the selected file and pagination in another di
   const finish = await watchDialogSubmit(page);
   const samples = [];
   page.on("request", request => { if (new URL(request.url()).pathname.startsWith("/transfer/")) samples.push(request.url()); });
-  const { response, release } = await holdApiResponse(page, request => request.action === "patch",
+  const { response, release } = await holdApiResponse(page, request => request.action === "move_file",
     async reply => ({ status: reply.status(), body: await reply.json() }));
   try {
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
@@ -2114,7 +2111,9 @@ test("a delayed file rename keeps the selected file and pagination in another di
     assert.ok(await history.isVisible());
     assert.equal(await row("b.txt").getAttribute("aria-current"), "true");
     assert.equal(requests("list").length, lists);
-    assert.deepEqual(requests("patch").map(request => request.patch), [{ name: renamed, expected_path: file.folder + "/" + file.name }]);
+    assert.deepEqual(requests("move_file").map(request => request.change), [
+      { from: file.folder + "/" + file.name, to: file.folder + "/" + renamed },
+    ]);
     await more.click();
     await row("c.txt").waitFor();
     assert.ok(await history.isVisible());
@@ -2138,7 +2137,7 @@ test("a delayed file move refreshes the destination parent after creating a chil
   const dialog = page.getByRole("dialog");
   const waiting = Promise.withResolvers(), release = Promise.withResolvers();
   await page.route("**/api", async route => {
-    if (route.request().postDataJSON().action === "patch") {
+    if (route.request().postDataJSON().action === "move_file") {
       waiting.resolve();
       await release.promise;
     }
@@ -2153,7 +2152,7 @@ test("a delayed file move refreshes the destination parent after creating a chil
     await dialog.getByRole("textbox", { name: "目录路径", exact: true }).fill(destination);
     const finish = await watchDialogSubmit(page);
     const accepted = page.waitForResponse(reply => reply.url().endsWith("/api") &&
-      reply.request().postDataJSON().action === "patch");
+      reply.request().postDataJSON().action === "move_file");
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
     await waiting.promise;
     await dialog.getByRole("button", { name: "关闭", exact: true }).click();
@@ -2200,7 +2199,7 @@ async function checkFileRenameReceipt(t, switchWorkspace) {
     .getByRole("button", { name: "移动或重命名文件", exact: true }).click();
   await dialog.getByRole("textbox", { name: "名称", exact: true }).fill(renamed);
   const finish = await watchDialogSubmit(page);
-  const { response, release } = await holdApiResponse(page, request => request.action === "patch",
+  const { response, release } = await holdApiResponse(page, request => request.action === "move_file",
     async reply => ({ status: reply.status(), body: await reply.json() }));
   try {
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
@@ -2237,7 +2236,9 @@ async function checkFileRenameReceipt(t, switchWorkspace) {
       assert.equal(await dialog.getByRole("textbox", { name: "服务器地址" }).inputValue(), endpoint);
       await page.locator("#notice").getByText("已保存。", { exact: true }).waitFor();
     }
-    assert.deepEqual(requests("patch").map(request => request.patch), [{ name: renamed, expected_path: file.folder + "/" + file.name }]);
+    assert.deepEqual(requests("move_file").map(request => request.change), [
+      { from: file.folder + "/" + file.name, to: file.folder + "/" + renamed },
+    ]);
   } finally {
     release();
     await page.unrouteAll({ behavior: "wait" });
@@ -2280,7 +2281,7 @@ test("a delayed tag save preserves the current page and selection in an unrelate
   await button("添加标签").click();
   await dialog.getByRole("textbox", { name: "标签，用逗号分隔" }).fill(saved);
   const finish = await watchDialogSubmit(page);
-  const { response, release } = await holdApiResponse(page, request => request.action === "patch",
+  const { response, release } = await holdApiResponse(page, request => request.action === "edit_tags",
     async reply => ({ status: reply.status(), body: await reply.json() }));
   try {
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
@@ -2302,7 +2303,7 @@ test("a delayed tag save preserves the current page and selection in an unrelate
 
     release();
     await finish();
-    assert.equal(requests("patch").length, 1);
+    assert.equal(requests("edit_tags").length, 1);
     assert.ok(await row("b.txt").isVisible());
     assert.ok(await history.isVisible());
     assert.equal(await row("b.txt").getAttribute("aria-current"), "true");
@@ -2520,7 +2521,7 @@ test("a delayed tag save updates the folder the edited file actually moved to", 
   const pending = Promise.withResolvers();
   const release = Promise.withResolvers();
   await page.route("**/api", async route => {
-    if (route.request().postDataJSON().action === "patch") {
+    if (route.request().postDataJSON().action === "edit_tags") {
       pending.resolve();
       await release.promise;
     }
@@ -2528,7 +2529,7 @@ test("a delayed tag save updates the folder the edited file actually moved to", 
   });
   try {
     const result = page.waitForResponse(reply => reply.url().endsWith("/api") &&
-      reply.request().postDataJSON().action === "patch");
+      reply.request().postDataJSON().action === "edit_tags");
     await dialog.getByRole("button", { name: "保存", exact: true }).click();
     await pending.promise;
     await dialog.getByRole("button", { name: "关闭", exact: true }).click();
@@ -2582,7 +2583,7 @@ test("saving tags preserves the history view without another history request", {
   const finish = await watchDialogSubmit(page);
   const response = action => page.waitForResponse(reply => reply.url().endsWith("/api") &&
     reply.request().postDataJSON().action === action);
-  const saved = response("patch");
+  const saved = response("edit_tags");
   rejectDetail = `/containers/${file.container_id}`;
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
   assert.equal((await saved).status(), 200);
@@ -3946,7 +3947,7 @@ async function checkRejectedFileAction(t, editing) {
 
   await fixture.restart("different-fixture-password");
   const sessions = requests("session").length;
-  const action = editing ? "patch" : "checkout";
+  const action = editing ? "edit_tags" : "checkout";
   const rejected = page.waitForResponse(response =>
     response.url().endsWith("/api") && response.request().postDataJSON().action === action);
   await (editing ? button("保存") : restore).click();
@@ -4293,7 +4294,7 @@ test("saving unchanged tags preserves tags added elsewhere", { timeout: 30_000 }
   fixture.cli(source, "patch", file.container_id, "--tags", "原有,另一端新增");
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
-  assert.deepEqual(requests("patch"), []);
+  assert.deepEqual(requests("edit_tags"), []);
   assert.deepEqual(new Set(fixture.list("/" + folder)[0].tags), new Set(["原有", "另一端新增"]));
 });
 
@@ -4338,7 +4339,7 @@ test("IME confirmation and cancellation keys keep the rename dialog draft", { ti
   for (const key of ["Enter", "Escape"]) {
     await page.keyboard.press(key);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    assert.deepEqual(requests("patch"), []);
+    assert.deepEqual(requests("move_file"), []);
     assert.ok(await dialog.isVisible());
     assert.equal(await name.inputValue(), "改名草稿zhong");
   }
@@ -4346,7 +4347,7 @@ test("IME confirmation and cancellation keys keep the rename dialog draft", { ti
   assert.equal(await name.inputValue(), "改名草稿");
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
-  assert.deepEqual(requests("patch"), []);
+  assert.deepEqual(requests("move_file"), []);
   assert.equal(fixture.list("/" + folder)[0].name, file.name);
 
   await button("移动或重命名文件").click();
@@ -4354,8 +4355,8 @@ test("IME confirmation and cancellation keys keep the rename dialog draft", { ti
   await name.press("Enter");
   await dialog.waitFor({ state: "hidden" });
   await button("正常保存.txt").waitFor();
-  assert.deepEqual(requests("patch"), [{ action: "patch", id: file.container_id,
-    patch: { name: "正常保存.txt", expected_path: file.folder + "/" + file.name } }]);
+  assert.deepEqual(requests("move_file"), [{ action: "move_file", id: file.container_id,
+    change: { from: file.folder + "/" + file.name, to: file.folder + "/正常保存.txt" } }]);
   assert.equal(fixture.list("/" + folder)[0].name, "正常保存.txt");
 });
 
@@ -4796,7 +4797,7 @@ async function checkSavedTagsWithoutListing(t, staysInFilter) {
   const saved = staysInFilter ? ["已归档", tag] : ["已归档"];
   await tags.fill(saved.join(","));
   failListing();
-  const written = reply("patch");
+  const written = reply("edit_tags");
   const read = reply("list");
   await save.click();
   assert.deepEqual((await (await written).json()).container.tags, saved);
@@ -4832,7 +4833,7 @@ test("saving tags keeps the row and next editor current when the list cannot ref
 test("a delayed older tag save cannot overwrite a newer merged receipt", { timeout: 30_000 }, async t => {
   const { page, row, edit, dialog, reply, tags, save, tag, file, history, failListing } = await openFilteredTagEditor(t);
   const older = "旧标签";
-  const held = await holdApiResponse(page, ({ action, patch }) => action === "patch" && patch.tags.includes(older),
+  const held = await holdApiResponse(page, ({ action, changes }) => action === "edit_tags" && changes.add.includes(older),
     response => response.json());
   try {
     const finish = await watchDialogSubmit(page);
@@ -4845,7 +4846,7 @@ test("a delayed older tag save cannot overwrite a newer merged receipt", { timeo
     await edit.click();
     const saved = ["已归档", tag, older].sort();
     await tags.fill(["已归档", tag].join(","));
-    const written = reply("patch");
+    const written = reply("edit_tags");
     await save.click();
     assert.deepEqual((await (await written).json()).container.tags, saved);
     await dialog.waitFor({ state: "hidden" });
@@ -6596,7 +6597,7 @@ async function checkUnavailableHistoryRestore(t, recycled) {
   if (recycled) {
     fixture.cli(source, "recycle", "move", file.container_id);
   } else {
-    await fixture.pruneHistory(file.container_id);
+    await fixture.pruneHistory(file.folder + "/" + file.name);
   }
 
   await restore.click();
@@ -6613,214 +6614,6 @@ async function checkUnavailableHistoryRestore(t, recycled) {
     assert.equal(fixture.list("/" + folder)[0].latest_version, 2);
   }
 }
-
-test("the desktop confirms the prune range and keeps a local draft", { timeout: 30_000 }, async t => {
-  const fixture = await startFixture(t);
-  const { browser, entrance, folder, mirror } = fixture;
-  await fixture.updateOriginal("second");
-  const [file] = fixture.list("/" + folder);
-  await rm(join(mirror, folder, ".zxsignore"));
-  fixture.cli(mirror, "checkout", file.container_id);
-  const local = join(mirror, folder, file.name);
-  await writeFile(local, "keep this local draft");
-  const page = await browser.newPage();
-  const button = name => page.getByRole("button", { name, exact: true });
-  const requests = observeApi(page);
-  await page.goto(entrance.href);
-  await button("disk0").click();
-  await button("资料").click();
-  await button(file.name).click();
-  await button("裁剪历史").click();
-  await page.getByRole("spinbutton", { name: "版本号或保留版数" }).fill("1");
-  await page.getByRole("checkbox", { name: "按保留版数计算" }).check();
-  await button("下一步").click();
-  await page.getByText("永久删除 v1–v1，保留 v2–v2。", { exact: true }).waitFor();
-  assert.deepEqual(requests("prune"), []);
-  await button("永久删除").click();
-  await page.getByText("历史版本已裁剪，本地文件已保留。", { exact: true }).waitFor();
-  await fileDetails(page, file.name).getByText("v1", { exact: true }).waitFor({ state: "hidden" });
-  assert.deepEqual(requests("prune").map(({ prune }) => prune), [{
-    first_retained_version: 2, expected_first_retained_version: 1, expected_latest_version: 2,
-  }]);
-  assert.equal(await readFile(local, "utf8"), "keep this local draft");
-});
-
-async function preparePruneDialog(fixture, page, url = fixture.entrance.href) {
-  const path = fixture.folder + "/原件.txt";
-  await writeFile(join(fixture.source, path), "second published version");
-  await fixture.cliAsync(fixture.source, "commit", path);
-  const { containers: [file] } = await fixture.cliAsync(fixture.source, "ls", "/" + fixture.folder);
-  const button = name => page.getByRole("button", { name, exact: true });
-  page.setDefaultTimeout(5_000);
-  await page.goto(url);
-  await button("disk0").click();
-  await button("资料").click();
-  await button(file.name).click();
-  await button("裁剪历史").click();
-  await button("下一步").click();
-  return { file, button, dialog: page.getByRole("dialog") };
-}
-
-test("a busy prune retries its confirmed range while another view remains usable", { timeout: 30_000 }, async t => {
-  const attempts = [];
-  const waiting = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  t.after(release.resolve);
-  const fixture = await startFixture(t, { async observeServer(request, response) {
-    if (request.method !== "POST" || !request.url.endsWith("/prune")) return;
-    let body = "";
-    if (attempts.length === 0) {
-      for await (const chunk of request) body += chunk;
-      attempts.push({ path: request.url, cut: JSON.parse(body) });
-      waiting.resolve();
-      await release.promise;
-      response.writeHead(409, { "content-type": "application/json" });
-      response.end(JSON.stringify({ code: "conflict", reason: "container_busy", message: "reader fixture busy" }));
-    } else attempts.push({ path: request.url });
-  } });
-  const page = await fixture.browser.newPage();
-  const { file, button, dialog } = await preparePruneDialog(fixture, page);
-  const requests = observeApi(page);
-  await button("永久删除").click();
-  try {
-    await waiting.promise;
-    await dialog.waitFor({ state: "hidden" });
-    await page.locator("#transfers progress").waitFor();
-    assert.ok(await button("裁剪历史").isDisabled());
-    await button("工作区").click();
-    await button("选择工作区").click();
-    await dialog.getByRole("textbox", { name: "工作区目录" }).fill("/unsaved-prune-choice");
-  } finally {
-    release.resolve();
-  }
-  await page.getByText("历史版本已裁剪，本地文件已保留。", { exact: true }).waitFor();
-  assert.deepEqual(attempts.map(attempt => attempt.path), Array(2).fill(`/containers/${file.container_id}/prune`));
-  const confirmed = { first_retained_version: 2, expected_latest_version: 2, expected_first_retained_version: 1 };
-  assert.deepEqual(attempts[0].cut, confirmed);
-  assert.deepEqual(requests("prune").map(request => request.prune), [confirmed, confirmed]);
-  assert.equal(await dialog.getByRole("heading").textContent(), "选择工作区");
-  assert.equal(await dialog.getByRole("textbox", { name: "工作区目录" }).inputValue(), "/unsaved-prune-choice");
-  const { versions } = await fixture.cliAsync(fixture.source, "detail", file.container_id);
-  assert.deepEqual(versions.map(item => item.version), [2]);
-});
-
-test("a changed workspace stops a busy prune before another attempt", { timeout: 30_000 }, async t => {
-  const fixture = await startFixture(t);
-  const page = await fixture.browser.newPage();
-  const { button, dialog, file } = await preparePruneDialog(fixture, page);
-  const workspace = join(fixture.root, "另一个工作区");
-  await mkdir(workspace);
-  const seen = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  const requests = observeApi(page);
-  await page.route("**/api", async route => {
-    if (route.request().postDataJSON().action !== "prune") return route.continue();
-    seen.resolve();
-    await release.promise;
-    return route.fulfill({ status: 409, json: { code: "conflict", reason: "container_busy", message: "fixture busy" } });
-  });
-  try {
-    const finished = await watchDialogSubmit(page);
-    await button("永久删除").click();
-    await seen.promise;
-    await dialog.waitFor({ state: "hidden" });
-    await button("工作区").click();
-    await button("选择工作区").click();
-    await dialog.getByRole("textbox", { name: "工作区目录" }).fill(workspace);
-    await dialog.getByRole("button", { name: "保存", exact: true }).click();
-    await button("另一个工作区").waitFor();
-    await dialog.waitFor({ state: "hidden" });
-    release.resolve();
-    await finished();
-    assert.equal(requests("prune").length, 1);
-    assert.ok(await dialog.isHidden());
-    assert.equal(await page.getByText("历史版本已裁剪，本地文件已保留。", { exact: true }).count(), 0);
-    const { versions } = await fixture.cliAsync(fixture.source, "detail", file.container_id);
-    assert.deepEqual(versions.map(item => item.version), [1, 2]);
-  } finally {
-    release.resolve();
-    await page.unrouteAll({ behavior: "wait" });
-  }
-});
-
-test("prune history distinguishes a switched workspace from a changed remote history", { timeout: 30_000 }, async t => {
-  const fixture = await startFixture(t);
-  const context = await fixture.browser.newContext();
-  const page = await context.newPage();
-  const { file, button, dialog } = await preparePruneDialog(fixture, page);
-  const other = join(fixture.root, "第二个工作区");
-  await mkdir(other);
-
-  const second = await context.newPage();
-  const control = name => second.getByRole("button", { name, exact: true });
-  await second.goto(fixture.entrance.origin);
-  await control("工作区").click();
-  await control("选择工作区").click();
-  await second.getByRole("textbox", { name: "工作区目录" }).fill(other);
-  await control("保存").click();
-  await control("第二个工作区").waitFor();
-  await button("永久删除").click();
-  await dialog.getByRole("alert").getByText(/工作区或服务器已切换/).waitFor();
-  assert.equal(fixture.list("/" + fixture.folder)[0].container_id, file.container_id);
-  assert.equal(fixture.list("/" + fixture.folder)[0].latest_version, 2);
-
-  const current = await preparePruneDialog(fixture, second, fixture.entrance.origin);
-  const genericConflict = route => route.request().postDataJSON().action === "prune"
-    ? route.fulfill({ status: 409, json: { code: "remote_conflict", message: "fixture policy conflict" } })
-    : route.continue();
-  await second.route("**/api", genericConflict);
-  await current.button("永久删除").click();
-  await current.dialog.getByRole("alert").getByText("fixture policy conflict", { exact: true }).waitFor();
-  await second.unroute("**/api", genericConflict);
-  await current.dialog.getByRole("button", { name: "关闭", exact: true }).click();
-  await current.button("裁剪历史").click();
-  await current.button("下一步").click();
-  await fixture.updateOriginal("another client published a version");
-  await current.button("永久删除").click();
-  await current.dialog.getByRole("alert").getByText(/服务器上的历史已变化/).waitFor();
-});
-
-test("prune history refreshes the file list if the remote container is gone", { timeout: 30_000 }, async t => {
-  const fixture = await startFixture(t);
-  const page = await fixture.browser.newPage();
-  const { file, button, dialog } = await preparePruneDialog(fixture, page);
-  fixture.cli(fixture.source, "recycle", "move", file.container_id);
-  await button("永久删除").click();
-  await dialog.getByRole("alert").waitFor();
-  await button(file.name).waitFor({ state: "hidden" });
-  assert.ok(await page.locator("#details").isHidden());
-});
-
-test("a late prune history refresh cannot put a list error in the next form", { timeout: 30_000 }, async t => {
-  const fixture = await startFixture(t);
-  const page = await fixture.browser.newPage();
-  const { file, button, dialog } = await preparePruneDialog(fixture, page);
-  const { response, release } = await holdApiResponse(page, ({ action }) => action === "prune");
-  await page.route("**/api", route => route.request().postDataJSON().action === "list"
-    ? route.fulfill({ status: 500, json: { code: "internal", message: "列表暂不可用" } })
-    : route.fallback());
-  const refresh = page.waitForResponse(response => response.url().endsWith("/api") &&
-    response.request().postDataJSON().action === "list");
-  try {
-    const completed = await watchDialogSubmit(page);
-    await button("永久删除").click();
-    assert.equal(await response, 200);
-    await dialog.waitFor({ state: "hidden" });
-    await page.locator("#edit-tags").click();
-    const tags = dialog.locator("input[name=tags]");
-    await tags.fill("尚未保存");
-    fixture.cli(fixture.source, "recycle", "move", file.container_id);
-    release();
-    assert.equal((await refresh).status(), 500);
-    await completed();
-    assert.equal(await dialog.getByRole("heading").textContent(), "编辑标签");
-    assert.equal(await tags.inputValue(), "尚未保存");
-    assert.ok(await dialog.getByRole("alert").isHidden());
-  } finally {
-    release();
-    await page.unrouteAll({ behavior: "wait" });
-  }
-});
 
 test("a history restore removes a stale file when another client recycled it", { timeout: 30_000 },
   t => checkUnavailableHistoryRestore(t, true));
@@ -7592,11 +7385,11 @@ test("renaming an archive with a historical bundle draft requires the exact ZIP 
   assert.equal(await nameField.inputValue(), requested);
   assert.equal(fixture.list("/" + folder).find(item => item.container_id === id).name, name);
   const response = page.waitForResponse(reply => reply.url().endsWith("/api") &&
-    reply.request().postDataJSON()?.action === "patch");
+    reply.request().postDataJSON()?.action === "move_file");
   await nameField.fill(saved);
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
   const savedReply = await response;
-  assert.equal(savedReply.request().postDataJSON().patch.name, saved);
+  assert.equal(savedReply.request().postDataJSON().change.to, "/" + folder + "/" + saved);
   assert.equal((await savedReply.json()).container.name, saved);
   await dialog.getByRole("heading", { name: "服务器已保存，本地镜像有待处理项", exact: true }).waitFor();
   assert.equal(fixture.list("/" + folder).find(item => item.container_id === id).name, saved);

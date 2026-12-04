@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{
     domain::{Error, FolderMove, FolderPath, Result, TxId},
@@ -32,16 +32,20 @@ impl Store {
         copy_tree(&source, &target)?;
         Ok(target)
     }
+}
 
-    pub(super) fn publish_staged_tree(&self, to: &FolderPath, tx: &TxId) -> Result<()> {
-        let staged = self.paths.staged_tree(&self.paths.data_disk(to)?, tx);
-        rename_into(&staged, &self.paths.folder(to))
-    }
+pub(super) fn publish_then_retire(
+    staged: &Path,
+    destination: &Path,
+    source: &Path,
+    retired: PathBuf,
+) -> Result<PathBuf> {
+    // The source remains in place until the destination and its parent are durable.
+    rename_into(staged, destination)?;
+    retire(source, retired)
+}
 
-    pub(super) fn detach_source(&self, source: &FolderPath, tx: &TxId) -> Result<PathBuf> {
-        let disk = self.paths.data_disk(source)?;
-        let detached = self.paths.trash(DiskKind::Data, &disk, tx);
-        rename_into(&self.paths.folder(source), &detached)?;
-        Ok(detached)
-    }
+pub(super) fn retire(source: &Path, retired: PathBuf) -> Result<PathBuf> {
+    rename_into(source, &retired)?;
+    Ok(retired)
 }

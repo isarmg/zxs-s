@@ -6,10 +6,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use serde::Serialize;
-
 use crate::{
     Result, bundle, identifier, invalid,
+    metadata::{ContainerMeta, VersionMeta},
     paths::{self, BUFFER, Entry, EntryKind, SYSTEM, write_json},
 };
 
@@ -208,7 +207,7 @@ impl Builder {
             &VersionMeta {
                 number: 1,
                 created_at: self.now.as_secs(),
-                name_at_commit: filename,
+                name_at_commit: filename.to_owned(),
                 size,
                 blake3,
             },
@@ -218,8 +217,6 @@ impl Builder {
             &ContainerMeta {
                 id: identifier(Some(self.now))?,
                 tags: Vec::new(),
-                first_retained_version: 1,
-                latest_version: 1,
                 created_at: self.now.as_secs(),
                 updated_at: self.now.as_secs(),
             },
@@ -227,27 +224,6 @@ impl Builder {
         paths::sync_dir(&version)?;
         Ok(paths::sync_dir(output)?)
     }
-}
-
-#[derive(Serialize)]
-struct ContainerMeta {
-    #[serde(rename = "container_id")]
-    id: String,
-    tags: Vec<String>,
-    first_retained_version: u32,
-    latest_version: u32,
-    created_at: u64,
-    updated_at: u64,
-}
-
-#[derive(Serialize)]
-struct VersionMeta<'a> {
-    #[serde(rename = "version")]
-    number: u32,
-    created_at: u64,
-    name_at_commit: &'a str,
-    size: u64,
-    blake3: String,
 }
 
 struct Payload {

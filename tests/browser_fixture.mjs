@@ -124,7 +124,7 @@ export async function startFixture(t, {
   command(prepareBin, ["init", join(recycle, "rec0"), "--kind", "recycle"]);
   await writeFile(join(source, folder, "原件.txt"), "published content");
   await writeFile(join(mirror, folder, ".zxsignore"), "manually added marker");
-  command(serverBin, ["init", "--data-dir", data, "--recycle-dir", recycle]);
+  command(prepareBin, ["init-library", "--data-dir", data, "--recycle-dir", recycle]);
   const launchServer = address => background(serverBin,
     ["serve", "--data-dir", data, "--listen", address], { ...env, NO_COLOR: "1" });
   let server = launchServer("127.0.0.1:0");
@@ -150,17 +150,12 @@ export async function startFixture(t, {
     list: path => JSON.parse(command(clientBin, ["ls", path])).containers,
     status: () => JSON.parse(command(clientBin, ["status"])),
     stopServer: () => stop(server),
-    async pruneHistory(id) {
-      const login = await fetch(origin + "/sessions", {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ password: env.ZXS_PASSWORD }),
-      });
-      assert.equal(login.status, 201);
-      const { token } = await login.json();
-      assert.equal((await fetch(origin + `/containers/${id}/prune`, {
-        method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-        body: JSON.stringify({ first_retained_version: 2, expected_first_retained_version: 1, expected_latest_version: 2 }),
-      })).status, 204);
+    async pruneHistory(path, retainFrom = 2) {
+      const [, disk, ...relative] = path.split("/");
+      await stop(server);
+      command(prepareBin, ["prune", join(data, disk), relative.join("/"), "--retain-from", String(retainFrom)]);
+      server = launchServer(address);
+      await serverAddress(server);
     },
     async updateOriginal(contents) {
       const path = folder + "/原件.txt";

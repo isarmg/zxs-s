@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::{
-    Error, Folder, FolderMove, FolderPath, Method, Remote, Result, decode, folder_url, invalid,
+    Error, Folder, FolderPath, Method, PathMove, Remote, Result, decode, folder_url, invalid,
 };
 
 /// Directory information observed during one operation. A parent that disappears
@@ -81,7 +81,7 @@ impl Remote {
         Ok((confirmed, created))
     }
 
-    pub(crate) fn move_folder(&self, change: &FolderMove) -> Result<Folder> {
+    pub(crate) fn move_folder(&self, change: &PathMove) -> Result<Folder> {
         if let Some(parent) = change.to.parent() {
             self.prepare_move_parent(&change.from, &parent)?;
         }
