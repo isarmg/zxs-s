@@ -21,8 +21,6 @@
 
 服务端、桌面客户端与磁盘准备工具的版本均为 **1.0.1**。七个文件均可用发布页的 SHA-256 清单校验。建库和离线裁剪使用 Linux 版准备工具。 [v1.0.1 发布页](https://github.com/isarmg/zxs-s/releases/tag/v1.0.1) · [SHA256SUMS](https://github.com/isarmg/zxs-s/releases/download/v1.0.1/SHA256SUMS)
 
-**从 v0.5.0 或 v1.0.0 升级可沿用现有库和工作区。** 更早版本已有内容的库需要另建库并导入所需原件。 [升级步骤](https://github.com/isarmg/zxs-s/blob/v1.0.1/docs/manual.md#升级到-v101)
-
 ## 快速开始
 
 服务端示例使用程序名。请先将解压后的程序目录加入 `PATH`，或直接指定可执行文件的路径。
