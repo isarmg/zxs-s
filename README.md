@@ -1,12 +1,12 @@
 # zxs-s
 
-面向高速局域网与多物理盘的文件与线性版本管理系统。服务端在磁盘上直接保存真实目录与只读原件，桌面端映射本机目录供任意软件编辑。
+面向高速局域网与多物理盘的文件与线性版本管理系统。服务端在磁盘上直接保存真实目录与版本原件，桌面端映射本机目录供任意软件编辑。
 
 [下载](#下载) · [快速开始](#快速开始) · [文件结构](#文件结构) · [ZIP 工作区](#zip-工作区) · [使用与协议手册][manual] · [设计规格书][design] · [MIT](LICENSE)
 
 ## 特点
 
-- **裸盘直读**：不设私有对象池，不以哈希或 UUID 命名目录；每个历史版本均为 `0444` 只读原件，拔下硬盘即可在其他电脑直接读取。
+- **裸盘直读**：不设私有对象池，不以哈希或 UUID 命名目录。版本以原件形式保存，拔下硬盘即可在其他电脑直接读取。
 - **显式版本**：桌面端日常保存只写本地，显式提交才生成新版本；传输、迁移与覆盖前全程校验 BLAKE3。
 - **目录整包**：含 `.zxsignore` 的目录在本地直接作为普通文件夹编辑，提交时打包为标准 `.zip` 单容器收发。
 - **轻量原生**：服务端与桌面端各为单一可执行文件，桌面客户端内置本机网页界面。服务端使用明文 HTTP，只部署在可信局域网内，或通过 VPN 访问。
@@ -15,13 +15,13 @@
 
 | 平台 | 桌面客户端 `zxs-cli` | 磁盘准备工具 `zxs-prepare` | 服务端 `zxs` |
 | --- | --- | --- | --- |
-| Windows 11 x64 | [MSI 安装包](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-s-Windows-x64.msi) | [ZIP 免安装包](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-prepare-1.0.0-x86_64-pc-windows-msvc.zip) | — |
-| macOS 15+ ARM64 | [客户端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-cli-1.0.0-aarch64-apple-darwin.tar.gz) | [准备工具 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-prepare-1.0.0-aarch64-apple-darwin.tar.gz) | — |
-| Linux 6.6+ x86_64 | [客户端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-cli-1.0.0-x86_64-unknown-linux-gnu.tar.gz) | [准备工具 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-prepare-1.0.0-x86_64-unknown-linux-gnu.tar.gz) | [服务端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-server-1.0.0-x86_64-unknown-linux-gnu.tar.gz) |
+| Windows 11 x64 | [MSI 安装包](https://github.com/isarmg/zxs-s/releases/download/v1.0.1/zxs-s-Windows-x64.msi) | [ZIP 免安装包](https://github.com/isarmg/zxs-s/releases/download/v1.0.1/zxs-prepare-1.0.1-x86_64-pc-windows-msvc.zip) | — |
+| macOS 15+ ARM64 | [客户端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.1/zxs-cli-1.0.1-aarch64-apple-darwin.tar.gz) | [准备工具 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.1/zxs-prepare-1.0.1-aarch64-apple-darwin.tar.gz) | — |
+| Linux 6.6+ x86_64 | [客户端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.1/zxs-cli-1.0.1-x86_64-unknown-linux-gnu.tar.gz) | [准备工具 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.1/zxs-prepare-1.0.1-x86_64-unknown-linux-gnu.tar.gz) | [服务端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.1/zxs-server-1.0.1-x86_64-unknown-linux-gnu.tar.gz) |
 
-服务端、桌面客户端与磁盘准备工具的版本均为 **1.0.0**。七个文件均可用发布页的 SHA-256 清单校验。建库和离线裁剪使用 Linux 版准备工具。 [v1.0.0 发布页](https://github.com/isarmg/zxs-s/releases/tag/v1.0.0) · [SHA256SUMS](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/SHA256SUMS)
+服务端、桌面客户端与磁盘准备工具的版本均为 **1.0.1**。七个文件均可用发布页的 SHA-256 清单校验。建库和离线裁剪使用 Linux 版准备工具。 [v1.0.1 发布页](https://github.com/isarmg/zxs-s/releases/tag/v1.0.1) · [SHA256SUMS](https://github.com/isarmg/zxs-s/releases/download/v1.0.1/SHA256SUMS)
 
-**从 v0.5.0 升级可沿用现有库和工作区。** 更早版本已有内容的库需要另建库并导入所需原件。 [v1.0.0 升级步骤](https://github.com/isarmg/zxs-s/blob/v1.0.0/docs/manual.md#升级到-v100)
+**从 v0.5.0 或 v1.0.0 升级可沿用现有库和工作区。** 更早版本已有内容的库需要另建库并导入所需原件。 [升级步骤](https://github.com/isarmg/zxs-s/blob/v1.0.1/docs/manual.md#升级到-v101)
 
 ## 快速开始
 
@@ -56,7 +56,7 @@ zxs serve --data-dir /srv/zxs/data
         ├── .zxs                     # 容器元数据（ID、标签、时间）
         ├── v000001/
         │   ├── .zxs                 # 版本元数据（时间、大小、BLAKE3）
-        │   └── 方案.docx            # 0444 只读原件
+        │   └── 方案.docx            # 原件
         └── v000002/
             ├── .zxs
             └── 方案.docx

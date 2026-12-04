@@ -208,7 +208,6 @@ fn restart_rejects_malformed_or_incomplete_versions() -> Result<()> {
         "conflicting version number",
         "bad size",
         "missing body",
-        "bad mode",
         "missing version metadata",
     ] {
         let r = TestDir::create()?;
@@ -238,7 +237,6 @@ fn restart_rejects_malformed_or_incomplete_versions() -> Result<()> {
                 fs::set_permissions(&payload, fs::Permissions::from_mode(0o444))?;
             }
             "missing body" => fs::remove_file(payload)?,
-            "bad mode" => fs::set_permissions(payload, fs::Permissions::from_mode(0o600))?,
             "missing version metadata" => fs::remove_file(Layout::metadata(&dir))?,
             _ => {}
         }

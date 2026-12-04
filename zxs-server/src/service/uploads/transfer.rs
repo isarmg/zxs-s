@@ -1,9 +1,4 @@
-use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Write},
-    os::unix::fs::PermissionsExt,
-    path::Path,
-};
+use std::{fs::OpenOptions, io::Write, path::Path};
 
 use tokio::sync::mpsc::Receiver;
 
@@ -15,12 +10,12 @@ pub(super) fn receive(
     size: u64,
     expected: Option<&Blake3Hash>,
 ) -> Result<Blake3Hash> {
-    let file = output(path)?;
+    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
     let actual = consume(chunks, &file, size)?;
     if expected.is_some_and(|expected| expected != &actual) {
         return Err(invalid("payload BLAKE3 does not match headers"));
     }
-    seal(&file)?;
+    file.sync_all()?;
     Ok(actual)
 }
 
@@ -38,13 +33,4 @@ fn consume(mut chunks: Receiver<Vec<u8>>, mut output: impl Write, size: u64) -> 
         return Err(invalid("payload length does not match Content-Length"));
     }
     Blake3Hash::parse(hasher.finalize().to_hex().to_string())
-}
-
-fn output(path: &Path) -> io::Result<File> {
-    OpenOptions::new().write(true).create_new(true).open(path)
-}
-
-fn seal(file: &File) -> io::Result<()> {
-    file.set_permissions(fs::Permissions::from_mode(0o444))?;
-    file.sync_all()
 }

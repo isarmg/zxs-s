@@ -22,8 +22,6 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        #[cfg(windows)]
-        let _ = super::remove_readonly(&self.0);
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -179,6 +177,14 @@ fn mixed_input_creates_v1_containers_and_client_readable_bundles() -> Result<()>
         b""
     );
     let published = root.join("Docs/相册.ZIP/v000001/相册.ZIP");
+    assert!(!published.metadata()?.permissions().readonly());
+    assert!(
+        !root
+            .join("Docs/空文件.txt/v000001/空文件.txt")
+            .metadata()?
+            .permissions()
+            .readonly()
+    );
     let metadata: Value = serde_json::from_slice(&fs::read(published.with_file_name(".zxs"))?)?;
     assert_eq!(
         metadata["blake3"],

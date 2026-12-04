@@ -220,7 +220,8 @@ def session_and_versions(t):
     version = first["version"]
     assert cid[12] == "7"
     original = t.path(first["container"]) / "v000001/demo.txt"
-    assert original.read_bytes() == b"abc" and stat.S_IMODE(original.stat().st_mode) == 0o444
+    assert original.read_bytes() == b"abc"
+    assert stat.S_IMODE(original.stat().st_mode) == stat.S_IMODE(source.stat().st_mode)
     headers = upload_headers(params, version["blake3"])
     t.http("POST", "/containers", 409, b"abc", headers)
     preflight = t.partial(params, 100_000_000)
@@ -596,8 +597,6 @@ def recovery(t, cid):
     historical = t.path(committed["container"]) / "v000003/demo.txt"
     assert historical.is_file()
     historical.chmod(0o644)
-    t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
-    historical.chmod(0o444)
     assert metadata.read_bytes() == current
     assert not list((t.data / ".zxs").glob("index.sqlite*"))
     assert "Verified" in t.offline("verify")

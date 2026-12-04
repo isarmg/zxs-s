@@ -355,29 +355,7 @@ fn clean_stage(stage: &Path) -> Result<()> {
         if paths::kind(&fs::symlink_metadata(stage)?) != EntryKind::Directory {
             return Err(invalid(format!("无效的准备暂存 {}", stage.display())));
         }
-        #[cfg(windows)]
-        remove_readonly(stage)?;
         fs::remove_dir_all(stage)?;
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-#[allow(
-    clippy::permissions_set_readonly_false,
-    reason = "clears only the Windows read-only attribute on staged files"
-)]
-fn remove_readonly(path: &Path) -> Result<()> {
-    for entry in paths::entries(path, false)? {
-        if entry.kind == EntryKind::Directory {
-            remove_readonly(&entry.path)?;
-        } else if entry.kind == EntryKind::File {
-            let mut permissions = fs::metadata(&entry.path)?.permissions();
-            if permissions.readonly() {
-                permissions.set_readonly(false);
-                fs::set_permissions(entry.path, permissions)?;
-            }
-        }
     }
     Ok(())
 }

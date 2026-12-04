@@ -86,6 +86,11 @@ fn detached_disk_uses_the_marker_lock_and_creates_staging_only_to_prune() -> Res
 fn renumber_keeps_retained_payloads_and_publishes_new_identity() -> Result<()> {
     let fixture = Fixture::new(&[1, 4, 8])?;
     let container = fixture.container();
+    fs::set_permissions(
+        container.join("v000008/文件.txt"),
+        fs::Permissions::from_mode(0o644),
+    )?;
+    let old_directory_inode = fs::metadata(container.join("v000008"))?.ino();
     let old_inode = fs::metadata(container.join("v000008/文件.txt"))?.ino();
     let before = inspect(&fixture.0, CONTAINER)?;
     assert!(prune(&fixture.0, CONTAINER, Some(4), true, Expected::None).is_err());
@@ -105,6 +110,10 @@ fn renumber_keeps_retained_payloads_and_publishes_new_identity() -> Result<()> {
         Some(now.container_id.as_str())
     );
     assert_eq!(now.versions, [1, 2]);
+    assert_eq!(
+        fs::metadata(container.join("v000002"))?.ino(),
+        old_directory_inode
+    );
     let newest = container.join("v000002/文件.txt");
     assert_eq!(fs::read(&newest)?, 8_u32.to_le_bytes());
     assert_eq!(fs::metadata(newest)?.ino(), old_inode);
@@ -180,31 +189,21 @@ fn prune_rejects_a_same_size_corrupt_retained_payload() -> Result<()> {
 }
 
 #[test]
-fn failed_renumber_preparation_removes_only_its_staging() -> Result<()> {
+fn failed_metadata_replacement_puts_the_version_directory_back() -> Result<()> {
     let fixture = Fixture::new(&[2, 4])?;
     let target = Target::open(&fixture.0, CONTAINER)?;
-    let (container, mut versions) = target.history()?;
-    fs::create_dir(&target.staging)?;
-    let unrelated = target.staging.join("other");
-    fs::write(&unrelated, b"pending data")?;
-    let mappings = [
-        Renumbered {
-            old_version: 2,
-            new_version: 1,
-        },
-        Renumbered {
-            old_version: 4,
-            new_version: 2,
-        },
-    ];
-    fs::remove_file(fixture.container().join("v000004/文件.txt"))?;
+    let item = Renumbered {
+        old_version: 2,
+        new_version: 1,
+    };
     assert!(
         target
-            .replace(&container, &mut versions, &mappings)
+            .rename_version(&item, &target.staging.join("missing"))
             .is_err()
     );
-    assert_eq!(fs::read_dir(&target.staging)?.count(), 1);
-    assert_eq!(fs::read(unrelated)?, b"pending data");
+    let (container, versions) = target.history()?;
+    assert_eq!(container.id, CONTAINER_ID);
+    assert!(versions.iter().map(|version| version.number).eq([2, 4]));
     assert_eq!(
         fs::read(fixture.container().join("v000002/文件.txt"))?,
         2_u32.to_le_bytes()

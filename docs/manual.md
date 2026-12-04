@@ -80,7 +80,11 @@ zxs-prepare prune /mnt/disk1 资料/初稿.txt --renumber
 
 第一条命令保留实际存在的第 3 版及之后的版本，永久删除更早版本。指定的首保留版须存在，最新版始终保留。第二条命令将全部现存版本按原顺序重新编号为 v1、v2、v3……。发生重新编号时会生成新容器 ID，旧版本链接失效，已检出的本地文件仍在原处。
 
-也可以一次完成裁剪和重新编号。先用 `--inspect` 查看原容器 ID 与版本，再同时指定 `--retain-from`、`--renumber` 和 `--expected-id <原容器ID>`。操作中断时，用 `--inspect` 核对正式目录中现存的版本和容器 ID，再决定是否继续。
+也可以一次完成裁剪和重新编号。先用 `--inspect` 查看原容器 ID 与版本，再同时指定 `--retain-from`、`--renumber` 和 `--expected-id <原容器ID>`。重新编号在原容器内逐个改名。命令报错时，先用 `--inspect` 核对当前容器 ID 和版本，再决定如何继续。
+
+### 升级到 v1.0.1
+
+已有 v1.0.0 库可在正常停服后更新三个程序，沿用现有配置、数据盘、回收盘和工作区。从 v0.5.0 或更早版本升级时，按下一节核对迁移步骤。
 
 ### 升级到 v1.0.0
 
@@ -124,7 +128,7 @@ zxs-prepare prune /mnt/disk1 资料/初稿.txt --renumber
 
 - **依赖同步**：需 Python 3.11+。运行各自目录下的 `python3 tools/sync_vendor.py --check` 校验离线依赖和平台裁剪。裁剪按 Cargo 解析出的目标和功能进行：服务端只保留 Linux amd64 / arm64，客户端的清单也覆盖磁盘准备工具。锁文件中的非目标平台依赖仅保留离线解析和许可证所需的文件。升级依赖时先更新相关 `Cargo.lock`，再运行对应的 `tools/sync_vendor.py`。
 - **测试执行**：根目录运行 `python3 tests/run.py`（支持 `--suite rust|integration|desktop|browser`），详见 [测试说明](../tests/README.md)。CI 对全部工程强制执行 `cargo clippy --all-targets --all-features -- -D clippy::pedantic -D warnings`。
-- **发行标签**。标签须与对应 `Cargo.toml` 版本一致。`v1.0.0` 联合发布 Windows x64、macOS ARM64、Linux x86_64 的桌面客户端和准备工具，以及 Linux x86_64 服务端。归档中的 `BUILD.txt` 记录版本、提交与编译器信息，发布页的 `SHA256SUMS` 列出七个发布包的校验值。
+- **发行标签**。标签须与对应 `Cargo.toml` 版本一致。联合发行提供 Windows x64、macOS ARM64、Linux x86_64 的桌面客户端和准备工具，以及 Linux x86_64 服务端。归档中的 `BUILD.txt` 记录版本、提交与编译器信息，发布页的 `SHA256SUMS` 列出七个发布包的校验值。
 
 ---
 

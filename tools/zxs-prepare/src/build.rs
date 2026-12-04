@@ -242,7 +242,7 @@ impl Payload {
     }
 
     fn finish(self) -> Result<(u64, String)> {
-        paths::mark_readonly(&self.output.into_inner()?)?;
+        self.output.into_inner()?.sync_all()?;
         Ok((self.size, self.hasher.finalize().to_hex().to_string()))
     }
 }

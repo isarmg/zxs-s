@@ -1,7 +1,7 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -134,14 +134,8 @@ pub(super) fn validate_version(dir: &Path, number: VersionNum) -> Result<Version
     let version: Version = read_json(&Layout::metadata(dir))?;
     let payload = dir.join(version.name_at_commit.as_str());
     let metadata = fs::symlink_metadata(payload)?;
-    if version.number != number
-        || !metadata.is_file()
-        || metadata.len() != version.size
-        || metadata.permissions().mode() & 0o777 != 0o444
-    {
-        return Err(invalid(
-            "invalid version metadata, original size or permissions",
-        ));
+    if version.number != number || !metadata.is_file() || metadata.len() != version.size {
+        return Err(invalid("invalid version metadata or original size/type"));
     }
     Ok(version)
 }

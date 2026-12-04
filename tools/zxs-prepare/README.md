@@ -6,11 +6,11 @@
 
 工具使用 BLAKE3 的平台实现。x86_64 按运行时 CPU 能力选择 SIMD 实现，Apple Silicon 使用 NEON。
 
-同一个 `v1.0.0` 发行版提供三平台的 `zxs-prepare` 免安装包。解压后可单独运行，无参数时会打开默认浏览器中的本机界面。 [发行页](https://github.com/isarmg/zxs-s/releases/tag/v1.0.0) · [SHA-256 校验清单](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/SHA256SUMS)
+同一个 `v1.0.1` 发行版提供三平台的 `zxs-prepare` 免安装包。解压后可单独运行，无参数时会打开默认浏览器中的本机界面。 [发行页](https://github.com/isarmg/zxs-s/releases/tag/v1.0.1) · [SHA-256 校验清单](https://github.com/isarmg/zxs-s/releases/download/v1.0.1/SHA256SUMS)
 
-- Windows x64 双击 `zxs-prepare.exe`。用完可关闭工具打开的命令窗口。 [下载 ZIP](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-prepare-1.0.0-x86_64-pc-windows-msvc.zip)
-- macOS ARM64 在解压目录执行 `./zxs-prepare`。 [下载 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-prepare-1.0.0-aarch64-apple-darwin.tar.gz)
-- Linux x86_64 在解压目录执行 `chmod +x zxs-prepare`，再执行 `./zxs-prepare`。 [下载 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-prepare-1.0.0-x86_64-unknown-linux-gnu.tar.gz)
+- Windows x64 双击 `zxs-prepare.exe`。用完可关闭工具打开的命令窗口。 [下载 ZIP](https://github.com/isarmg/zxs-s/releases/download/v1.0.1/zxs-prepare-1.0.1-x86_64-pc-windows-msvc.zip)
+- macOS ARM64 在解压目录执行 `./zxs-prepare`。 [下载 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.1/zxs-prepare-1.0.1-aarch64-apple-darwin.tar.gz)
+- Linux x86_64 在解压目录执行 `chmod +x zxs-prepare`，再执行 `./zxs-prepare`。 [下载 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.1/zxs-prepare-1.0.1-x86_64-unknown-linux-gnu.tar.gz)
 
 浏览器未自动打开时，可手动打开终端显示的本机地址。在终端中按 `Ctrl+C` 可结束工具。显式调用 `ui` 的启动方式和 `scan`、`init`、`prepare`、`resume` 命令同样可用。
 
@@ -90,11 +90,7 @@ zxs --data-dir /srv/zxs/data serve
 
 向现有服务新增磁盘时，在服务停止期间运行 `zxs --data-dir <数据根> sync-disks`。初始化和新增盘均沿用磁盘准备写入的身份。恢复准备时，工具先核对盘根、原件备份及暂存内容。出现清单之外的项目、缺少预期结果或文件被占用时，工具保留现场，并报告冲突。全部结果就位、暂存清空后才写入 `.zxs/disk.toml`，此时服务端可以登记此盘。Linux 和 macOS 会同时同步文件与目录项。Windows 同步文件，断电后目录项的持久性取决于目标卷。
 
-Linux 服务端使用支持 POSIX 权限的文件系统。Linux 和 macOS 上工具将原件设为 `0444`，Windows 上则设置只读属性。若迁入 Linux 文件系统时未保留 `0444`，在登记前对该准备目录补齐原件模式。以下命令以 `/mnt/disk1` 为准备目录。采用本页的绑定示例时，用 `./zxs-data/disk1`。命令跳过盘根的系统目录和全部 `.zxs` 元数据文件。
-
-```sh
-find /mnt/disk1 -type d -name .zxs -prune -o -type f ! -name .zxs -exec chmod 0444 -- {} +
-```
+准备工具按目标文件系统的默认权限创建原件。服务端扫描和离线裁剪按原件类型、长度和版本元数据检查盘上内容。
 
 登记后可用 `zxs --data-dir <数据根> verify` 核对原件长度与 BLAKE3。
 
@@ -110,11 +106,11 @@ zxs-prepare prune /mnt/disk1 文档/文件.txt \
   --retain-from 4 --renumber --expected-id "$old_id"
 ```
 
-`--retain-from 4` 永久移除编号小于 4 的版本。`v4` 必须实际存在，保留版沿用原编号。`--renumber` 将保留的版本按原顺序从 `v1` 连续编号。编号发生变化时，新容器继承保留原件和元数据，获得新的容器 ID。已有客户端工作区可按新 ID 重新建立追踪。裁剪和重新编号一起执行时，将 `--inspect` 返回的旧 ID 传给 `--expected-id`，使同一命令在交换容器后再次运行时被拒绝。
+`--retain-from 4` 永久移除编号小于 4 的版本。`v4` 必须实际存在，保留版沿用原编号。`--renumber` 将保留的版本按原顺序从 `v1` 连续编号。编号发生变化时，容器获得新的 ID，保留原件和其他元数据。已有客户端工作区可按新 ID 重新建立追踪。裁剪和重新编号一起执行时，将 `--inspect` 返回的旧 ID 传给 `--expected-id`，使旧命令在容器 ID 更换后再次运行时被拒绝。
 
 删除或重新编号之前会逐个读取保留版，核对 BLAKE3。校验失败时原版本全部保留，`--inspect` 仍可读取版本清单。
 
-重新编号使用同盘硬链接和原子目录交换。裁剪中断时可重新运行 `--inspect` 核对现状。服务端下次启动会按盘上目录重建索引，并清理未完成操作的暂存。
+重新编号在原容器内按升序移动版本目录，并更新各版本的 `.zxs`。命令报错时，先用 `--inspect` 核对当前容器 ID 和版本清单，再决定如何继续。
 
 ## 验证
 

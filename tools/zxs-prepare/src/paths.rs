@@ -228,24 +228,6 @@ pub fn mkdir(path: &Path) -> Result<()> {
 
 pub use zxs_fs::sync_directory as sync_dir;
 
-#[cfg(feature = "full")]
-pub fn mark_readonly(file: &File) -> Result<()> {
-    #[cfg(unix)]
-    let permissions = {
-        use std::os::unix::fs::PermissionsExt;
-        fs::Permissions::from_mode(0o444)
-    };
-    #[cfg(windows)]
-    let permissions = {
-        let mut permissions = file.metadata()?.permissions();
-        permissions.set_readonly(true);
-        permissions
-    };
-    file.set_permissions(permissions)?;
-    file.sync_all()?;
-    Ok(())
-}
-
 pub fn rename_new(source: &Path, target: &Path) -> Result<()> {
     zxs_fs::rename_new(source, target).map_err(|error| path_error(target, &error))?;
     Ok(())

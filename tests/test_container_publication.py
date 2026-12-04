@@ -242,7 +242,7 @@ class ContainerPublication(ServerCase):
         self.assertEqual(self.detail(cid)["versions"], [latest])
         self.assertEqual(self.payload(cid, 3), b"v3")
 
-    def test_interrupted_renumber_exposes_one_complete_history_on_restart(self):
+    def test_renumber_metadata_staging_failure_preserves_history(self):
         t = self.zxs
         folder, name = "/disk1/renumber", "notes.txt"
         cid, versions = self.history_file(folder, name)
@@ -252,25 +252,20 @@ class ContainerPublication(ServerCase):
         relative = f"renumber/{name}"
         t.stop()
 
-        address = self.library.parent / "sync.sock"
-        env = dict(t.env, LD_PRELOAD=str(self.library), ZXS_TEST_SYNC_DIR=str(container.parent),
-                   ZXS_TEST_SYNC_SOCKET=str(address))
-        listener = self.sync_listener(address)
-        arguments = [*t.prune_args(disk, relative, 2), "--renumber", "--expected-id", cid]
-        with subprocess.Popen([PREPARE, *arguments], env=env,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as prune:
-            try:
-                with self.at_sync(listener):
-                    old, = (disk / ".zxs/staging").iterdir()
-                    self.assertEqual(json.loads((old / ".zxs").read_bytes())["container_id"], cid)
-                    self.assertEqual((old / "v000001" / name).read_bytes(), name.encode())
-                    new_id = json.loads((container / ".zxs").read_bytes())["container_id"]
-                    self.assertNotEqual(new_id, cid)
-                    prune.kill()
-                    prune.wait(timeout=5)
-            finally:
-                if prune.poll() is None:
-                    prune.kill()
+        staging = disk / ".zxs/staging"
+        trigger = t.root / "fail-renumber-metadata-sync"
+        t.env.update(LD_PRELOAD=str(self.library), ZXS_TEST_FULL_PATTERN=str(staging / "*/2"),
+                     ZXS_TEST_FULL_TRIGGER=str(trigger))
+        trigger.touch()
+        t.prune(disk, relative, 2, renumber=True, expected_id=cid, expected=1)
+        self.assertFalse(trigger.exists())
+        self.assertFalse(list(staging.iterdir()))
+        history = json.loads(t.local(PREPARE, [*t.prune_args(disk, relative), "--inspect"]))
+        self.assertEqual(history, {"container_id": cid, "versions": [1, 2, 3]})
+        self.assertEqual((container / "v000001" / name).read_bytes(), name.encode())
+        result = t.prune(disk, relative, 2, renumber=True, expected_id=cid)
+        new_id = result["container_id"]
+        self.assertNotEqual(new_id, cid)
 
         t.start()
         t.login_session()
@@ -279,7 +274,7 @@ class ContainerPublication(ServerCase):
                                                           latest | {"version": 2}])
         self.assertEqual(self.payload(new_id, 1), (name + " v2").encode())
         self.assertEqual(self.payload(new_id, 2), b"third version")
-        self.assertFalse(list((disk / ".zxs/staging").iterdir()))
+        self.assertFalse(list(staging.iterdir()))
 
     def wait_for_stage(self, directory, pattern):
         deadline = monotonic() + 5

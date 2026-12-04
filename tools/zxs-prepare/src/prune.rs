@@ -1,13 +1,10 @@
 use std::{
     fs::{self, File},
-    io,
     mem::DropGuard,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -124,7 +121,7 @@ pub fn prune(
             })
             .collect::<Vec<_>>();
         container.id = identifier(Some(SystemTime::now().duration_since(UNIX_EPOCH)?))?;
-        report.cleanup_pending = target.replace(&container, kept, &mappings)?;
+        report.cleanup_pending = target.renumber(&container, kept, &mappings, &report.removed)?;
         report.container_id = Some(container.id);
         report.retained = mappings.iter().map(|item| item.new_version).collect();
         report.renumbered = mappings;
@@ -232,54 +229,65 @@ impl Target {
 
     fn retire(&self, numbers: &[u32]) -> Result<Option<PathBuf>> {
         let retired = self.new_stage()?;
-        for &number in numbers {
-            let name = version_name(number);
-            paths::rename_new(&self.container.join(&name), &retired.join(&name))?;
-            paths::sync_dir(&retired)?;
-            paths::sync_dir(&self.container)?;
-        }
+        self.move_retired(numbers, &retired)?;
         Ok(self.clean_stage(retired))
     }
 
-    fn replace(
+    fn move_retired(&self, numbers: &[u32], retired: &Path) -> Result<()> {
+        for &number in numbers {
+            let name = version_name(number);
+            paths::rename_new(&self.container.join(&name), &retired.join(&name))?;
+            paths::sync_dir(retired)?;
+            paths::sync_dir(&self.container)?;
+        }
+        Ok(())
+    }
+
+    fn renumber(
         &self,
         container: &ContainerMeta,
         versions: &mut [VersionMeta],
         mappings: &[Renumbered],
+        removed: &[u32],
     ) -> Result<Option<PathBuf>> {
-        let replacement = DropGuard::new(self.new_stage()?, |path| drop(self.clean_stage(path)));
+        let stage = DropGuard::new(self.new_stage()?, |path| drop(self.clean_stage(path)));
+        let identity = stage.join(SYSTEM);
+        paths::write_json(&identity, container)?;
+        let mut pending = Vec::new();
         for (version, item) in versions.iter_mut().zip(mappings) {
-            let source = self.container.join(version_name(item.old_version));
-            let destination = replacement.join(version_name(item.new_version));
-            fs::create_dir(&destination)?;
-            let payload = destination.join(&version.name_at_commit);
-            fs::hard_link(source.join(&version.name_at_commit), &payload)?;
-            paths::open_plain(&payload)?.sync_all()?;
+            if item.old_version == item.new_version {
+                continue;
+            }
             version.number = item.new_version;
-            paths::write_json(&destination.join(SYSTEM), version)?;
-            paths::sync_dir(&destination)?;
+            let metadata = stage.join(item.new_version.to_string());
+            paths::write_json(&metadata, version)?;
+            pending.push((item, metadata));
         }
-        paths::write_json(&replacement.join(SYSTEM), container)?;
-        paths::sync_dir(&replacement)?;
-        paths::sync_dir(&self.staging)?;
-        // The stage may contain the original from this point on.
-        let replacement = DropGuard::dismiss(replacement);
-        // The complete replacement and original swap paths in a single namespace operation.
-        renameat_with(
-            CWD,
-            &self.container,
-            CWD,
-            &replacement,
-            RenameFlags::EXCHANGE,
-        )
-        .map_err(io::Error::from)?;
-        paths::sync_dir(
-            self.container
-                .parent()
-                .ok_or_else(|| invalid("缺少容器父目录"))?,
-        )?;
-        paths::sync_dir(&self.staging)?;
-        Ok(self.clean_stage(replacement))
+
+        let stage = DropGuard::dismiss(stage);
+        self.move_retired(removed, &stage)?;
+        let live_identity = self.container.join(SYSTEM);
+        fs::rename(identity, &live_identity)
+            .map_err(|error| paths::path_error(&live_identity, &error))?;
+        // Each new number is lower than its old number. Earlier moves free any occupied targets.
+        for (item, metadata) in pending {
+            self.rename_version(item, &metadata)?;
+        }
+        Ok(self.clean_stage(stage))
+    }
+
+    fn rename_version(&self, item: &Renumbered, metadata: &Path) -> Result<()> {
+        let from = self.container.join(version_name(item.old_version));
+        let to = self.container.join(version_name(item.new_version));
+        paths::rename_new(&from, &to)?;
+        let live_metadata = to.join(SYSTEM);
+        if let Err(error) = fs::rename(metadata, &live_metadata) {
+            let error = paths::path_error(&live_metadata, &error);
+            paths::rename_new(&to, &from)
+                .map_err(|restore| invalid(format!("{error}，恢复原版本目录失败：{restore}")))?;
+            return Err(error.into());
+        }
+        Ok(())
     }
 
     fn new_stage(&self) -> Result<PathBuf> {
@@ -316,7 +324,6 @@ fn validate_version(path: &Path, number: u32) -> Result<VersionMeta> {
     if version.number != number
         || paths::kind(&metadata) != EntryKind::File
         || metadata.len() != version.size
-        || metadata.permissions().mode() & 0o777 != 0o444
         || !is_hex(&version.blake3, 64)
     {
         return Err(invalid(format!(
