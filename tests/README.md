@@ -8,7 +8,9 @@
 | --- | --- |
 | Vendor 清单、格式、严格 Clippy、Rust 单元测试、调试构建（含最小版磁盘准备工具） | `python3 tests/run.py --suite rust` |
 | Linux 服务端、CLI 和数据完整性 | `python3 tests/run.py --suite integration` |
+| 单个集成测试分片（不含冒烟脚本） | `python3 tests/run.py --suite integration --integration-shard 1/4` |
 | Linux 跨文件系统回收和还原 | `python3 tests/run.py --suite integration --recycle-parent /dev/shm` |
+| 单独运行冒烟及跨文件系统回归 | `python3 tests/run.py --suite smoke --recycle-parent /dev/shm` |
 | 原生桌面历史恢复、跨盘路径、目录包和磁盘准备 | `python3 tests/run.py --suite desktop` |
 | Chromium 中实际点击和文件保存 | `python3 tests/run.py --suite browser` |
 
@@ -35,7 +37,7 @@ cd ..
 python3 tests/run.py --suite browser
 ```
 
-GitHub Actions 在 Linux x86_64 和原生 ARM64 上运行 Rust 与跨文件系统集成测试；浏览器测试只在 Linux x86_64 上运行。
+GitHub Actions 在 Linux x86_64 和原生 ARM64 上各构建一次调试二进制，供四个集成分片和冒烟作业复用。Linux x86_64 同时并行运行四个 Chromium 分片。可用 `ZXS_BROWSER_SHARD=1/4` 单独运行一个分片，子测试随父测试一起运行。联合发布复用同一提交在 `main` 上通过的完整 CI，缺少通过记录时会运行发布验证。
 
 ## 覆盖与断言
 

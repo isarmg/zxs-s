@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { test } from "node:test";
 import { startFixture, startPrepareFixture } from "./browser_fixture.mjs";
+import { browserTest } from "./browser_test.mjs";
+
+const test = browserTest();
 
 test("an old purge confirmation cannot clear the newly selected server", { timeout: 30_000 }, async t => {
   const first = await startFixture(t);

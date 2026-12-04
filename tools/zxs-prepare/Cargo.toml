@@ -36,5 +36,8 @@ panic = "deny"
 todo = "deny"
 dbg_macro = "deny"
 
+[profile.dev.package.argon2]
+opt-level = 3
+
 [profile.release]
 lto = "thin"

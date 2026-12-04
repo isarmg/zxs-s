@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { access, chmod, constants, mkdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { startFixture } from "./browser_fixture.mjs";
+import { browserTest } from "./browser_test.mjs";
 
+const test = browserTest();
 const fileDetails = (page, name) => page.getByRole("complementary", { name, exact: true });
 
 test("only a recursive catalog request includes files below the virtual root", { timeout: 30_000 }, async t => {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the actual zxs-s server and desktop CLI on Linux."""
 
+import argparse
 import base64
 import http.client
 import json
@@ -298,9 +299,11 @@ def payload_and_recycle(t, cid):
     assert headers["ETag"].startswith('"') and len(headers["ETag"]) == 66
     t.http("GET", url + "?token=" + t.token, 401, authenticated=False)
     t.http("GET", f"/containers/{cid}?token=" + t.token, 401, authenticated=False)
-    live = t.path(t.http("GET", f"/containers/{cid}", 200)[0]["container"])
+    detail = t.http("GET", f"/containers/{cid}", 200)[0]
+    live = t.path(detail["container"])
     entry = t.cli(t.a, "recycle", "move", cid)
     rid = entry["recycle"]["recycle_id"]
+    assert entry["container"]["latest_blake3"] == detail["container"]["latest_blake3"]
     assert not live.exists()
     assert (t.data / "disk1/文档/已归档").is_dir()
     original = t.archived(entry)
@@ -310,7 +313,9 @@ def payload_and_recycle(t, cid):
     restored = t.cli(t.a, "restore", rid, "--folder", "/disk1/还原")
     new_id = restored["container_id"]
     assert new_id != cid and restored["folder"] == "/disk1/还原"
+    assert restored["latest_blake3"] == detail["container"]["latest_blake3"]
     t.http("GET", url, 404)
+    assert t.http("GET", f"/containers/{new_id}", 200)[0]["versions"] == detail["versions"]
     assert t.http("GET", f"/containers/{new_id}/versions/4/payload", 200)[0] == b"abc"
     assert not original.exists()
     return new_id
@@ -630,7 +635,7 @@ def proxy_requests(port, forward, read_body=None):
         do_PATCH = do_POST = do_GET = do_DELETE = do_request
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
     thread.start()
     try:
         yield f"http://127.0.0.1:{server.server_port}"
@@ -1141,10 +1146,16 @@ def passwords_follow_the_metadata_contract(t):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cross-recycle-only", action="store_true",
+                        help="exercise recycle and restore with data and recycle on different filesystems")
+    options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="zxs-smoke-") as root, tempfile.TemporaryDirectory(
         prefix="zxs-recycle-", dir=os.environ.get("ZXS_SMOKE_RECYCLE_PARENT")
     ) as recycle:
         t = Test(Path(root), Path(recycle))
+        if options.cross_recycle_only and t.data.stat().st_dev == t.recycle.stat().st_dev:
+            parser.error("--cross-recycle-only requires ZXS_SMOKE_RECYCLE_PARENT on a different filesystem")
         t.offline("init")
         assert not list((t.data / ".zxs").glob("index.sqlite*"))
         imported = t.root / "seed-client"
@@ -1155,6 +1166,10 @@ def main():
         try:
             t.start()
             cid = session_and_versions(t)
+            if options.cross_recycle_only:
+                payload_and_recycle(t, cid)
+                print("zxs-s cross-filesystem recycle and restore smoke checks passed")
+                return
             t.cli(imported, "mkdir", "/disk1/导入/Enclosed/Empty")
             for name in ("empty.txt", "PHOTO.JPG"):
                 t.cli(imported, "commit", f"disk1/导入/{name}")

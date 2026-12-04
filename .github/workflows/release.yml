@@ -12,8 +12,53 @@ defaults:
     shell: bash
 
 jobs:
-  verify:
+  reuse-main-ci:
     if: github.ref_type == 'tag' && !startsWith(github.ref_name, 'prepare-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 17
+    permissions:
+      actions: read
+    outputs:
+      verified: ${{ steps.find.outputs.verified }}
+    steps:
+      - name: Check for a full main CI run of this commit
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA"
+          run_id=
+          for attempt in {1..4}; do
+            if ! runs=$(gh api "$endpoint"); then break; fi
+            run_id=$(jq -r --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              [.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main"
+                 and .event == "push" and .head_repository.full_name == $repo
+                 and (.conclusion == "success" or .status != "completed"))]
+              | sort_by(.conclusion != "success") | .[0].id // empty
+            ' <<< "$runs")
+            if [[ -n "$run_id" || "$attempt" == 4 ]]; then break; fi
+            sleep 3
+          done
+          if [[ -n "$run_id" ]]; then
+            echo "Checking main CI run $run_id for $GITHUB_SHA"
+            end=$((SECONDS + 900))
+            while (( SECONDS < end )); do
+              if ! result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '[.status, .conclusion] | @tsv'); then break; fi
+              if [[ "$result" == $'completed\tsuccess' ]]; then
+                echo 'verified=true' >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              if [[ "$result" == completed$'\t'* ]]; then break; fi
+              sleep 15
+            done
+          fi
+          echo 'No successful main CI result for this commit; running the release checks.'
+
+  verify:
+    needs: reuse-main-ci
+    if: >-
+      ${{ !cancelled() && github.ref_type == 'tag' && !startsWith(github.ref_name, 'prepare-v') &&
+      needs.reuse-main-ci.outputs.verified != 'true' }}
     uses: ./.github/workflows/ci.yml
 
   build:
@@ -104,10 +149,11 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [build, verify]
+    needs: [build, reuse-main-ci, verify]
     if: >-
       ${{ !cancelled() && github.ref_type == 'tag' && needs.build.result == 'success' &&
-      (startsWith(github.ref_name, 'prepare-v') || needs.verify.result == 'success') }}
+      (startsWith(github.ref_name, 'prepare-v') || needs.reuse-main-ci.outputs.verified == 'true' ||
+      needs.verify.result == 'success') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

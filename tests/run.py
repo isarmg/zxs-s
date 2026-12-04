@@ -11,7 +11,7 @@ from tempfile import gettempdir
 
 ROOT = Path(__file__).resolve().parent.parent
 LINUX = sys.platform.startswith("linux")
-SUITES = ("rust", "integration", "desktop", "browser")
+SUITES = ("rust", "integration", "smoke", "desktop", "browser")
 
 
 def command(arguments, *, cwd=ROOT, env=None):
@@ -40,12 +40,19 @@ def rust(_options, _env):
 
 
 def integration(options, env):
+    if options.integration_shard:
+        command([sys.executable, "tests/integration_shard.py", *options.integration_shard], env=env)
+        return
     command([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"], env=env)
+    smoke(options, env)
+
+
+def smoke(options, env):
     command([sys.executable, "tests/smoke.py"], env=env)
     if options.recycle_parent is not None:
         cross = env | {"ZXS_SMOKE_RECYCLE_PARENT": str(options.recycle_parent.resolve())}
         command([sys.executable, "tests/regressions.py"], env=cross)
-        command([sys.executable, "tests/smoke.py"], env=cross)
+        command([sys.executable, "tests/smoke.py", "--cross-recycle-only"], env=cross)
     else:
         command([sys.executable, "tests/regressions.py"], env=env)
 
@@ -75,20 +82,34 @@ def test_environment():
     return env
 
 
+def shard_numbers(value):
+    try:
+        index, count = map(int, value.split("/"))
+        if 1 <= index <= count:
+            return index, count
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("expected INDEX/COUNT with 1 <= INDEX <= COUNT")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=SUITES, action="append", help="choose layers, repeat for more than one")
     parser.add_argument("--recycle-parent", type=Path, help="temporary recycle parent on a second filesystem")
+    parser.add_argument("--integration-shard", type=shard_numbers, metavar="INDEX/COUNT",
+                        help="run only one partition of the HTTP and storage unittest cases")
     options = parser.parse_args()
     suites = options.suite or (["rust", "integration", "desktop", "browser"] if LINUX else ["rust", "desktop"])
-    if not LINUX and "integration" in suites:
+    if not LINUX and any(suite in {"integration", "smoke"} for suite in suites):
         parser.error("integration tests use the real Linux server")
+    if options.integration_shard and ("integration" not in suites or options.recycle_parent is not None):
+        parser.error("--integration-shard requires integration without --recycle-parent")
     if options.recycle_parent is not None and (
         not options.recycle_parent.is_dir() or options.recycle_parent.stat().st_dev == Path(gettempdir()).stat().st_dev
     ):
         parser.error("--recycle-parent must be on a different filesystem from the temporary workspace")
     env = test_environment()
-    actions = dict(rust=rust, integration=integration, desktop=desktop, browser=browser)
+    actions = dict(rust=rust, integration=integration, smoke=smoke, desktop=desktop, browser=browser)
     for suite in dict.fromkeys(suites):
         print(f"\nRunning {suite} tests", flush=True)
         actions[suite](options, env)

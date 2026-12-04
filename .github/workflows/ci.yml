@@ -8,13 +8,22 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' || github.event_name == 'pull_request' }}
+
 defaults:
   run:
     shell: bash
 
 jobs:
-  linux:
-    runs-on: ubuntu-24.04
+  linux-build:
+    name: Linux Rust checks (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,8 +31,80 @@ jobs:
       - run: rustc --version
       - name: Verify and build the server, client and disk preparation tool
         run: python3 tests/run.py --suite rust
-      - name: Exercise HTTP, storage, and desktop workspace behavior
-        run: python3 tests/run.py --suite integration --suite desktop --recycle-parent /dev/shm
+      - name: Package test executables with their permissions
+        run: |
+          binaries=(
+            zxs-server/target/debug/zxs
+            zxs-client/target/debug/zxs-cli
+            tools/zxs-prepare/target/debug/zxs-prepare
+          )
+          for binary in "${binaries[@]}"; do
+            mkdir -p "test-bin/$(dirname "$binary")"
+            objcopy --strip-debug "$binary" "test-bin/$binary"
+          done
+          tar -C test-bin -I 'zstd -1' -cf linux-test.tar.zst "${binaries[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-test-${{ matrix.runner }}
+          path: linux-test.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+
+  linux-integration:
+    name: Linux integration ${{ matrix.shard }}/4 (${{ matrix.runner }})
+    needs: linux-build
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-test-${{ matrix.runner }}
+      - run: tar --zstd -xf linux-test.tar.zst
+      - run: python3 tests/run.py --suite integration --integration-shard ${{ matrix.shard }}/4
+
+  linux-smoke:
+    name: Linux smoke tests (${{ matrix.runner }})
+    needs: linux-build
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-test-${{ matrix.runner }}
+      - run: tar --zstd -xf linux-test.tar.zst
+      - run: python3 tests/run.py --suite smoke --recycle-parent /dev/shm
+      - if: matrix.runner == 'ubuntu-24.04'
+        run: python3 tests/run.py --suite desktop
+
+  linux-browser:
+    name: Chromium ${{ matrix.shard }}/4
+    needs: linux-build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-test-ubuntu-24.04
+      - run: tar --zstd -xf linux-test.tar.zst
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -33,19 +114,9 @@ jobs:
           npm ci --ignore-scripts
           npx --no-install playwright install --with-deps --only-shell chromium
       - name: Test the desktop browser interface
+        env:
+          ZXS_BROWSER_SHARD: ${{ matrix.shard }}/4
         run: python3 tests/run.py --suite browser
-
-  linux-arm64:
-    name: Server integration on Linux ARM64
-    runs-on: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Verify and build on native ARM64
-        run: python3 tests/run.py --suite rust
-      - name: Exercise storage and HTTP on native ARM64
-        run: python3 tests/run.py --suite integration --recycle-parent /dev/shm
 
   desktop:
     name: Desktop client on ${{ matrix.os }}
