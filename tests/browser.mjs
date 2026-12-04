@@ -599,7 +599,7 @@ test("desktop can refresh after the initial session read fails", { timeout: 30_0
   await page.getByRole("button", { name: "刷新", exact: true }).click();
   await page.locator("#rows").getByRole("button", { name: "disk0", exact: true }).waitFor();
   assert.equal(await page.locator("#server").textContent(), endpoint);
-  assert.ok(await dialog.isHidden());
+  await dialog.waitFor({ state: "hidden" });
 });
 
 test("desktop removes page titles and shows only version history in file details", { timeout: 30_000 }, async t => {
