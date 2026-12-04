@@ -336,7 +336,8 @@ def physical_namespace(t):
     t.make_folders("/disk1/case/Elsewhere")
     create("/disk1/case/Elsewhere", "other.txt", 201)
     create("/disk1/Case", "docs", 201)
-    create("/disk1/Case/Docs/version.json/subdir", "child.txt", 409)
+    create("/disk1/Case/Docs/version.json", "child.txt", 409)
+    create("/disk1/Case/Docs/version.json/subdir", "child.txt", 404)
     sibling = create("/disk1/Case/Docs", "VERSION.JSON", 201)
     assert sibling["container"]["container_id"] != original["container"]["container_id"]
     assert t.path(sibling["container"]).name == "VERSION.JSON"
