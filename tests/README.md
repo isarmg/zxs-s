@@ -37,7 +37,7 @@ cd ..
 python3 tests/run.py --suite browser
 ```
 
-GitHub Actions 在 Linux x86_64 和原生 ARM64 上各构建一次调试二进制，供四个集成分片和冒烟作业复用。Linux x86_64 同时并行运行四个 Chromium 分片。可用 `ZXS_BROWSER_SHARD=1/4` 单独运行一个分片，子测试随父测试一起运行。联合发布复用同一提交在 `main` 上通过的完整 CI，缺少通过记录时会运行发布验证。
+GitHub Actions 在 Linux x86_64 和原生 ARM64 上各构建一次调试二进制，分别启动本架构的四个集成分片和冒烟作业。Linux x86_64 同时并行运行六个 Chromium 分片。可用 `ZXS_BROWSER_SHARD=1/6` 单独运行一个分片，子测试随父测试一起运行。联合发布复用同一提交在 `main` 上通过的完整 CI，缺少通过记录时会运行发布验证。
 
 ## 覆盖与断言
 

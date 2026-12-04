@@ -1,0 +1,113 @@
+name: Linux checks on one architecture
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      desktop:
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Linux Rust checks (${{ inputs.runner }})
+    runs-on: ${{ inputs.runner }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustc --version
+      - name: Verify and build the server, client and disk preparation tool
+        run: python3 tests/run.py --suite rust
+      - name: Package test executables
+        run: |
+          binaries=(
+            zxs-server/target/debug/zxs
+            zxs-client/target/debug/zxs-cli
+            tools/zxs-prepare/target/debug/zxs-prepare
+          )
+          tar -I 'zstd -1' -cf linux-test.tar.zst "${binaries[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-test-${{ inputs.runner }}
+          path: linux-test.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+
+  linux-integration:
+    name: Linux integration ${{ matrix.shard }}/4 (${{ inputs.runner }})
+    needs: build
+    runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-test-${{ inputs.runner }}
+      - run: tar --zstd -xf linux-test.tar.zst
+      - run: python3 tests/run.py --suite integration --integration-shard ${{ matrix.shard }}/4
+
+  linux-smoke:
+    name: Linux smoke tests (${{ inputs.runner }})
+    needs: build
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-test-${{ inputs.runner }}
+      - run: tar --zstd -xf linux-test.tar.zst
+      - run: python3 tests/run.py --suite smoke --recycle-parent /dev/shm
+      - if: inputs.desktop
+        run: python3 tests/run.py --suite desktop
+
+  linux-browser:
+    if: inputs.desktop
+    name: Chromium ${{ matrix.shard }}/6
+    needs: build
+    runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-test-${{ inputs.runner }}
+      - run: tar --zstd -xf linux-test.tar.zst
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install browser test tools
+        working-directory: tests
+        run: |
+          npm ci --ignore-scripts
+          npx --no-install playwright install --only-shell chromium
+          if ! node --input-type=module -e 'import { chromium } from "playwright"; await (await chromium.launch()).close()'; then
+            npx --no-install playwright install-deps chromium
+          fi
+      - name: Test the desktop browser interface
+        env:
+          ZXS_BROWSER_SHARD: ${{ matrix.shard }}/6
+        run: python3 tests/run.py --suite browser
