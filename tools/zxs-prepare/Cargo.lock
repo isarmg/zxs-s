@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "zxs-prepare"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "argon2",
  "blake3",
