@@ -6,11 +6,11 @@
 
 工具使用 BLAKE3 的平台实现。x86_64 按运行时 CPU 能力选择 SIMD 实现，Apple Silicon 使用 NEON。
 
-从 `prepare-v` 版本下载对应平台的免安装包。`v` 联合版本也提供独立的 Linux x86_64 工具包。解压后的程序可单独运行，无参数时会打开默认浏览器中的本机界面。 [下载发布包](https://github.com/isarmg/zxs-s/releases)
+同一个 `v1.0.0` 发行版提供三平台的 `zxs-prepare` 免安装包。解压后可单独运行，无参数时会打开默认浏览器中的本机界面。 [发行页](https://github.com/isarmg/zxs-s/releases/tag/v1.0.0) · [SHA-256 校验清单](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/SHA256SUMS)
 
-- Windows x64 双击 `zxs-prepare.exe`。用完可关闭工具打开的命令窗口。
-- Linux x86_64 在解压目录执行 `chmod +x zxs-prepare`，再执行 `./zxs-prepare`。
-- macOS ARM64 在解压目录执行 `./zxs-prepare`。
+- Windows x64 双击 `zxs-prepare.exe`。用完可关闭工具打开的命令窗口。 [下载 ZIP](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-prepare-1.0.0-x86_64-pc-windows-msvc.zip)
+- macOS ARM64 在解压目录执行 `./zxs-prepare`。 [下载 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-prepare-1.0.0-aarch64-apple-darwin.tar.gz)
+- Linux x86_64 在解压目录执行 `chmod +x zxs-prepare`，再执行 `./zxs-prepare`。 [下载 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-prepare-1.0.0-x86_64-unknown-linux-gnu.tar.gz)
 
 浏览器未自动打开时，可手动打开终端显示的本机地址。在终端中按 `Ctrl+C` 可结束工具。显式调用 `ui` 的启动方式和 `scan`、`init`、`prepare`、`resume` 命令同样可用。
 

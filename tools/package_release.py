@@ -63,9 +63,7 @@ def package(target, product):
         if product == "client":
             tags.add(f"client-v{version}")
         if product == "prepare":
-            tags = {f"prepare-v{version}"}
-            if target == LINUX:
-                tags.add(f"v{version_of('zxs-server')}")
+            tags = {f"prepare-v{version}", f"v{version_of('zxs-server')}"}
         if tag not in tags:
             raise SystemExit(f"release tag must match one of {', '.join(sorted(tags))}")
     package_name = "zxs-server" if product == "server" else executable

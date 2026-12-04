@@ -39,7 +39,8 @@ class ReleasePackaging(unittest.TestCase):
                          [("--version",), ("prepare", "--help"), ("ui", "--help")])
 
     def test_archive_bytes_do_not_depend_on_file_timestamps(self):
-        for target in (release.LINUX, release.WINDOWS):
+        version, commit, compiler = "1.0.0", "fixture-commit", "rustc fixture"
+        for target in (release.LINUX, release.MACOS, release.WINDOWS):
             with self.subTest(target=target), TemporaryDirectory() as directory:
                 root = Path(directory)
                 project = root / release.PREPARE
@@ -49,13 +50,17 @@ class ReleasePackaging(unittest.TestCase):
                 (root / "LICENSE").write_bytes(b"license")
                 program = root / ("zxs-prepare.exe" if target == release.WINDOWS else "zxs-prepare")
                 program.write_bytes(b"fixture binary")
+                stem = f"zxs-prepare-{version}-{target}"
+                extension = ".zip" if target == release.WINDOWS else ".tar.gz"
+                metadata = f"version={version}\ncommit={commit}\ntarget={target}\ncompiler={compiler}\n".encode()
                 with (patch.object(release, "ROOT", root),
-                      patch.object(release, "version_of", return_value="0.1.5"),
+                      patch.object(release, "version_of", return_value=version),
                       patch.object(release, "binary", return_value=program),
-                      patch.object(release, "output", return_value="fixture build"),
-                      patch.dict(os.environ, {"GITHUB_REF_TYPE": "branch"})):
+                      patch.object(release, "output", side_effect=[commit, compiler] * 2),
+                      patch.dict(os.environ, {"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": f"v{version}"})):
                     release.package(target, "prepare")
                     archive, = (root / "dist").iterdir()
+                    self.assertEqual(archive.name, stem + extension)
                     first = archive.read_bytes()
                     if os.name == "posix":
                         archive.chmod(0o600)
@@ -65,14 +70,20 @@ class ReleasePackaging(unittest.TestCase):
                     self.assertEqual(first, archive.read_bytes())
                     if os.name == "posix":
                         self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
-                    if target == release.LINUX:
-                        with tarfile.open(archive) as contents:
-                            self.assertEqual(contents.getmembers()[0].mode, 0o755)
-                            self.assertEqual(contents.getmembers()[1].mode, 0o644)
-                    else:
+                    if target == release.WINDOWS:
                         with ZipFile(archive) as contents:
                             modes = [entry.external_attr >> 16 & 0o777 for entry in contents.infolist()[:2]]
                             self.assertEqual(modes, [0o755, 0o644])
+                            self.assertEqual(contents.read(f"{stem}/{program.name}"), b"fixture binary")
+                            self.assertEqual(contents.read(f"{stem}/BUILD.txt"), metadata)
+                    else:
+                        with tarfile.open(archive) as contents:
+                            self.assertEqual(contents.getmembers()[0].mode, 0o755)
+                            self.assertEqual(contents.getmembers()[1].mode, 0o644)
+                            with contents.extractfile(f"{stem}/{program.name}") as binary:
+                                self.assertEqual(binary.read(), b"fixture binary")
+                            with contents.extractfile(f"{stem}/BUILD.txt") as build:
+                                self.assertEqual(build.read(), metadata)
 
     def test_failed_write_keeps_previous_archive_and_leaves_no_new_one(self):
         for target in (release.LINUX, release.WINDOWS):

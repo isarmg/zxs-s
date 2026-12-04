@@ -13,17 +13,15 @@
 
 ## 下载
 
-| 平台 | 说明 | 直达链接 |
-| --- | --- | --- |
-| Windows 11 x64 | 桌面客户端安装包（含 `zxs-cli` 与网页界面） | [下载 MSI](https://github.com/isarmg/zxs-s/releases/download/v0.5.0/zxs-s-Windows-x64.msi) |
-| macOS 15+ (ARM64) | 桌面客户端（`zxs-cli` 与网页界面） | [zxs-cli-0.5.0-aarch64-apple-darwin.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.5.0/zxs-cli-0.5.0-aarch64-apple-darwin.tar.gz) |
-| Linux x86_64（桌面） | 桌面客户端（Linux 6.6+） | [zxs-cli-0.5.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.5.0/zxs-cli-0.5.0-x86_64-unknown-linux-gnu.tar.gz) |
-| Linux x86_64（服务端） | 存储服务 `zxs` | [zxs-server-0.5.0-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.5.0/zxs-server-0.5.0-x86_64-unknown-linux-gnu.tar.gz) |
-| Linux x86_64（磁盘准备） | 磁盘准备工具 `zxs-prepare` | [zxs-prepare-0.1.10-x86_64-unknown-linux-gnu.tar.gz](https://github.com/isarmg/zxs-s/releases/download/v0.5.0/zxs-prepare-0.1.10-x86_64-unknown-linux-gnu.tar.gz) |
+| 平台 | 桌面客户端 `zxs-cli` | 磁盘准备工具 `zxs-prepare` | 服务端 `zxs` |
+| --- | --- | --- | --- |
+| Windows 11 x64 | [MSI 安装包](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-s-Windows-x64.msi) | [ZIP 免安装包](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-prepare-1.0.0-x86_64-pc-windows-msvc.zip) | — |
+| macOS 15+ ARM64 | [客户端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-cli-1.0.0-aarch64-apple-darwin.tar.gz) | [准备工具 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-prepare-1.0.0-aarch64-apple-darwin.tar.gz) | — |
+| Linux 6.6+ x86_64 | [客户端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-cli-1.0.0-x86_64-unknown-linux-gnu.tar.gz) | [准备工具 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-prepare-1.0.0-x86_64-unknown-linux-gnu.tar.gz) | [服务端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/zxs-server-1.0.0-x86_64-unknown-linux-gnu.tar.gz) |
 
-上表五个文件均可用发布页的 SHA-256 清单校验。Windows 和 macOS 用户也可从 `v0.5.0` 源码构建磁盘准备工具 0.1.10。 [所有版本](https://github.com/isarmg/zxs-s/releases) · [v0.5.0 校验清单](https://github.com/isarmg/zxs-s/releases/download/v0.5.0/SHA256SUMS) · [准备工具构建说明](https://github.com/isarmg/zxs-s/blob/v0.5.0/tools/zxs-prepare/README.md#构建和启动)
+服务端、桌面客户端与磁盘准备工具的版本均为 **1.0.0**。七个文件均可用发布页的 SHA-256 清单校验。建库和离线裁剪使用 Linux 版准备工具。 [v1.0.0 发布页](https://github.com/isarmg/zxs-s/releases/tag/v1.0.0) · [SHA256SUMS](https://github.com/isarmg/zxs-s/releases/download/v1.0.0/SHA256SUMS)
 
-**从 v0.4.0 升级需要另建库。** 请保留旧库及工作区，以便查阅原有历史、标签和回收项。在新库导入所需文件后，用 v0.5.0 客户端建立新工作区。 [v0.5.0 升级步骤](https://github.com/isarmg/zxs-s/blob/v0.5.0/docs/manual.md#从-v040-升级到-v050)
+**从 v0.5.0 升级可沿用现有库和工作区。** 更早版本已有内容的库需要另建库并导入所需原件。 [v1.0.0 升级步骤](https://github.com/isarmg/zxs-s/blob/v1.0.0/docs/manual.md#升级到-v100)
 
 ## 快速开始
 
