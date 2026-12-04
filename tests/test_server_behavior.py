@@ -593,12 +593,27 @@ class ServerBehavior(ServerCase):
         t.http("POST", "/folders", 201, {"folder": f"{folder}/REPORT.TXT"})
         conflict, _ = t.http("POST", "/containers", 409, b"another", upload_headers(
             {"folder": folder, "name": name, "tags": []}))
-        occupant = f"the path is occupied by a container: {folder}/{name}"
-        self.assertEqual(conflict, {"code": "conflict", "reason": "target_occupied", "message": occupant})
+        occupied = {"code": "conflict", "reason": "target_occupied",
+                    "message": f"the path is occupied by a container: {folder}/{name}"}
+        self.assertEqual(conflict, occupied)
         conflict, _ = t.http("POST", "/folders", 409, {"folder": f"{folder}/{name}"})
-        self.assertEqual(conflict["message"], occupant)
-        conflict, _ = t.http("POST", "/folders", 409, {"folder": f"{folder}/{name}/Child"})
-        self.assertEqual(conflict["message"], f"a container occupies ancestor {folder}/{name}")
+        self.assertEqual(conflict, occupied)
+
+        unindexed = t.data / folder.lstrip("/") / "Unindexed"
+        unindexed.mkdir()
+        sentinel = unindexed / "unindexed.txt"
+        sentinel.write_bytes(b"preserved outside the index")
+        for parent, status in ((f"{folder}/{name}", 409), (f"{folder}/{name}/missing", 404),
+                               (f"{folder}/Report.txt", 404), (f"{folder}/Unindexed", 404)):
+            with self.subTest(parent=parent):
+                target = parent + "/Child"
+                expected = occupied if status == 409 else {"code": "not_found", "message": "folder not found"}
+                self.assertEqual(t.http("POST", "/folders", status, {"folder": target})[0], expected)
+                upload = upload_headers({"folder": parent, "name": "Child"})
+                self.assertEqual(t.http("POST", "/containers", status, b"new", upload)[0], expected)
+                self.assertFalse((t.data / target.lstrip("/")).exists())
+
+        self.assertEqual(sentinel.read_bytes(), b"preserved outside the index")
         cid = original["container"]["container_id"]
         self.assertEqual(self.detail(cid)["versions"], [original["version"]])
         self.assertEqual(t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0], b"original")

@@ -165,26 +165,8 @@ impl State {
     fn require_parent(&self, folder: &FolderPath) -> Result<()> {
         let disk = self.store.paths.data_disk(folder)?;
         self.store.require_disk(DiskKind::Data, &disk)?;
-        match self.db.require_parent(folder) {
-            Ok(()) => self.store.require_folder_on_disk(folder),
-            Err(Error::Missing(_)) => {
-                // A missing suffix can sit below an unindexed container, file or physical alias.
-                for path in std::iter::successors(Some(folder.clone()), FolderPath::parent) {
-                    match self.store.require_folder_on_disk(&path) {
-                        Ok(()) if self.db.has_folder(&path)? => break,
-                        Ok(()) => {
-                            return Err(Error::TargetOccupied(format!(
-                                "target folder already exists on disk: {path}"
-                            )));
-                        }
-                        Err(Error::Missing(_)) => {}
-                        Err(error) => return Err(error),
-                    }
-                }
-                Err(Error::Missing("folder not found"))
-            }
-            Err(error) => Err(error),
-        }
+        self.db.require_parent(folder)?;
+        self.store.require_folder_on_disk(folder)
     }
 
     fn require_vacant_container(&self, path: &FolderPath) -> Result<()> {

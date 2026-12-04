@@ -222,13 +222,15 @@ fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<
         Err(Error::TargetOccupied(message)) if message == expected));
     assert!(matches!(super::paths::folder_target(&tx, &alias, None),
         Err(Error::TargetOccupied(message)) if message == expected));
+    assert!(matches!(super::paths::require_parent(&tx, &alias),
+        Err(Error::TargetOccupied(message)) if message == expected));
     let deep_alias = alias
         .child(&FileName::parse("missing")?)?
         .child(&FileName::parse("deeper")?)?;
-    for parent in [&alias, &deep_alias] {
-        assert!(matches!(super::paths::require_parent(&tx, parent),
-            Err(Error::TargetOccupied(message)) if message == "a container occupies ancestor /disk/Work/Report.txt"));
-    }
+    assert!(matches!(
+        super::paths::require_parent(&tx, &deep_alias),
+        Err(Error::Missing(_))
+    ));
     super::paths::container_slot(&tx, &distinct)?;
 
     let missing = folder.child(&FileName::parse("absent")?)?;

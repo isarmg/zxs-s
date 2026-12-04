@@ -297,6 +297,36 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual(self.listing(folder="/disk1")["containers"], [container])
         self.assertEqual(t.http("GET", "/folders?folder=/disk1", 200)[0]["folders"], [])
 
+    def test_mkdir_and_commit_report_the_exact_path_blocking_a_deep_parent(self):
+        t = self.zxs
+        t.cli(t.a, "login", t.endpoint)
+        folder, name = "/disk1/existing", "Blocked.txt"
+        original = self.create(folder, name, b"remote original")
+        container = original["container"]
+        cid = container["container_id"]
+        unindexed = t.data / folder.lstrip("/") / "Unindexed"
+        unindexed.mkdir()
+        sentinel = unindexed / "unindexed.txt"
+        sentinel.write_bytes(b"remote unindexed file")
+        draft = t.a / "draft.txt"
+        draft.write_bytes(b"local unsaved work")
+
+        for blocker, diagnostic in ((name, "the path is occupied by a container"),
+                                    (unindexed.name, "target already exists on disk")):
+            obstruction = f"{folder}/{blocker}"
+            target = obstruction + "/missing/deeper"
+            for command in (("mkdir", target), ("commit", draft, "--folder", target)):
+                with self.subTest(blocker=blocker, command=command[0]):
+                    message = self.failure(t.a, *command)
+                    self.assertIn(f"{diagnostic}: {obstruction}", message)
+                    self.assertNotIn(target, message)
+            self.assertFalse((t.data / obstruction.lstrip("/") / "missing").exists())
+
+        self.assertEqual(self.detail(cid), {"container": container, "versions": [original["version"]]})
+        self.assertEqual(t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0], b"remote original")
+        self.assertEqual(sentinel.read_bytes(), b"remote unindexed file")
+        self.assertEqual(draft.read_bytes(), b"local unsaved work")
+
     @skipUnless(tracing_available(), "requires strace to observe bundle directory fsyncs")
     def test_bundle_sync_persists_new_nested_empty_directories(self):
         t = self.zxs

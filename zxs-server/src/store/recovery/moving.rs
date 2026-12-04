@@ -10,9 +10,9 @@ use super::{DiskKind, Store, copy_tree, entry_exists, rename_into};
 impl Store {
     pub fn require_vacant_target(&self, to: &FolderPath) -> Result<()> {
         if entry_exists(&self.paths.folder(to))? {
-            return Err(Error::TargetOccupied(
-                "target already exists on disk".into(),
-            ));
+            return Err(Error::TargetOccupied(format!(
+                "target already exists on disk: {to}"
+            )));
         }
         Ok(())
     }

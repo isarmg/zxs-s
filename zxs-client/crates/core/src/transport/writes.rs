@@ -184,6 +184,12 @@ impl Remote {
             .to
             .parent()
             .ok_or_else(|| invalid("无效的目标路径"))?;
+        if parent.within(&change.from) {
+            return Err(Error::LocalConflict(format!(
+                "目标目录位于源文件 {} 内，请选择其他目录",
+                change.from
+            )));
+        }
         self.prepare_move_parent(&change.from, &parent)?;
         self.move_file_existing(id, change)
     }
@@ -395,9 +401,36 @@ impl Remote {
 }
 
 #[cfg(test)]
-mod upload_file_tests {
+mod tests {
     use super::*;
     use crate::store::layout::TempDir;
+
+    #[test]
+    fn moving_below_the_source_file_is_rejected_before_authentication() -> Result<()> {
+        let remote = Remote::connect("http://127.0.0.1:1")?;
+        let id = ContainerId::parse("a".repeat(32))?;
+        let from = FolderPath::parse("/disk1/file")?;
+        for (to, blocked) in [
+            ("/disk1/file/child", true),
+            ("/disk1/file/missing/child", true),
+            ("/disk1/file", false),
+            ("/disk1/files/child", false),
+        ] {
+            let movement = PathMove {
+                from: from.clone(),
+                to: FolderPath::parse(to)?,
+            };
+            let result = remote.move_file(&id, &movement);
+            if blocked {
+                assert!(
+                    matches!(result, Err(Error::LocalConflict(message)) if message.contains(from.as_str()))
+                );
+            } else {
+                assert!(matches!(result, Err(Error::Remote { status: 401, .. })));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn growth_after_open_cannot_confirm_or_upload_a_prefix() -> Result<()> {

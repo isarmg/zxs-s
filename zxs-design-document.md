@@ -252,7 +252,7 @@
 | **8** | `DELETE /containers/{id}`<br>`GET /recycle`<br>`POST /recycle/{recycle_id}/restore`<br>`DELETE /recycle/{recycle_id}` | • 回收按最大剩余空间选在线回收盘。支持 `expected_version`、`expected_path` 查询参数，变更返 `409`。无在线盘或盘满返 `507`。<br>• 列表跨在线回收盘按 `(recycled_at DESC, recycle_id DESC)` 分页（省略源目录）。<br>• 还原必填 `folder`，可选 `name`（默认回收项名），成功返回新容器 ID，冲突返 `409`。<br>• 清理指定的单条回收记录，成功返回 `{"purged":1}`。 |
 | **9** | `GET /folders?folder=<path>[&recursive=true]`<br>`POST /folders`<br>`PATCH /folders`<br>`DELETE /folders?folder=<path>` | • 查询在线一级数据盘、直接子目录或递归子目录（含空目录）。<br>• 在已有父目录内创建一级目录返 `201`，精确同名的目录已存在返 `200`。<br>• 同盘移动 `{from,to}`，禁止移入自身，后代路径最长 1024 字节。<br>• 删除空目录。 |
 
-服务端按原始拼写核对首版、移动、还原和创建目录的目标父目录。父目录缺失时返回 `404 not_found`，路径占用或在目标卷上与已有拼写冲突时返回 `409`。每次成功的 `POST /folders` 独立提交，随后文件操作失败时已建目录仍可使用。
+服务端按原始拼写核对首版、移动、还原和创建目录的直接父目录。直接父目录未登记或已不存在时返回 `404 not_found`。直接父目录或目标位置发生占用冲突时返回 `409`。客户端通过逐级检查和创建目录定位更上层的冲突。每次成功的 `POST /folders` 独立提交，随后文件操作失败时已建目录仍可使用。
 
 移动或改名的前置条件来自用户确认时的容器位置。桌面网页绑定打开表单时的行路径，CLI 优先使用显式的 `--expected-path`，省略时在发起修改前读取摘要并取其完整路径。路径已变时返回 `409`，由客户端展示当前位置并重新征得确认。客户端根据编辑前后集合计算新增和移除的标签。追加版本校验原路径与版本号。对应请求和发布顺序见[服务端操作流程图](docs/server-flow.png)。
 

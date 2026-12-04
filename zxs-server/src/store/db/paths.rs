@@ -128,20 +128,11 @@ pub(super) fn move_folder(tx: &Transaction<'_>, from: &FolderPath, to: &FolderPa
 }
 
 pub(super) fn require_parent(conn: &Connection, parent: &FolderPath) -> Result<()> {
-    let mut path = parent;
-    let mut ancestor;
-    loop {
-        match occupant(conn, path, None)? {
-            Some(true) if path == parent => return Ok(()),
-            Some(true) => break,
-            Some(false) => return Err(conflict("a container occupies ancestor", path)),
-            None => {}
-        }
-        let Some(next) = path.parent() else { break };
-        ancestor = next;
-        path = &ancestor;
+    match occupant(conn, parent, None)? {
+        Some(true) => Ok(()),
+        Some(false) => Err(conflict("the path is occupied by a container:", parent)),
+        None => Err(Error::Missing("folder not found")),
     }
-    Err(Error::Missing("folder not found"))
 }
 
 pub(super) fn folder_exists(conn: &Connection, folder: &FolderPath) -> Result<bool> {
