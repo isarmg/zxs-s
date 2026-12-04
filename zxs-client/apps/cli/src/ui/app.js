@@ -216,7 +216,9 @@ async function syncLocal() {
   const folder = state.view === "files" ? state.folder : null;
   const result = await api("sync", { folder });
   if (origin.target !== getTarget()) return;
-  state.bundleWarnings = result.bundle_warnings;
+  const scope = folder?.slice(1);
+  const outside = scope ? state.bundleWarnings.filter(path => path !== scope && !path.startsWith(scope + "/")) : [];
+  state.bundleWarnings = [...new Set([...outside, ...result.bundle_warnings])];
   let emptyResult = folder ? "目录已同步" : "没有需要同步的项目";
   if (!result.password_rejected && !result.inventory_incomplete) {
     // Keep the completed sync result when its follow-up refresh fails.

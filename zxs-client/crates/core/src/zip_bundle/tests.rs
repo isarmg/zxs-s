@@ -20,6 +20,15 @@ use super::{
     rules::{Rules, ScannedMember, inventory},
 };
 
+#[test]
+fn an_unreadable_bundle_directory_entry_cannot_count_as_a_planned_member() {
+    let error = std::io::Error::other("volume could not list the directory");
+    assert!(matches!(
+        super::apply::count_entries(std::iter::once(Err(error))),
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Other
+    ));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn bundle_skips_explicitly_ignored_non_utf8_names() -> Result<()> {

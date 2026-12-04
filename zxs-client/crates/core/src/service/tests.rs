@@ -312,6 +312,26 @@ fn nested_manifests_keep_the_outer_bundle_as_the_submission_root() -> Result<()>
 }
 
 #[test]
+fn checkout_targets_cannot_enter_root_or_nested_untracked_bundles() -> Result<()> {
+    let temporary = TempDir::create(&std::env::temp_dir())?;
+    let root = temporary.child("workspace");
+    fs::create_dir_all(root.join("ordinary.ZIP"))?;
+    let workspace = Workspace::open(&root)?;
+    for directory in ["project.ZIP", "notes/project.zip"] {
+        fs::create_dir_all(root.join(directory))?;
+        fs::write(root.join(directory).join(".zxsignore"), b"")?;
+        for parent in [directory.to_owned(), format!("{directory}/nested")] {
+            let parent = LocalPath::parse(parent)?;
+            assert!(matches!(
+                workspace.require_outside_bundle(Some(&parent)),
+                Err(crate::domain::Error::LocalConflict(_))
+            ));
+        }
+    }
+    workspace.require_outside_bundle(Some(&LocalPath::parse("ordinary.ZIP/nested")?))
+}
+
+#[test]
 fn interrupted_bundle_checkout_can_list_partial_local_contents() -> Result<()> {
     let temporary = TempDir::create(&std::env::temp_dir())?;
     let root = temporary.child("workspace");

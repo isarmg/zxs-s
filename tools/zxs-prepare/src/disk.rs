@@ -5,6 +5,7 @@ mod tests;
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions, TryLockError},
+    io::BufReader,
     path::{Path, PathBuf},
 };
 
@@ -178,7 +179,7 @@ pub fn resume(path: &Path) -> Result<Report> {
         return Err(invalid("此盘没有待完成的准备"));
     }
     let _lock = disk.lock()?;
-    let pending = serde_json::from_reader(File::open(disk.pending())?)?;
+    let pending = serde_json::from_reader(BufReader::new(File::open(disk.pending())?))?;
     disk.finish(pending)
 }
 
@@ -203,7 +204,7 @@ impl Disk {
             }
             let state = if paths::exists(&system.join(MARKER))? {
                 "已准备"
-            } else if system.join(WORK).join(PENDING).is_file() {
+            } else if paths::exists(&system.join(WORK).join(PENDING))? {
                 "待完成准备的"
             } else {
                 continue;
@@ -215,19 +216,12 @@ impl Disk {
         }
         let system = root.join(SYSTEM);
         let work = system.join(WORK);
-        for directory in [&system, &work] {
-            if paths::exists(directory)? {
-                let name = directory
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .ok_or_else(|| invalid("系统目录名称无效"))?;
-                let parent = directory
-                    .parent()
-                    .ok_or_else(|| invalid("系统目录缺少父目录"))?;
-                paths::exact_child(parent, name, name)?;
-                if paths::kind(&fs::symlink_metadata(directory)?) != EntryKind::Directory {
-                    return Err(invalid(format!("这里应是普通目录 {}", directory.display())));
-                }
+        for (parent, name, directory) in [(&root, SYSTEM, &system), (&system, WORK, &work)] {
+            if paths::exists(directory)?
+                && paths::kind(&paths::exact_child(parent, name, name)?.metadata()?)
+                    != EntryKind::Directory
+            {
+                return Err(invalid(format!("这里应是普通目录 {}", directory.display())));
             }
         }
         Ok(Self { root, system, work })

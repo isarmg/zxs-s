@@ -2,7 +2,7 @@ use std::{
     fs::File,
     io::{self, BufReader, Read, Seek},
     path::Path,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -22,6 +22,7 @@ pub struct UploadFile {
     pub size: u64,
     pub hash: Option<Blake3Hash>,
     file: File,
+    modified: SystemTime,
 }
 
 impl UploadFile {
@@ -29,10 +30,12 @@ impl UploadFile {
     /// Returns an error if the source file cannot be opened or measured.
     pub fn open(path: &Path) -> Result<Self> {
         let file = File::open(path)?;
+        let metadata = file.metadata()?;
         Ok(Self {
-            size: file.metadata()?.len(),
+            size: metadata.len(),
             hash: None,
             file,
+            modified: metadata.modified()?,
         })
     }
 
@@ -45,37 +48,55 @@ impl UploadFile {
         Ok(self.hash.as_ref() == Some(expected))
     }
 
-    fn checked_metadata(&self) -> Result<std::fs::Metadata> {
+    fn check_source(&self) -> Result<()> {
         let metadata = self.file.metadata()?;
-        if metadata.len() != self.size {
+        if metadata.len() != self.size || metadata.modified()? != self.modified {
             return Err(Error::LocalConflict(
-                "local file size changed before upload".into(),
+                "local file changed before upload".into(),
             ));
         }
-        Ok(metadata)
+        Ok(())
     }
 
     pub(crate) fn ensure_digest(&mut self) -> Result<()> {
+        self.check_source()?;
         if self.hash.is_some() {
             return Ok(());
         }
         self.file.rewind()?;
-        let before = self.checked_metadata()?;
         let input = (&mut self.file).take(self.size);
         let (size, hash) = digest::copy(input, io::sink(), digest::buffer_size(self.size))?;
-        if size != self.size || self.checked_metadata()?.modified()? != before.modified()? {
+        if size != self.size {
             return Err(Error::LocalConflict(
                 "local file changed while calculating BLAKE3".into(),
             ));
         }
+        self.check_source()?;
         self.hash = Some(hash);
         Ok(())
+    }
+
+    pub(crate) fn matches_receipt(&self, commit: &Commit) -> bool {
+        self.hash.as_ref() == Some(&commit.version.blake3)
+            && commit.version.size == self.size
+            && commit.container.latest_version == commit.version.version
+            && commit.container.latest_blake3 == commit.version.blake3
     }
 }
 
 struct UploadReader<'f> {
     input: io::Take<BufReader<&'f mut File>>,
     hasher: Option<blake3::Hasher>,
+}
+
+impl UploadReader<'_> {
+    fn complete_digest(self, expected_size: u64) -> Result<Option<Blake3Hash>> {
+        // The last read can consume bytes from Take and still fail the EOF check before hashing.
+        self.hasher
+            .filter(|hasher| hasher.count() == expected_size)
+            .map(|hasher| Blake3Hash::parse(hasher.finalize().to_hex().to_string()))
+            .transpose()
+    }
 }
 
 impl Read for UploadReader<'_> {
@@ -351,11 +372,8 @@ impl Remote {
             self.send_file(request, file)
         });
         let commit: Commit = decode(checked(result?)?)?;
-        if file.hash.as_ref() != Some(&commit.version.blake3)
-            || commit.version.size != size
+        if !file.matches_receipt(&commit)
             || u64::from(commit.version.version.get()) != expected_version
-            || commit.container.latest_version != commit.version.version
-            || commit.container.latest_blake3 != commit.version.blake3
             || commit.container.name != commit.version.name_at_commit
         {
             return Err(invalid(
@@ -370,7 +388,7 @@ impl Remote {
         mut request: super::Builder,
         source: &mut UploadFile,
     ) -> Result<Response<Body>> {
-        source.checked_metadata()?;
+        source.check_source()?;
         source.file.rewind()?;
         if source.size > 0 {
             request = request.header("expect", "100-continue");
@@ -391,10 +409,8 @@ impl Remote {
             ureq::SendBody::from_reader(&mut transfer),
             Some(Duration::from_mins(5)),
         );
-        if let Some(hasher) = reader.hasher
-            && reader.input.limit() == 0
-        {
-            source.hash = Some(Blake3Hash::parse(hasher.finalize().to_hex().to_string())?);
+        if let Some(hash) = reader.complete_digest(source.size)? {
+            source.hash = Some(hash);
         }
         result
     }
@@ -442,19 +458,63 @@ mod tests {
         let mut cached = UploadFile::open(&path)?;
         cached.ensure_digest()?;
         std::fs::write(&path, b"original plus edit")?;
-        assert!(matches!(
-            fresh.matches_digest(&expected),
-            Err(Error::LocalConflict(_))
-        ));
-        assert!(fresh.hash.is_none());
         let remote = Remote::connect("http://127.0.0.1:1")?;
         for file in [&mut fresh, &mut cached] {
+            assert!(matches!(
+                file.matches_digest(&expected),
+                Err(Error::LocalConflict(_))
+            ));
             let request = ureq::http::Request::builder().uri("http://127.0.0.1:1/containers");
             assert!(matches!(
                 remote.send_file(request, file),
                 Err(Error::LocalConflict(_))
             ));
         }
+        assert!(fresh.hash.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_last_chunk_does_not_complete_the_stream_digest() -> Result<()> {
+        let dir = TempDir::create(&std::env::temp_dir())?;
+        let path = dir.child("source");
+        std::fs::write(&path, b"original plus edit")?;
+        let mut file = File::open(path)?;
+        let mut reader = UploadReader {
+            input: BufReader::new(&mut file).take(8),
+            hasher: Some(blake3::Hasher::new()),
+        };
+        let mut chunk = [0; 4];
+        reader.read_exact(&mut chunk)?;
+        assert_eq!(&chunk, b"orig");
+        assert!(reader.read_exact(&mut chunk).is_err());
+        assert_eq!(reader.input.limit(), 0);
+        assert!(reader.complete_digest(8)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn receipt_summary_and_version_must_agree_with_sent_content() -> Result<()> {
+        let dir = TempDir::create(&std::env::temp_dir())?;
+        let path = dir.child("source");
+        std::fs::write(&path, b"original")?;
+        let mut source = UploadFile::open(&path)?;
+        source.ensure_digest()?;
+        let mut receipt: Commit = serde_json::from_value(serde_json::json!({
+            "container": {
+                "container_id": "a".repeat(32), "folder": "/disk1", "name": "source",
+                "tags": [], "latest_version": 1, "latest_blake3": source.hash,
+                "created_at": 1, "updated_at": 1,
+            },
+            "version": {"version": 1, "created_at": 1, "name_at_commit": "source",
+                        "size": source.size, "blake3": source.hash},
+        }))?;
+        assert!(source.matches_receipt(&receipt));
+        receipt.container.latest_blake3 = Blake3Hash::parse("b".repeat(64))?;
+        assert!(!source.matches_receipt(&receipt));
+        receipt.container.latest_blake3 = receipt.version.blake3.clone();
+        receipt.version.size += 1;
+        assert!(!source.matches_receipt(&receipt));
         Ok(())
     }
 }

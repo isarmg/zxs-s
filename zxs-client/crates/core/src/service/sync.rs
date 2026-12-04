@@ -334,17 +334,13 @@ impl Workspace {
     }
 
     pub(super) fn require_outside_bundle(&self, path: Option<&LocalPath>) -> Result<()> {
-        let mut path = path.map_or("", LocalPath::as_str);
-        while let Some((parent, name)) = path.rsplit_once('/') {
-            if zip_bundle::zip_stem(name).is_some() {
-                let local = LocalPath::parse(path)?;
-                if has_manifest(&self.layout.path(&local)?)?
-                    && self.db.overlapping_path(&local, None)?.is_none()
-                {
-                    return Err(Error::LocalConflict("路径与本地目录包冲突".into()));
-                }
+        for ancestor in std::iter::successors(path.cloned(), LocalPath::parent) {
+            if zip_bundle::zip_stem(ancestor.name()).is_some()
+                && has_manifest(&self.layout.path(&ancestor)?)?
+                && self.db.overlapping_path(&ancestor, None)?.is_none()
+            {
+                return Err(Error::LocalConflict("路径与本地目录包冲突".into()));
             }
-            path = parent;
         }
         Ok(())
     }

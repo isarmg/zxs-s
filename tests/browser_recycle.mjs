@@ -1612,3 +1612,30 @@ test("a failed preparation keeps its directory and selection for retry", { timeo
   assert.equal(writes, 1);
   assert.equal(await readFile(join(disk, "Photos/image.jpg"), "utf8"), "original");
 });
+
+test("reading another container starts with renumbering disabled", {
+  timeout: 30_000, skip: process.platform !== "linux",
+}, async t => {
+  const { root, browser, entrance } = await startPrepareFixture(t);
+  const page = await browser.newPage();
+  await page.route("**/api", route => {
+    const input = route.request().postDataJSON();
+    assert.equal(input.action, "version_history");
+    return route.fulfill({ json: { container_id: input.container, versions: [2, 3, 4] } });
+  });
+  await page.goto(entrance.href);
+  const panel = page.locator("#prune-panel");
+  await panel.getByText("离线裁剪历史版本", { exact: true }).click();
+  await panel.getByLabel("数据盘目录", { exact: true }).fill(root);
+  const container = panel.getByLabel("盘内容器路径");
+  const read = panel.getByRole("button", { name: "读取版本" });
+  const renumber = panel.getByRole("checkbox", { name: "从 v1 连续编号" });
+  await container.fill("first.txt");
+  await read.click();
+  await renumber.check();
+
+  await container.fill("second.txt");
+  await read.click();
+  await renumber.waitFor();
+  assert.ok(!(await renumber.isChecked()), "renumbering must be chosen for each container");
+});

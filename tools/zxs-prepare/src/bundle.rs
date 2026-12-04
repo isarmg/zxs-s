@@ -1,6 +1,5 @@
 use std::{
-    fs::File,
-    io::{Read, Seek, Write},
+    io::{Seek, Write},
     path::Path,
 };
 
@@ -68,13 +67,11 @@ fn read_manifest(entry: &Entry) -> Result<String> {
     if entry.kind != EntryKind::File {
         return Err(invalid(format!("{} 必须是普通文件", path.display())));
     }
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(MANIFEST_LIMIT + 1).read_to_end(&mut bytes))
-        .map_err(|error| paths::path_error(path, &error))?;
-    if bytes.len() as u64 > MANIFEST_LIMIT {
+    if entry.bytes > MANIFEST_LIMIT {
         return Err(invalid(format!("{} 超过 1 MiB", path.display())));
     }
+    let mut bytes = Vec::new();
+    paths::copy_file(entry, &mut bytes)?;
     String::from_utf8(bytes)
         .map_err(|error| invalid(format!("{} · 清单必须是 UTF-8: {error}", path.display())))
 }
@@ -154,6 +151,29 @@ impl<W: Write + Seek> Bundle<W> {
         if self.entries > 200_000 || self.bytes > 64 * 1024 * 1024 * 1024 {
             return Err(invalid("ZIP 超过客户端默认的 200,000 项或 64 GiB 解压上限"));
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, mem::DropGuard};
+
+    use super::*;
+
+    #[test]
+    fn manifest_changed_after_listing_is_not_used_to_select_members() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("zxs-manifest-{}", crate::identifier(None)?));
+        fs::create_dir(&root)?;
+        let root = DropGuard::new(root, |path| drop(fs::remove_dir_all(path)));
+        let path = root.join(MANIFEST);
+        fs::write(&path, b"*.tmp\n")?;
+        let entries = paths::entries(&root, false)?;
+        let manifest = entries.first().ok_or_else(|| invalid("missing manifest"))?;
+        fs::write(&path, b"*.tmp\nnotes/\n")?;
+        assert!(matches!(read_manifest(manifest), Err(error)
+            if error.to_string().contains(&path.display().to_string())));
+        assert_eq!(fs::read(path)?, b"*.tmp\nnotes/\n");
         Ok(())
     }
 }

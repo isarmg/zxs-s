@@ -150,6 +150,69 @@ fn missing_head_and_symlinked_container_leave_history_in_place() -> Result<()> {
 }
 
 #[test]
+fn prune_rejects_a_same_size_corrupt_retained_payload() -> Result<()> {
+    let fixture = Fixture::new(&[1, 4])?;
+    let retained = fixture.container().join("v000004/文件.txt");
+    fs::set_permissions(&retained, fs::Permissions::from_mode(0o600))?;
+    fs::write(&retained, b"bad!")?;
+    fs::set_permissions(&retained, fs::Permissions::from_mode(0o444))?;
+    let before = inspect(&fixture.0, CONTAINER)?;
+    let noop = prune(&fixture.0, CONTAINER, Some(1), false, Expected::None)?;
+    assert_eq!(noop.removed, [0_u32; 0]);
+    assert_eq!(noop.retained, before.versions);
+    for renumber in [false, true] {
+        let result = prune(
+            &fixture.0,
+            CONTAINER,
+            Some(4),
+            renumber,
+            Expected::Identity(&before.container_id),
+        );
+        assert!(result.is_err());
+        assert!(inspect(&fixture.0, CONTAINER)? == before);
+        assert_eq!(
+            fs::read(fixture.container().join("v000001/文件.txt"))?,
+            1_u32.to_le_bytes()
+        );
+        assert!(!fixture.0.join(".zxs/staging").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_renumber_preparation_removes_only_its_staging() -> Result<()> {
+    let fixture = Fixture::new(&[2, 4])?;
+    let target = Target::open(&fixture.0, CONTAINER)?;
+    let (container, mut versions) = target.history()?;
+    fs::create_dir(&target.staging)?;
+    let unrelated = target.staging.join("other");
+    fs::write(&unrelated, b"pending data")?;
+    let mappings = [
+        Renumbered {
+            old_version: 2,
+            new_version: 1,
+        },
+        Renumbered {
+            old_version: 4,
+            new_version: 2,
+        },
+    ];
+    fs::remove_file(fixture.container().join("v000004/文件.txt"))?;
+    assert!(
+        target
+            .replace(&container, &mut versions, &mappings)
+            .is_err()
+    );
+    assert_eq!(fs::read_dir(&target.staging)?.count(), 1);
+    assert_eq!(fs::read(unrelated)?, b"pending data");
+    assert_eq!(
+        fs::read(fixture.container().join("v000002/文件.txt"))?,
+        2_u32.to_le_bytes()
+    );
+    Ok(())
+}
+
+#[test]
 fn pending_preparation_and_recycle_marker_refuse_prune() -> Result<()> {
     let fixture = Fixture::new(&[1, 2])?;
     let work = fixture.0.join(".zxs/prepare");

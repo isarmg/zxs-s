@@ -120,6 +120,39 @@ fn directories_inside_a_prepared_disk_cannot_be_new_disk_roots() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn unreadable_parent_prepare_record_blocks_nested_initialization() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new()?;
+    let disk = Disk::read(&fixture.0)?;
+    let child = disk.root.join("Album");
+    fs::create_dir(&child)?;
+    let lock = disk.lock()?;
+    fs::create_dir_all(disk.stage().join("Album"))?;
+    paths::write_json(
+        &disk.pending(),
+        &Pending {
+            kind: DiskKind::Data,
+            disk_id: identifier(None)?,
+            originals: vec!["Album".into()],
+            published: vec!["Album".into()],
+            containers: 0,
+        },
+    )?;
+    drop(lock);
+
+    let permissions = disk.work.metadata()?.permissions();
+    fs::set_permissions(&disk.work, fs::Permissions::from_mode(0o000))?;
+    let result = init(&child, DiskKind::Data);
+    fs::set_permissions(&disk.work, permissions)?;
+    assert!(result.is_err());
+    assert!(!child.join(paths::SYSTEM).exists());
+    assert_eq!(resume(&disk.root)?.containers, 0);
+    Ok(())
+}
+
 #[test]
 fn mixed_input_creates_v1_containers_and_client_readable_bundles() -> Result<()> {
     let disk = Fixture::new()?;

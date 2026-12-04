@@ -1653,6 +1653,49 @@ class WorkspaceBehavior(ServerCase):
                                  (cid if tracked else None, tracked))
                 self.assertEqual(local.read_bytes(), payload)
 
+    def test_malformed_history_cannot_claim_a_commit_or_mark_its_target_missing(self):
+        t = self.zxs
+        cid = self.create("/disk1", "tracked.txt", b"first")["container"]["container_id"]
+        detail = f"/containers/{cid}"
+        problem = None
+
+        def rewrite(request, response, body):
+            if not problem or (request.command, request.path, response.status) != ("GET", detail, 200):
+                return True
+            history = json.loads(body)
+            latest = history["container"]["latest_version"]
+            if problem == "missing version":
+                history["versions"] = [entry for entry in history["versions"] if entry["version"] != latest]
+            elif problem == "wrong summary hash":
+                history["container"]["latest_blake3"] = "0" * 64
+            else:
+                next(entry for entry in history["versions"] if entry["version"] == latest)["size"] += 1
+            body = json.dumps(history).encode()
+            request.send_response(200)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(body)))
+            request.end_headers()
+            request.wfile.write(body)
+            return False
+
+        with proxy_requests(t.port, rewrite) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            local = t.b / self.checkout(cid)["local"]
+            payload = b"already published by another client"
+            receipt = self.append(cid, 1, payload)
+            local.write_bytes(payload)
+            for problem in ("missing version", "wrong summary hash", "wrong version size"):
+                with self.subTest(problem=problem):
+                    result = subprocess.run([CLIENT, "--workspace", t.b, "commit", local], env=t.env,
+                                            capture_output=True, encoding="utf-8", timeout=20)
+                    row, = t.cli(t.b, "status")["entries"]
+                    self.assertEqual((row["version"], row["remote_missing"]), (1, False))
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn("历史回执", result.stderr)
+                    self.assertEqual(local.read_bytes(), payload)
+            problem = None
+            self.assertEqual(t.cli(t.b, "commit", local)["data"], receipt)
+
     def test_append_marks_a_recycled_target_only_when_it_is_tracked(self):
         t = self.zxs
         for mode in ("current", "stale", "same-name"):

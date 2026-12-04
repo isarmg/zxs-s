@@ -301,6 +301,7 @@ if (canPrune) {
       pruneForm.hidden = true;
       const expected = await api({ action: "version_history", ...target });
       inspection = { ...target, expected };
+      pruneForm.reset();
       const options = document.createDocumentFragment();
       for (const version of expected.versions) options.append(new Option(`v${version}`, version));
       versionSelect.replaceChildren(options);

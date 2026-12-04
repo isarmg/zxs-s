@@ -68,11 +68,10 @@ impl Workspace {
                 crate::zip_bundle::require_bundle_suffix(current.name.as_str())?;
             }
             let id = &current.container_id;
-            let latest = job
-                .remote
-                .detail(id)
-                .and_then(|detail| detail.select_version(None));
-            let (container, version) = self.record_unavailable(&job, id, latest)?;
+            let detail = self.record_unavailable(&job, id, job.remote.detail(id))?;
+            let (container, version) = detail
+                .select_version(None)
+                .map_err(|_| invalid("服务器返回的历史回执缺少最新版本"))?;
             if matches!(target, Target::Existing(_)) {
                 confirmation(&current, &container)?;
             }
@@ -86,7 +85,11 @@ impl Workspace {
                 ));
             }
             job.check_source()?;
-            return self.record_commit(job, Commit { container, version });
+            let receipt = Commit { container, version };
+            if !job.contents.file.matches_receipt(&receipt) {
+                return Err(invalid("服务器返回的历史回执与提交内容不一致"));
+            }
+            return self.record_commit(job, receipt);
         }
         if matches!(request.on_conflict, ConflictChoice::Append) {
             let sent = self.send(&mut job, &Target::Existing(&current));

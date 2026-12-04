@@ -210,6 +210,33 @@ test("a saved draft keeps its success receipt when the follow-up browse fails", 
   await submit.waitFor({ state: "detached" });
 });
 
+for (const [action, receipt] of [["commit", "已提交 v1。"], ["commit_directory", "已提交 1 项。"]]) {
+  test(`${action} keeps its confirmed receipt when the following file list needs a new password`, { timeout: 30_000 }, async t => {
+    const fixture = await startFixture(t);
+    const { page, submit, name } = await openDraft(fixture);
+    const button = name => page.getByRole("button", { name, exact: true });
+    const requests = observeApi(page);
+    const { response, release } = await holdApiResponse(page, request => request.action === action);
+    try {
+      await (action === "commit" ? submit : button("提交当前目录")).click();
+      assert.equal(await response, 200);
+      assert.equal(await readFile(join(fixture.data, fixture.folder, name, "v000001", name), "utf8"), "local draft");
+      await button("文件").click();
+      await button("disk0").click();
+      await button("资料").click();
+      await button(name).waitFor();
+      await fixture.restart("new-fixture-password");
+      release();
+      await page.getByRole("dialog").getByRole("heading", { name: "连接服务器" }).waitFor();
+      await page.locator("#notice").getByText(receipt, { exact: true }).waitFor({ timeout: 2_000 });
+      assert.equal(requests(action).length, 1);
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: "wait" });
+    }
+  });
+}
+
 for (const [outage, title] of [
   [false, "a delayed single-file submission leaves an unrelated paginated history open"],
   [true, "an unrelated list outage cannot reset pagination after a single-file submission"],
@@ -4957,6 +4984,19 @@ test("refresh removes obsolete ignore warnings but retains warnings for other fo
   await rm(join(mirror, folder, ".zxsignore"));
   await button("刷新").click();
   await first.waitFor({ state: "hidden" });
+  assert.ok(await second.isVisible());
+
+  await button("文件").click();
+  await row("disk0").click();
+  await row("资料").click();
+  const scoped = page.waitForResponse(reply => reply.url().endsWith("/api") && reply.request().postDataJSON().action === "sync");
+  await button("同步此目录").click();
+  assert.deepEqual((await (await scoped).json()).bundle_warnings, []);
+  await page.locator("#sync:not([aria-busy])").waitFor();
+  await button("工作区").click();
+  await row("disk0").click();
+  await row("资料").click();
+  await button("提交当前目录").waitFor();
   assert.ok(await second.isVisible());
 });
 

@@ -67,15 +67,14 @@ async function update(app, action, args, shouldRefresh = () => true, refreshMiss
     }
     if (origin === target) throw error;
   });
-  const acknowledged = result && origin === target &&
-    ["recycle", "restore", "purge", "move_file", "move_folder", "delete_folder"].includes(action);
-  if (origin === target && !result?.password_rejected &&
+  if (origin !== target) return;
+  if (!result?.password_rejected &&
       (action !== "checkout" || app.state.view === "workspace") && shouldRefresh(result)) {
     const keepCurrentRead = action === "checkout" || action === "commit_directory" ||
       (action === "move_folder" && app.state.view === "files");
     await (keepCurrentRead ? app.loadAfterFolderChange() : app.load(false, null));
   }
-  return origin === target || (acknowledged && target?.recoveredFrom === origin) ? result : undefined;
+  return origin === target || target?.recoveredFrom === origin ? result : undefined;
 }
 
 export function recoverAfterReport(result, origin = target) {

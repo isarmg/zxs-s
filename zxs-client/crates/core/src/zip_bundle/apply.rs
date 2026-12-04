@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs,
-    io::ErrorKind,
+    io::{self, ErrorKind},
     path::Path,
 };
 
@@ -69,7 +69,7 @@ pub fn plan_retirement(
             },
         );
     }
-    if fs::read_dir(root)?.count() + entry_count(root, directories.iter())? != expected {
+    if count_entries(fs::read_dir(root)?)? + entry_count(root, directories.iter())? != expected {
         return Err(collision(root));
     }
     directories.sort_unstable_by_key(|path| std::cmp::Reverse(path.depth()));
@@ -312,8 +312,14 @@ fn require_removable_tree(root: &Path, removed: &LocalPath, removal: &Removal) -
 }
 
 fn entry_count<'a>(root: &Path, dirs: impl Iterator<Item = &'a LocalPath>) -> Result<usize> {
-    dirs.map(|dir| Ok(fs::read_dir(checked_join(root, dir)?)?.count()))
+    dirs.map(|dir| count_entries(fs::read_dir(checked_join(root, dir)?)?))
         .sum()
+}
+
+pub(super) fn count_entries(
+    mut entries: impl Iterator<Item = io::Result<fs::DirEntry>>,
+) -> Result<usize> {
+    Ok(entries.try_fold(0, |count, entry| entry.map(|_| count + 1))?)
 }
 
 fn collision(path: &Path) -> Error {

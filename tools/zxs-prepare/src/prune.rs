@@ -1,6 +1,7 @@
 use std::{
     fs::{self, File},
     io,
+    mem::DropGuard,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -110,7 +111,11 @@ pub fn prune(
         cleanup_pending: None,
     };
     let consecutive = 1..=u32::try_from(kept.len())?;
-    if renumber && report.retained.iter().copied().ne(consecutive.clone()) {
+    let renumber = renumber && report.retained.iter().copied().ne(consecutive.clone());
+    if renumber || !report.removed.is_empty() {
+        target.verify_retained(kept)?;
+    }
+    if renumber {
         let mappings = consecutive
             .zip(&report.retained)
             .map(|(new_version, &old_version)| Renumbered {
@@ -205,6 +210,26 @@ impl Target {
         Ok((metadata, versions))
     }
 
+    fn verify_retained(&self, versions: &[VersionMeta]) -> Result<()> {
+        for version in versions {
+            let payload = self
+                .container
+                .join(version_name(version.number))
+                .join(&version.name_at_commit);
+            let mut hasher = blake3::Hasher::new();
+            hasher
+                .update_reader(paths::open_plain(&payload)?)
+                .map_err(|error| paths::path_error(&payload, &error))?;
+            if hasher.finalize().to_hex().as_str() != version.blake3 {
+                return Err(invalid(format!(
+                    "保留版本原件 BLAKE3 校验失败 {}",
+                    payload.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn retire(&self, numbers: &[u32]) -> Result<Option<PathBuf>> {
         let retired = self.new_stage()?;
         for &number in numbers {
@@ -222,7 +247,7 @@ impl Target {
         versions: &mut [VersionMeta],
         mappings: &[Renumbered],
     ) -> Result<Option<PathBuf>> {
-        let replacement = self.new_stage()?;
+        let replacement = DropGuard::new(self.new_stage()?, |path| drop(self.clean_stage(path)));
         for (version, item) in versions.iter_mut().zip(mappings) {
             let source = self.container.join(version_name(item.old_version));
             let destination = replacement.join(version_name(item.new_version));
@@ -237,6 +262,8 @@ impl Target {
         paths::write_json(&replacement.join(SYSTEM), container)?;
         paths::sync_dir(&replacement)?;
         paths::sync_dir(&self.staging)?;
+        // The stage may contain the original from this point on.
+        let replacement = DropGuard::dismiss(replacement);
         // The complete replacement and original swap paths in a single namespace operation.
         renameat_with(
             CWD,
@@ -274,7 +301,7 @@ impl Target {
     fn clean_stage(&self, stage: PathBuf) -> Option<PathBuf> {
         if let Err(error) = fs::remove_dir_all(&stage).and_then(|()| paths::sync_dir(&self.staging))
         {
-            eprintln!("裁剪已完成，暂存清理延后 {} · {error}", stage.display());
+            eprintln!("暂存清理延后 {} · {error}", stage.display());
             return Some(stage);
         }
         None
@@ -307,19 +334,15 @@ fn validate_version(path: &Path, number: u32) -> Result<VersionMeta> {
 }
 
 fn same_disk_directory(disk: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
-    let path = directory(parent, name)?;
+    let child = paths::exact_child(parent, name, name)?;
+    let path = child.path();
+    if paths::kind(&child.metadata()?) != EntryKind::Directory {
+        return Err(invalid(format!("应为普通目录 {}", path.display())));
+    }
     if !zxs_fs::same_volume(disk, &path)? {
         return Err(invalid(format!("目录跨越了所选数据盘 {}", path.display())));
     }
     Ok(path)
-}
-
-fn directory(parent: &Path, name: &str) -> Result<PathBuf> {
-    let child = paths::exact_child(parent, name, name)?;
-    if paths::kind(&child.metadata()?) != EntryKind::Directory {
-        return Err(invalid(format!("应为普通目录 {}", child.path().display())));
-    }
-    Ok(child.path())
 }
 
 fn read_text(path: &Path) -> Result<String> {
