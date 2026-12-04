@@ -5,7 +5,7 @@ use crate::{
     store::StageGuard,
 };
 
-use super::{DiskKind, Store, copy_tree, entry_exists, rename_into};
+use super::{DiskKind, Store, copy_tree_contents, entry_exists, rename_into};
 
 impl Store {
     pub fn require_vacant_target(&self, to: &FolderPath) -> Result<()> {
@@ -17,19 +17,19 @@ impl Store {
         Ok(())
     }
 
-    pub fn copy_for_move(
+    pub fn copy_for_move<'stage>(
         &self,
         FolderMove { from, to }: &FolderMove,
         tx: &TxId,
-        stage: &mut Option<StageGuard>,
-    ) -> Result<PathBuf> {
+        stage: &'stage mut Option<StageGuard>,
+    ) -> Result<&'stage Path> {
         let destination = self.paths.data_disk(to)?;
         let source_disk = self.paths.data_disk(from)?;
         self.require_disk(DiskKind::Data, &source_disk)?;
-        *stage = Some(self.stage(DiskKind::Data, &destination, tx)?);
-        let source = self.paths.folder(from);
-        let target = self.paths.staged_tree(&destination, tx);
-        copy_tree(&source, &target)?;
+        let target = &stage
+            .insert(self.stage(DiskKind::Data, &destination, tx)?)
+            .path;
+        copy_tree_contents(&self.paths.folder(from), target)?;
         Ok(target)
     }
 }

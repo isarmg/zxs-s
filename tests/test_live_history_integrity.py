@@ -9,6 +9,32 @@ from smoke import SERVER
 
 
 class LiveHistoryIntegrity(ServerCase):
+    def test_verify_reports_extra_entries_inside_live_and_archived_versions(self):
+        t = self.zxs
+        container = self.create("/disk1", "note.txt", b"original")["container"]
+        archive = self.create("/disk2", "archived.txt", b"archived")["container"]
+        entry, _ = t.http("DELETE", f"/containers/{archive['container_id']}", 200)
+        t.stop()
+        self.assertIn("Verified 2 versions", t.offline("verify"))
+
+        extra_file = t.path(container) / "v000001/Thumbs.db"
+        extra_file.write_bytes(b"thumbnail data")
+        extra_dir = t.archived(entry) / "archived.txt/v000001/extra"
+        extra_dir.mkdir()
+        result = subprocess.run([SERVER, "--data-dir", t.data, "verify"], env=t.env,
+                                capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        for path in (extra_file, extra_dir):
+            self.assertIn(f"unexpected entry in version directory: {path}", result.stderr)
+        self.assertEqual(extra_file.read_bytes(), b"thumbnail data")
+        self.assertTrue(extra_dir.is_dir())
+
+        t.start()
+        t.login_session()
+        payload = f"/containers/{container['container_id']}/versions/1/payload"
+        self.assertEqual(t.http("GET", payload, 200)[0], b"original")
+        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [entry])
+
     def test_verify_checks_live_and_archive_identities_in_separate_namespaces(self):
         t = self.zxs
         container = self.create("/disk1", "note.txt", b"original")["container"]

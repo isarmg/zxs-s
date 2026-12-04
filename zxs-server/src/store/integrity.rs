@@ -1,7 +1,11 @@
-use std::{fs::File, io::Read, path::Path};
+use std::{
+    fs::{self, File},
+    io::Read,
+    path::Path,
+};
 
 use crate::domain::{
-    ArchivedContainer, BUFFER, ContainerId, ContainerMeta, Detail, Error, Result, Version,
+    ArchivedContainer, BUFFER, ContainerId, ContainerMeta, Detail, Error, Result, Version, invalid,
     update_hash,
 };
 
@@ -14,6 +18,18 @@ impl Store {
     pub fn verify_versions(path: &Path) -> Result<(ContainerId, usize)> {
         let meta = container_meta(path)?;
         let versions = read_version_files(path)?;
+        for version in &versions {
+            for entry in fs::read_dir(Layout::version(path, version.number))? {
+                let entry = entry?;
+                let name = entry.file_name();
+                if name != ".zxs" && name != version.name_at_commit.as_str() {
+                    return Err(invalid(format!(
+                        "unexpected entry in version directory: {}",
+                        entry.path().display()
+                    )));
+                }
+            }
+        }
         verify_payloads(path, &versions)?;
         Ok((meta.id, versions.len()))
     }

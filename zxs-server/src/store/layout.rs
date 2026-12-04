@@ -112,9 +112,6 @@ impl Layout {
     pub fn container(&self, container: &Container) -> PathBuf {
         self.container_at(&container.folder, &container.name)
     }
-    pub fn staged_tree(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
-        self.stage(DiskKind::Data, disk, tx).join("tree")
-    }
     pub fn recycled_entry(&self, entry: &Recycled) -> PathBuf {
         let recycle = &entry.recycle;
         self.disk_root(DiskKind::Recycle, &entry.recycle_disk)

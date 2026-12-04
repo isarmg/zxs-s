@@ -1,4 +1,4 @@
-use super::{Layout, Store, copy_tree, rename_into};
+use super::{Layout, Store, copy_tree, copy_tree_contents, rename_into};
 use crate::{
     domain::{
         Blake3Hash, Change, Commit, Container, ContainerId, Error, FileName, FolderPath,
@@ -345,7 +345,13 @@ fn cross_disk_move_rejects_a_corrupt_historical_payload_in_the_staged_copy() -> 
     let version = &expected.versions[0];
     let op = tx(8)?;
     let mut stage = None;
-    let staged = store.copy_for_move(&movement, &op, &mut stage)?;
+    let staged = store.copy_for_move(&movement, &op, &mut stage)?.to_owned();
+    assert_eq!(
+        staged,
+        store
+            .paths
+            .stage(DiskKind::Data, &target.folder.disk()?, &op)
+    );
     // Alter only the destination after copy and keep its recorded size and permissions.
     let affected = Layout::payload(&staged, version);
     fs::remove_file(&affected)?;
@@ -378,14 +384,24 @@ fn cross_disk_move_publishes_target_before_detaching_and_crash_keeps_both() -> R
     let expected = boot(&store)?.detail(&source.id)?;
     let op = tx(8)?;
     let target_stage = store.stage(DiskKind::Data, &target.folder.disk()?, &op)?;
-    let staged = store.paths.staged_tree(&target.folder.disk()?, &op);
-    copy_tree(&store.paths.container(&source), &staged)?;
-    Store::prepare_copy(&staged, &expected, &target.id)?;
+    copy_tree_contents(&store.paths.container(&source), &target_stage.path)?;
+    Store::prepare_copy(&target_stage.path, &expected, &target.id)?;
     let change = Change::MoveContainer {
         previous: source.clone(),
         container: target.clone(),
         staged: true,
     };
+    let destination = store.paths.container(&target);
+    fs::create_dir(&destination)?;
+    assert!(matches!(store.apply(&op, &change), Err(Error::Conflict(_))));
+    assert!(fs::read_dir(&destination)?.next().is_none());
+    assert_eq!(
+        Store::verify_versions(&store.paths.container(&source))?,
+        (source.id.clone(), 2)
+    );
+    assert!(target_stage.path.is_dir());
+    fs::remove_dir(destination)?;
+
     // Make the source detach fail *after* target publication using an existing nonempty temporary directory.
     let retired = store
         .paths

@@ -149,6 +149,7 @@ class ContainerPublication(ServerCase):
         move = {"from": f"{source}/{name}", "to": f"{target}/{name}"}
         with self.crash_after_sync(destination, "POST", f"/containers/{cid}/move", move):
             self.assertFalse((t.data / ".zxs/inflight").exists())
+            self.assertEqual(list((t.data / "disk2/.zxs/staging").iterdir()), [])
             self.assertEqual(json.loads((live / ".zxs").read_bytes())["container_id"], cid)
             new_id = json.loads((destination / name / ".zxs").read_bytes())["container_id"]
             self.assertNotEqual(new_id, cid)
@@ -178,6 +179,23 @@ class ContainerPublication(ServerCase):
         self.assertNotEqual(saved["container_id"], cid)
         self.assert_history(saved["container_id"], name, versions)
         self.assert_history(cid, name, versions)
+
+    def test_interrupted_restore_recovers_archive_and_published_copy(self):
+        t = self.zxs
+        cid, versions = self.history_file("/disk1/original", "notes")
+        entry, _ = t.http("DELETE", f"/containers/{cid}?expected_version=2", 200)
+        rid = entry["recycle"]["recycle_id"]
+        target = "/disk2/destination"
+        t.make_folders(target)
+        destination = t.data / target.lstrip("/")
+        with self.crash_after_sync(destination, "POST", f"/recycle/{rid}/restore", {"folder": target}):
+            self.assertTrue((t.archived(entry) / "notes").is_dir())
+            self.assertEqual(list((t.data / "disk2/.zxs/staging").iterdir()), [])
+            restored = json.loads((destination / "notes/.zxs").read_bytes())["container_id"]
+            self.assertNotEqual(restored, cid)
+
+        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [entry])
+        self.assert_history(restored, "notes", versions)
 
     def test_interrupted_prune_keeps_remaining_versions_until_explicit_retry(self):
         t = self.zxs

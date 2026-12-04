@@ -15,7 +15,7 @@ use crate::{
 };
 
 use super::{
-    Layout, Store, copy_tree,
+    Layout, Store, copy_tree, copy_tree_contents,
     moving::{publish_then_retire, retire},
     read_json, require_container,
 };
@@ -167,7 +167,7 @@ impl Store {
             read_version_files(&source).map_err(|_| Error::IncompleteHistory(batch.clone()))?;
         let head = versions.last().ok_or(Error::Recovery)?;
         require_archive_summary(entry, &batch, &source, head)?;
-        copy_tree(&source, copied)?;
+        copy_tree_contents(&source, copied)?;
         finish_copy(copied, &entry.container, &versions, |_| Some(c.metadata()))
     }
 
@@ -180,7 +180,7 @@ impl Store {
         let destination = container.folder.child(&container.name)?;
         let disk = self.paths.data_disk(&destination)?;
         publish_then_retire(
-            &self.paths.staged_tree(&disk, tx),
+            &self.paths.stage(DiskKind::Data, &disk, tx),
             &self.paths.folder(&destination),
             &self.paths.recycled_entry(entry),
             self.paths.stage(DiskKind::Recycle, &entry.recycle_disk, tx),

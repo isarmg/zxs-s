@@ -122,7 +122,7 @@ impl State {
             .store
             .copy_for_move(movement, &tx_id, &mut stage)
             .and_then(|copied| {
-                Store::prepare_copy(&copied, &self.indexed_history(&previous)?, &container.id)
+                Store::prepare_copy(copied, &self.indexed_history(&previous)?, &container.id)
             })
             .map_err(|error| match error {
                 Error::Io(cause)
@@ -222,11 +222,9 @@ impl State {
             .store
             .stage(DiskKind::Data, &disk, &tx_id)
             .and_then(|stage| {
-                let versions = self.store.prepare_restore(
-                    &entry,
-                    &self.store.paths.staged_tree(&disk, &tx_id),
-                    &container,
-                )?;
+                let versions = self
+                    .store
+                    .prepare_restore(&entry, &stage.path, &container)?;
                 Ok((stage, versions))
             })
             .or_else(|error| {

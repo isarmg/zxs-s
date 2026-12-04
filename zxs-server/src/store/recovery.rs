@@ -169,7 +169,7 @@ impl Store {
             let source_disk = self.paths.data_disk(&from)?;
             let target_disk = self.paths.data_disk(&to)?;
             return moving::publish_then_retire(
-                &self.paths.staged_tree(&target_disk, tx),
+                &self.paths.stage(DiskKind::Data, &target_disk, tx),
                 &self.paths.folder(&to),
                 &self.paths.folder(&from),
                 self.paths.stage(DiskKind::Data, &source_disk, tx),
@@ -200,9 +200,13 @@ fn require_container(path: &Path, id: &ContainerId) -> Result<ContainerMeta> {
     Ok(container)
 }
 
-// Flush the copied subtree; the staging parent is synced when the tree is published.
 fn copy_tree(source: &Path, target: &Path) -> Result<()> {
     fs::create_dir(target)?;
+    copy_tree_contents(source, target)
+}
+
+// The caller owns the empty target directory. The staging parent is synced when it is published.
+fn copy_tree_contents(source: &Path, target: &Path) -> Result<()> {
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let original = entry.path();
