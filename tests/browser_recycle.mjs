@@ -1550,7 +1550,7 @@ test("Windows preparation accepts a path copied from File Explorer", { timeout: 
 
 test("preparation uses the mount and ZIP selection shown in the confirmation", { timeout: 30_000 }, async t => {
   const { root, browser, entrance } = await startPrepareFixture(t);
-  const disk = join(root, "source+disk"); // A native directory can need a separate logical mount name.
+  const disk = join(root, "source-é-disk"); // ZXS mount names exclude accented Latin letters.
   await mkdir(join(disk, "Docs"), { recursive: true });
   await writeFile(join(disk, ".ZXSIGNORE"), "ordinary file");
   await writeFile(join(disk, "Docs/.zxsignore"), "manifest");
