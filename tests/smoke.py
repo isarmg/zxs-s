@@ -357,7 +357,7 @@ def physical_namespace(t):
     assert kana["container"]["name"] == "が・資料 (1).txt"
     assert t.path(kana["container"]).is_dir()
     for rejected in ["か\u3099.txt", "é.txt", "Ａ.txt", "😀.txt", " .txt", "aux .tmp",
-                     "hidden\u200b", "path/name", "path\\name", "a+b", "界" * 85 + "a"]:
+                     "hidden\u200b", "path/name", "path\\name", "conin$", "界" * 85 + "a"]:
         assert create("/disk1/Case/Docs", rejected, 400)["code"] == "invalid_name", rejected
 
     cid = original["container"]["container_id"]
@@ -435,17 +435,26 @@ def bundles(t):
     (project / "private.local").write_text("not uploaded")
     (project / "big.bin").write_bytes(b"x" * (4 * 1024 * 1024 + 1))
     (project / "empty").mkdir()
+    symbols_dir = "symbols+[%]"
+    symbols_file = "a !#$%&'()+,-.;=@[]^_`{}~b.txt"
+    symbols = f"{symbols_dir}/{symbols_file}"
+    (project / symbols_dir).mkdir()
+    (project / symbols).write_bytes(b"portable punctuation")
     first = t.cli(t.a, "commit", project)["data"]
     cid = first["container"]["container_id"]
     stored = t.path(first["container"]) / "v000001/project.zip"
     with zipfile.ZipFile(stored) as archive:
-        assert archive.namelist() == [".zxsignore", ".gitignore", "big.bin", "empty/", "source.txt"]
+        assert archive.namelist() == [".zxsignore", ".gitignore", "big.bin", "empty/", "source.txt",
+                                      f"{symbols_dir}/", symbols]
+        assert archive.read(symbols) == b"portable punctuation"
         assert all(info.date_time == (1980, 1, 1, 0, 0, 0) for info in archive.infolist())
         assert archive.testzip() is None
     same = t.cli(t.a, "commit", project)["data"]
     assert first["version"]["blake3"] == same["version"]["blake3"]
     t.cli(t.b, "checkout", cid, "--to", "project.zip")
     local = t.b / "project.zip"
+    assert [entry.name for entry in (local / symbols_dir).iterdir()] == [symbols_file]
+    assert (local / symbols).read_bytes() == b"portable punctuation"
     (local / "private.local").write_text("keep local")
     status = next(row for row in t.cli(t.b, "status")["entries"] if row["path"] == "project.zip")
     assert status["state"] == "clean" and status["bundle"] is True

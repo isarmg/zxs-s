@@ -570,19 +570,24 @@ class ServerBehavior(ServerCase):
 
     def test_append_and_rebuild_preserve_tags_and_case_distinct_names(self):
         t = self.zxs
-        folder = "/disk1/Docs/Projects"
-        first = self.create(folder, "note.txt", b"first", tags=("kept",))
+        folder = "/disk1/Docs & Notes/Projects+1,2"
+        name = "note#%+,.txt"
+        first = self.create(folder, name, b"first", tags=("kept",))
         cid = first["container"]["container_id"]
         latest = self.append(cid, 1, b"second")
         self.assertEqual(self.listing(folder=folder, tag="kept")["containers"], [latest["container"]])
-        distinct = self.create(folder, "NOTE.TXT", b"separate file")["container"]
+        distinct = self.create(folder, name.upper(), b"separate file")["container"]
 
         t.stop()
         t.start()
         t.login_session()
         self.assertEqual(self.listing(folder=folder, tag="kept")["containers"], [latest["container"]])
-        self.assertCountEqual(self.listing(folder=folder)["containers"], [latest["container"], distinct])
+        self.assertCountEqual(self.listing(folder=folder, q="#%+,")["containers"],
+                              [latest["container"], distinct])
         self.assertEqual(self.detail(cid)["versions"], [first["version"], latest["version"]])
+        found, reply = t.http("GET", f"/containers/{cid}/versions/2/payload", 200)
+        self.assertEqual(found, b"second")
+        self.assertTrue(unquote(reply["Content-Disposition"]).endswith(name))
 
     def test_container_conflicts_report_the_stored_path(self):
         t = self.zxs

@@ -1,11 +1,14 @@
 use super::{Error, Result};
 
-// Tags use the same alphabet. Filesystem-specific rules only apply to path components.
 pub(super) fn validate_tag(value: &str) -> Result<()> {
+    validate_characters(value, "")
+}
+
+fn validate_characters(value: &str, extra_symbols: &str) -> Result<()> {
     for c in value.chars() {
         let ascii = c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')');
         let kana = matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヺ' | '々' | 'ー' | '・');
-        if !(ascii || kana || matches!(c, '\u{4E00}'..='\u{9FFF}')) {
+        if !(ascii || kana || matches!(c, '\u{4E00}'..='\u{9FFF}') || extra_symbols.contains(c)) {
             return Err(Error::InvalidName(format!(
                 "名称含不支持的字符 U+{:04X}",
                 u32::from(c)
@@ -26,13 +29,13 @@ pub(super) fn validate_component(value: &str) -> Result<()> {
             "名称首尾不能有空格，末尾不能有句点".into(),
         ));
     }
-    validate_tag(value)?;
+    validate_characters(value, "!#$%&'+,;=@[]^`{}~")?;
     let stem = value
         .split('.')
         .next()
         .unwrap_or_default()
         .trim_end_matches(' ');
-    let device = ["CON", "PRN", "AUX", "NUL"]
+    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
         .iter()
         .any(|n| stem.eq_ignore_ascii_case(n))
         || stem.as_bytes().split_last().is_some_and(|(digit, prefix)| {
@@ -53,6 +56,7 @@ mod tests {
     fn accepts_only_the_specified_letters_symbols_and_endpoints() {
         for name in [
             "A-z_09 (1).txt",
+            "a !#$%&'()+,-.;=@[]^_`{}~b.txt",
             "一鿿",
             "ぁゖァヺ",
             "資料々・カレー",
@@ -72,6 +76,13 @@ mod tests {
             "a.",
             "a/b",
             "a\\b",
+            "a<b",
+            "a>b",
+            "a:b",
+            "a\"b",
+            "a|b",
+            "a?b",
+            "a*b",
             "a\0",
             "a\n",
             "a\u{7F}",
@@ -88,9 +99,6 @@ mod tests {
             "\u{30A0}",
             "\u{30FD}",
             "，",
-            "x+y",
-            "a#b",
-            "[1]",
             ".ZxS",
         ] {
             assert!(validate_component(name).is_err(), "{name:?}");
@@ -101,7 +109,7 @@ mod tests {
     fn checks_encoded_length_and_windows_device_stems() {
         assert!(validate_component(&"界".repeat(85)).is_ok());
         assert!(validate_component(&format!("{}a", "界".repeat(85))).is_err());
-        for stem in ["con", "PrN", "AUX", "NuL"] {
+        for stem in ["con", "PrN", "AUX", "NuL", "conin$", "CONOUT$"] {
             for suffix in ["", ".txt", " .txt", ".a.b"] {
                 assert!(validate_component(&format!("{stem}{suffix}")).is_err());
             }
@@ -112,6 +120,7 @@ mod tests {
             }
         }
         assert!(validate_tag(" AUX ").is_ok());
+        assert!(validate_tag("a,b+c").is_err());
         assert!(validate_tag("タグ😀").is_err());
     }
 }
