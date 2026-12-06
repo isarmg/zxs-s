@@ -45,7 +45,7 @@ pub(super) fn restoration_baseline(
 }
 
 impl Workspace {
-    pub(super) fn check_install_target(
+    pub(super) fn check_destination_occupancy(
         &self,
         request: &CheckoutRequest,
         target: &Selection<'_>,
@@ -69,7 +69,7 @@ impl Workspace {
         Ok((source, permit_untracked))
     }
 
-    pub(super) fn prepare_install(
+    pub(super) fn plan_install(
         &self,
         request: &CheckoutRequest,
         target: Selection<'_>,
@@ -85,7 +85,8 @@ impl Workspace {
             zip_bundle::require_bundle_suffix(target.container.name.as_str())?;
         }
         let path = self.layout.path(&local)?;
-        let (source, permit_untracked) = self.check_install_target(request, &target, &path)?;
+        let (source, permit_untracked) =
+            self.check_destination_occupancy(request, &target, &path)?;
         let saved_mirror = target.interrupted.as_ref().and_then(|entry| entry.mirrored);
         let mirrored = match saved_mirror.or(prior.map(|track| track.mirrored)) {
             Some(mirrored) => mirrored,

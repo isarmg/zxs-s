@@ -159,7 +159,7 @@ impl Workspace {
             )?),
         };
         if let Some(error) = conflict {
-            return self.handle_conflict(job, request, &target, Some(error), true);
+            return self.handle_conflict(job, request, &target, conflict::Source::Preflight(error));
         }
         if !save_as
             && matches!(
@@ -167,7 +167,7 @@ impl Workspace {
                 Some(CommitTarget::SameName { .. })
             )
         {
-            return self.handle_conflict(job, request, &target, None, false);
+            return self.handle_conflict(job, request, &target, conflict::Source::NameConfirmation);
         }
         if let Target::New(new) = &target {
             crate::domain::validate_tags(&new.tags)?;
@@ -188,7 +188,7 @@ impl Workspace {
                         )
                 ) =>
             {
-                self.handle_conflict(job, request, &target, Some(error), false)
+                self.handle_conflict(job, request, &target, conflict::Source::Upload(error))
             }
             Ok(commit) => self.record_commit(job, commit),
             Err(error) => Err(error),

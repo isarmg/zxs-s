@@ -224,14 +224,6 @@ fn checked(response: Response<Body>) -> Result<Response<Body>> {
 }
 
 fn remote_error(response: Response<Body>) -> Error {
-    let (status, message, reason) = response_failure(response);
-    match (status, reason) {
-        (409, Some(reason)) => Error::RemoteConflict { reason, message },
-        _ => Error::Remote { status, message },
-    }
-}
-
-fn response_failure(response: Response<Body>) -> (u16, String, Option<ConflictReason>) {
     #[derive(serde::Deserialize)]
     struct RemoteMessage {
         message: String,
@@ -242,15 +234,17 @@ fn response_failure(response: Response<Body>) -> (u16, String, Option<ConflictRe
         .into_body()
         .into_with_config()
         .limit(METADATA_LIMIT as u64);
-    let Ok(failure) = serde_json::from_reader::<_, RemoteMessage>(BufReader::new(body.reader()))
-    else {
-        let fallback = status.canonical_reason().unwrap_or("request failed");
-        return (status.as_u16(), fallback.to_owned(), None);
-    };
-    let reason = failure
-        .reason
-        .and_then(|reason| serde_json::from_value(reason.into()).ok());
-    (status.as_u16(), failure.message, reason)
+    let RemoteMessage { message, reason } = serde_json::from_reader(BufReader::new(body.reader()))
+        .unwrap_or_else(|_| RemoteMessage {
+            message: status.canonical_reason().unwrap_or("request failed").into(),
+            reason: None,
+        });
+    let reason =
+        reason.and_then(|reason| serde_json::from_value::<ConflictReason>(reason.into()).ok());
+    match (status.as_u16(), reason) {
+        (409, Some(reason)) => Error::RemoteConflict { reason, message },
+        (status, _) => Error::Remote { status, message },
+    }
 }
 
 fn decode<T: DeserializeOwned>(response: Response<Body>) -> Result<T> {

@@ -7,9 +7,8 @@ use tiny_http::Request;
 use zxs_core::{Result, invalid, random_hex};
 
 pub struct Access {
-    name: String,
     entrance: Mutex<Option<String>>,
-    session: String,
+    cookie: String,
 }
 
 #[derive(Deserialize)]
@@ -23,9 +22,8 @@ impl Access {
         let token = random_hex::<32>()?;
         Ok((
             Self {
-                name: format!("zxs_{port}"),
                 entrance: Mutex::new(Some(token.clone())),
-                session: random_hex::<32>()?,
+                cookie: format!("zxs_{port}={}", random_hex::<32>()?),
             },
             token,
         ))
@@ -41,18 +39,12 @@ impl Access {
             return Err(http_error(401, "access URL is invalid or already used"));
         }
         *entrance = None;
-        let cookie = format!(
-            "{}={}; Path=/; HttpOnly; SameSite=Strict",
-            self.name, self.session
-        );
-        Ok(json_response(&json!({ "ok": true })).with_header(header("Set-Cookie", &cookie)?))
+        let set_cookie = format!("{}; Path=/; HttpOnly; SameSite=Strict", self.cookie);
+        Ok(json_response(&json!({ "ok": true })).with_header(header("Set-Cookie", &set_cookie)?))
     }
 
     pub fn valid(&self, request: &Request) -> bool {
         read_header(request, "cookie")
-            .into_iter()
-            .flat_map(|header| header.split(';'))
-            .filter_map(|pair| pair.trim().split_once('='))
-            .any(|(name, value)| name == self.name && value == self.session)
+            .is_some_and(|header| header.split(';').any(|pair| pair.trim() == self.cookie))
     }
 }

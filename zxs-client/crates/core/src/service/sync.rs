@@ -119,7 +119,7 @@ impl Workspace {
                 });
             }
         }
-        self.sync_pending(pending, |entry, track| update(entry, track, &mut report))?;
+        self.apply_blockers_first(pending, |entry, track| update(entry, track, &mut report))?;
         if include_bundle_warnings {
             self.sync_warnings(".", BTreeSet::new(), &mut report);
         }
@@ -176,7 +176,7 @@ impl Workspace {
             true
         };
         let mut failed = BTreeSet::new();
-        self.sync_pending(deferred, |entry, ()| {
+        self.apply_blockers_first(deferred, |entry, ()| {
             if let Some(local) = blocked.remove(&entry.folder)
                 && !retry_folder(local, &mut report)
             {
@@ -276,27 +276,28 @@ impl Workspace {
         Ok(deferred)
     }
 
-    fn sync_pending<T>(
+    // A tracked file can block another item's destination or one of its parent directories.
+    fn apply_blockers_first<T>(
         &self,
         mut pending: Pending<T>,
         mut apply: impl FnMut(&Container, T),
     ) -> Result<()> {
-        while let Some((_, mut entry)) = pending.pop_first() {
+        while let Some((_, (mut container, mut context))) = pending.pop_first() {
             let mut chain = Vec::new();
             while !pending.is_empty() {
-                let container = &entry.0;
-                let next =
-                    std::iter::successors(Some(self.destination(container)?), LocalPath::parent)
-                        .find_map(|path| {
-                            self.db.occupant(&path, &container.container_id).transpose()
-                        })
-                        .transpose()?
-                        .and_then(|id| pending.remove(&id));
-                let Some(next) = next else { break };
-                chain.push(entry);
-                entry = next;
+                let destination = self.destination(&container)?;
+                let mut blocker = None;
+                for path in std::iter::successors(Some(destination), LocalPath::parent) {
+                    if let Some(id) = self.db.occupant(&path, &container.container_id)? {
+                        blocker = pending.remove(&id);
+                        break;
+                    }
+                }
+                let Some(next) = blocker else { break };
+                chain.push((container, context));
+                (container, context) = next;
             }
-            apply(&entry.0, entry.1);
+            apply(&container, context);
             for (container, tracking) in chain.into_iter().rev() {
                 apply(&container, tracking);
             }

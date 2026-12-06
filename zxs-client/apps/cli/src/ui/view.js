@@ -149,22 +149,23 @@ function workspaceRows(app, items) {
       badge.dataset.status = entry.remote_missing ? "missing" : entry.state;
       if (entry.backup) badge.title = "备份位于 " + entry.backup;
     }
-    const missing = entry.state === "missing";
     const interrupted = entry.state === "interrupted";
-    const needsCheckout = missing || (interrupted && !entry.local_kind);
     const version = interrupted ? entry.version : null;
-    const checkoutKey = missing || interrupted ? operationKey("checkout", entry.container_id, version) : undefined;
+    const checkoutKey = entry.state === "missing" || interrupted
+      ? operationKey("checkout", entry.container_id, version) : undefined;
+    // An interrupted checkout can still have a local file to open.
+    const opensCheckout = Boolean(checkoutKey) && (!interrupted || !entry.local_kind);
     const job = checkoutKey
       ? () => checkout(app, entry.container_id, { version, to: interrupted ? entry.path : null })
       : group ? () => submitDirectory(app, entry.path) : () => submitLocal(app, entry.path, entry.container_id);
     const control = workspaceActions(app, entry, job, checkoutKey, group);
     const name = entry.path === "." ? "工作区根目录" : entry.path.split("/").at(-1);
     const kind = entry.bundle ? "bundle" : directory ? "folder" : fileKind(name);
-    const busyKey = needsCheckout && !entry.remote_missing ? checkoutKey : undefined;
+    const busyKey = opensCheckout && !entry.remote_missing ? checkoutKey : undefined;
     const file = { key: entry.path, name, kind, busyKey };
     const open = entry.remote_missing && !entry.local_kind ? () => untrack(app, entry)
       : directory ? () => app.select("workspace", entry.path)
-      : needsCheckout ? (app.state.server ? job : () => show("请先连接服务器再检出。"))
+      : opensCheckout ? (app.state.server ? job : () => show("请先连接服务器再检出。"))
       : () => openLocal(entry.path);
     return row("workspace", file, [versionLabel(entry.restored_from ?? entry.version), badge, control], open);
   });

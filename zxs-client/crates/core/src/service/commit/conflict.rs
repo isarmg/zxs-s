@@ -9,22 +9,34 @@ fn changed_same_name() -> Error {
     invalid("确认的同名文件已变化，请重新提交")
 }
 
+pub(super) enum Source {
+    Preflight(Error),
+    NameConfirmation,
+    Upload(Error),
+}
+
 impl Workspace {
     pub(super) fn handle_conflict(
         &self,
         mut job: CommitJob<'_>,
         request: &CommitRequest,
         target: &Target<'_>,
-        error: Option<Error>,
-        known: bool,
+        source: Source,
     ) -> Result<CommitOutcome> {
         let pull = matches!(request.on_conflict, ConflictChoice::Pull);
+        let new_target = matches!(target, Target::New(_));
+        // Preflight already has a summary. A rejected upload may require a new lookup.
+        let reuse_summary = pull || matches!(source, Source::Preflight(_));
         let current = match target {
-            Target::Existing(container) if known || pull => Some((*container).clone()),
+            Target::Existing(container) if reuse_summary => Some((*container).clone()),
             Target::Existing(container) => {
                 Some(self.commit_summary(&job, &container.container_id)?)
             }
             Target::New(params) => job.remote.find_name(&params.folder, &params.name)?,
+        };
+        let error = match source {
+            Source::Preflight(error) | Source::Upload(error) => Some(error),
+            Source::NameConfirmation => None,
         };
         let Some(current) = current else {
             return Err(error.unwrap_or_else(changed_same_name));
@@ -36,7 +48,7 @@ impl Workspace {
             return Err(changed_same_name());
         }
         if pull {
-            let to = matches!(target, Target::New(_)).then(|| request.path.clone());
+            let to = new_target.then(|| request.path.clone());
             return self.pull(job.remote, current.container_id, to);
         }
         let conflict_target = match target {
@@ -45,7 +57,7 @@ impl Workspace {
                 same_name: current.container_id.clone(),
             },
         };
-        if matches!(target, Target::New(_)) {
+        if new_target {
             if let Some(track) = self.db.track_for_container(&current.container_id)?
                 && track.path != *job.local
             {
@@ -72,11 +84,11 @@ impl Workspace {
             let (container, version) = detail
                 .select_version(None)
                 .map_err(|_| invalid("服务器返回的历史回执缺少最新版本"))?;
-            if matches!(target, Target::Existing(_)) {
+            if !new_target {
                 confirmation(&current, &container)?;
             }
             if current.latest_blake3 != version.blake3
-                || matches!(target, Target::New(_))
+                || new_target
                     && (current.folder != container.folder || current.name != container.name)
             {
                 return Err(Error::CommitConflict(

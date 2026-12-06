@@ -70,28 +70,27 @@ impl Workspace {
                 return Ok(());
             }
             let mut pending = BTreeMap::new();
-            let listing = (|| {
-                for page in remote.subtree_pages(&moved.folder) {
-                    for container in page? {
-                        if container.folder.within(&moved.folder)
-                            && let Some(track) =
-                                workspace.db.track_for_container(&container.container_id)?
-                        {
-                            if pending.contains_key(&container.container_id)
-                                || workspace.moved_mirror(&track, &container)?.is_some()
-                            {
-                                pending.insert(container.container_id.clone(), (container, track));
-                            } else {
-                                workspace.follow_track(remote, &container, track, &mut report);
-                            }
-                        }
+            let in_scope = |container: &Container| container.folder.within(&moved.folder);
+            let listing = remote.subtree_pages(&moved.folder).try_for_each(|page| {
+                for container in page?.into_iter().filter(in_scope) {
+                    let id = &container.container_id;
+                    let Some(track) = workspace.db.track_for_container(id)? else {
+                        continue;
+                    };
+                    if pending.contains_key(id)
+                        || workspace.moved_mirror(&track, &container)?.is_some()
+                    {
+                        pending.insert(id.clone(), (container, track));
+                    } else {
+                        workspace.follow_track(remote, &container, track, &mut report);
                     }
                 }
                 Ok(())
-            })();
+            });
+            // Follow the entries already received even if a later page could not be read.
             let old_folder = LocalPath::parse(&change.from.as_str()[1..])?;
             let mut emptied = BTreeSet::new();
-            workspace.sync_pending(pending, |entry, track| {
+            workspace.apply_blockers_first(pending, |entry, track| {
                 let old = track.path.clone();
                 if workspace.follow_track(remote, entry, track, &mut report) {
                     emptied.extend(

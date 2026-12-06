@@ -10,7 +10,7 @@ use ureq::http::Request;
 
 use super::{
     Body, Builder, Error, Method, Remote, Response, Result, Session, SessionToken, checked, decode,
-    invalid, remote_error, response_failure,
+    invalid, remote_error,
 };
 
 type Observer = Arc<dyn Fn() -> Result<()> + Send + Sync>;
@@ -62,10 +62,14 @@ impl Remote {
             .post(format!("{}/sessions", self.endpoint))
             .header("content-type", "application/json")
             .send(serde_json::to_vec(&json!({"password": password}))?)?;
-        if response.status().as_u16() == 401 {
-            return Err(Error::PasswordRejected(response_failure(response).1));
-        }
-        decode(checked(response)?)
+        let response = checked(response).map_err(|error| match error {
+            Error::Remote {
+                status: 401,
+                message,
+            } => Error::PasswordRejected(message),
+            error => error,
+        })?;
+        decode(response)
     }
 
     /// Revokes the session and shuts down this client's connections.

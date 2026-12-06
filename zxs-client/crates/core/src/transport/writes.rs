@@ -121,11 +121,10 @@ impl Read for UploadReader<'_> {
 
 fn exact_destination(
     container: &Container,
-    folder: Option<&FolderPath>,
-    name: Option<&str>,
+    folder: &FolderPath,
+    name: Option<&FileName>,
 ) -> Result<()> {
-    if folder != Some(&container.folder) || name.is_some_and(|name| container.name.as_str() != name)
-    {
+    if folder != &container.folder || name.is_some_and(|name| name != &container.name) {
         return Err(Error::LocalConflict(
             "服务器返回的文件路径与请求目标不一致".into(),
         ));
@@ -142,11 +141,7 @@ impl Remote {
     pub fn create(&self, params: &NewContainer, body: &mut UploadFile) -> Result<Commit> {
         validate_tags(&params.tags)?;
         let commit = self.upload("/containers", params, body, 1)?;
-        exact_destination(
-            &commit.container,
-            Some(&params.folder),
-            Some(params.name.as_str()),
-        )?;
+        exact_destination(&commit.container, &params.folder, Some(&params.name))?;
         Ok(commit)
     }
 
@@ -276,11 +271,7 @@ impl Remote {
                 Some(restore),
             )
             .and_then(decode)?;
-        exact_destination(
-            &container,
-            Some(&restore.folder),
-            restore.name.as_ref().map(FileName::as_str),
-        )?;
+        exact_destination(&container, &restore.folder, restore.name.as_ref())?;
         Ok(container)
     }
 

@@ -157,7 +157,8 @@ impl Workspace {
         // The workspace lock keeps tracking stable across the payload transfer.
         self.check_local_target(&local, Some(&selection.container.container_id))?;
         let staged = if inspect_zip {
-            self.check_install_target(&request, &selection, &path)?;
+            // Check before downloading, then recheck after identifying the payload type.
+            self.check_destination_occupancy(&request, &selection, &path)?;
             let stage = self.checkout_stage(&path, true)?;
             let payload = stage.child("payload");
             remote.download_version(&request.id, version, &payload)?;
@@ -166,7 +167,7 @@ impl Workspace {
             None
         };
         let bundle = matches!(&staged, Some((_, Some(_))));
-        let install = self.prepare_install(&request, selection, local, bundle)?;
+        let install = self.plan_install(&request, selection, local, bundle)?;
         let job = install::Publication {
             remote,
             id: request.id,

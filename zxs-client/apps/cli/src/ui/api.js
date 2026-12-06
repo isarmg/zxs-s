@@ -55,11 +55,11 @@ export function api(action, args = {}, expectedTarget = target, { recoverAfterCu
   });
 }
 
-async function update(app, action, args, shouldRefresh = () => true, refreshMissing = () => true) {
+async function update(app, action, args, shouldRefresh = () => true, shouldRefreshMissing = () => true) {
   const origin = target;
   const recoverAfterCurrentDialog = action === "recycle" || action === "move_folder" || args.recursive;
   const result = await api(action, args, origin, { recoverAfterCurrentDialog }).catch(async error => {
-    if (origin === target && error.status === 404 && refreshMissing() &&
+    if (origin === target && error.status === 404 && shouldRefreshMissing() &&
         ((app.state.view === "files" && ["move_file", "edit_tags", "recycle", "move_folder", "delete_folder"].includes(action)) ||
          (app.state.view === "recycle" && args.id && ["restore", "purge"].includes(action)) ||
          (app.state.view === "workspace" && ["checkout", "commit", "sync_delete"].includes(action)))) {
@@ -70,9 +70,9 @@ async function update(app, action, args, shouldRefresh = () => true, refreshMiss
   if (origin !== target) return;
   if (!result?.password_rejected &&
       (action !== "checkout" || app.state.view === "workspace") && shouldRefresh(result)) {
-    const keepCurrentRead = action === "checkout" || action === "commit_directory" ||
+    const waitForCurrentList = action === "checkout" || action === "commit_directory" ||
       (action === "move_folder" && app.state.view === "files");
-    await (keepCurrentRead ? app.loadAfterFolderChange() : app.load(false, null));
+    await (waitForCurrentList ? app.reloadAfterCurrentList() : app.load(false, null));
   }
   return origin === target || target?.recoveredFrom === origin ? result : undefined;
 }

@@ -181,22 +181,22 @@ impl Ui {
     }
 
     fn remote(&self, profile: Option<Profile>) -> Result<Remote> {
-        let mut retired = None;
-        let result = (|| {
-            let mut auth = self.lock_auth()?;
-            if let Some((cached, remote)) = &auth.connected
-                && Some(cached) == profile.as_ref()
-                && !remote.needs_credentials()
-            {
-                return Ok(remote.clone());
-            }
-            check_current_profile(profile.as_ref())?;
-            retired = auth.connected.take().map(|(_, remote)| remote);
-            let profile = profile.ok_or_else(|| http_error(401, "connect to a zxs-s server"))?;
-            let remote = profile.remote()?;
-            auth.connected = Some((profile, remote.clone()));
-            Ok(remote)
-        })();
+        let mut auth = self.lock_auth()?;
+        if let Some((cached, remote)) = &auth.connected
+            && Some(cached) == profile.as_ref()
+            && !remote.needs_credentials()
+        {
+            return Ok(remote.clone());
+        }
+        check_current_profile(profile.as_ref())?;
+        let retired = auth.connected.take().map(|(_, remote)| remote);
+        let result = match profile {
+            Some(profile) => profile.remote().inspect(|remote| {
+                auth.connected = Some((profile, remote.clone()));
+            }),
+            None => Err(http_error(401, "connect to a zxs-s server")),
+        };
+        drop(auth);
         revoke(retired);
         result
     }

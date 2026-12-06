@@ -46,20 +46,20 @@ fn an_unowned_bundle_destination_is_reserved_before_recording_checkout() -> Resu
     let unrelated = path.join("unrelated.txt");
     fs::write(&unrelated, b"local contents")?;
     assert!(matches!(
-        workspace.start_publication(&job, None),
+        workspace.record_pending_checkout(&job, None),
         Err(Error::LocalConflict(_))
     ));
     assert!(workspace.db.interrupted_checkout(&job.id)?.is_none());
     assert_eq!(fs::read(unrelated)?, b"local contents");
 
     fs::remove_dir_all(&path)?;
-    workspace.start_publication(&job, None)?;
+    workspace.record_pending_checkout(&job, None)?;
     assert!(path.is_dir());
     assert!(workspace.db.interrupted_checkout(&job.id)?.is_some());
 
     fs::remove_dir(&path)?;
     job.id = ContainerId::parse("b".repeat(32))?;
-    assert!(workspace.start_publication(&job, None).is_err());
+    assert!(workspace.record_pending_checkout(&job, None).is_err());
     assert!(!path.exists());
     assert!(workspace.db.interrupted_checkout(&job.id)?.is_none());
     Ok(())
@@ -185,7 +185,7 @@ fn check_retirement_rollback(name: &str, occupied: bool) -> Result<()> {
     let retirement = workspace.prepare_retirement(&job.install)?;
     assert!(retirement.is_some());
     let backup =
-        workspace.start_publication(&job, retirement.as_ref().map(|r| r.backup.as_path()))?;
+        workspace.record_pending_checkout(&job, retirement.as_ref().map(|r| r.backup.as_path()))?;
     if moving {
         assert!(destination.is_dir());
         if occupied {

@@ -20,7 +20,7 @@ use crate::{
 
 use super::{
     CheckoutResult, ContainerId, EntryKind, Error, Install, InterruptedCheckout, Remote, Result,
-    Revision, Track, Workspace, occupied_path,
+    Revision, Track, VersionNum, Workspace, occupied_path,
 };
 
 pub(super) struct Publication<'a> {
@@ -47,13 +47,13 @@ impl Workspace {
         {
             let stamp = stamp(path)?;
             let hash = digest::file(path)?;
-            job.install.verify_file(Some(&hash))?;
+            job.install.verify_target_file(Some(&hash))?;
             if job.version.size.is_some_and(|size| size != stamp.size) {
                 return Err(invalid(
                     "local file length does not match the selected version",
                 ));
             }
-            return self.record_checkout(job, Snapshot::file(stamp, hash), None);
+            return self.finish_checkout(job, Snapshot::file(stamp, hash), None);
         }
         let stage = self.checkout_stage(path, false)?;
         job.remote
@@ -75,24 +75,24 @@ impl Workspace {
         } else {
             None
         };
-        job.install.verify_file(current.as_ref())?;
+        job.install.verify_target_file(current.as_ref())?;
         let backup = if current.as_ref() == Some(hash) && job.install.source_elsewhere().is_none() {
             self.checkout_path(&job.install.local)?;
             job.install.previous_backup(self)
         } else {
             let retirement = self.prepare_retirement(&job.install)?;
-            let backup = self.start_publication(
+            let backup = self.record_pending_checkout(
                 &job,
                 retirement.as_ref().map(|entry| entry.backup.as_path()),
             )?;
             self.retire_for_install(&job, retirement, backup.as_deref())?;
             fs::create_dir_all(parent(path)?)?;
             let result = publish_staged_file(&stage.child("payload"), path, &stage.id()?, hash);
-            report_publication(result, backup.as_deref())?;
+            with_backup_context(result, backup.as_deref())?;
             backup
         };
         let snapshot = Snapshot::file(stamp(path)?, hash.clone());
-        self.record_checkout(job, snapshot, backup)
+        self.finish_checkout(job, snapshot, backup)
     }
 
     pub(super) fn publish_bundle(
@@ -118,7 +118,7 @@ impl Workspace {
             let contents = zip_bundle::finish_bundle(&expanded, &plan, None)?;
             self.checkout_path(&job.install.local)?;
             match move_new(&expanded, path) {
-                Ok(()) => return self.record_checkout(job, contents, None),
+                Ok(()) => return self.finish_checkout(job, contents, None),
                 Err(Error::Io(error)) if error.kind() == ErrorKind::CrossesDevices => {}
                 Err(Error::Io(error)) if error.kind() == ErrorKind::AlreadyExists => {
                     return Err(occupied_path(path));
@@ -126,38 +126,8 @@ impl Workspace {
                 Err(error) => return Err(error),
             }
         }
-        if job.install.choice != Checkout::Backup
-            && let Some(track) = prior
-            && let Snapshot::Bundle(members) = &track.snapshot
-        {
-            if track.restored_from == Some(job.version.number) {
-                if kind(path)? == Some(EntryKind::Directory) {
-                    let local = zip_bundle::collect(path, &path.join(IGNORE_FILE))?;
-                    if !local.iter().map(|entry| &entry.path).eq(members.keys()) {
-                        return Err(Error::CheckoutConflict);
-                    }
-                }
-                let incoming = plan
-                    .members
-                    .iter()
-                    .map(|(path, hash)| (path, hash.as_ref()));
-                let saved = members
-                    .iter()
-                    .map(|(path, file)| (path, file.as_ref().map(|file| &file.blake3)));
-                if incoming.ne(saved) {
-                    return Err(Error::CheckoutConflict);
-                }
-            }
-            if plan.old_files.iter().any(|(path, hash)| {
-                members
-                    .get(path)
-                    .and_then(Option::as_ref)
-                    .map(|old| &old.blake3)
-                    != Some(hash)
-            }) {
-                return Err(Error::CheckoutConflict);
-            }
-        }
+        job.install
+            .verify_target_bundle(&plan, job.version.number)?;
         let retirement = self.prepare_retirement(&job.install)?;
         let replacing_members = plan.retiring_files().next().is_some()
             || (plan.backup_directories && !plan.remove_directories.is_empty());
@@ -169,7 +139,7 @@ impl Workspace {
                 saved_backup.map_or_else(|| self.backup_slot(&job.install, backup_directory), Ok)
             })
             .transpose()?;
-        let backup = self.start_publication(
+        let backup = self.record_pending_checkout(
             &job,
             bundle_backup
                 .as_deref()
@@ -178,8 +148,8 @@ impl Workspace {
         self.retire_for_install(&job, retirement, backup.as_deref())?;
         let result =
             zip_bundle::finish_bundle(path, &plan, Some((stage, bundle_backup.as_deref())));
-        let contents = report_publication(result, backup.as_deref())?;
-        self.record_checkout(job, contents, backup)
+        let contents = with_backup_context(result, backup.as_deref())?;
+        self.finish_checkout(job, contents, backup)
     }
 
     fn prepare_retirement(&self, install: &Install) -> Result<Option<Retirement>> {
@@ -263,8 +233,9 @@ impl Workspace {
         backup: Option<&Path>,
     ) -> Result<()> {
         if let Some(retirement) = retirement
-            && !report_publication(retirement.apply(), backup)?
+            && !with_backup_context(retirement.move_to_backup(), backup)?
         {
+            // The file changed during the move and was put back. Clear the pending checkout.
             if job.install.reserves_target() {
                 zip_bundle::remove_empty(&job.install.path)?;
             }
@@ -305,7 +276,7 @@ impl Workspace {
             .checkout_backup(directory, install.recorded_backup())
     }
 
-    fn start_publication(
+    fn record_pending_checkout(
         &self,
         job: &Publication<'_>,
         retaining: Option<&Path>,
@@ -345,7 +316,7 @@ impl Workspace {
         Ok(backup)
     }
 
-    fn record_checkout(
+    fn finish_checkout(
         &self,
         job: Publication<'_>,
         snapshot: Snapshot,
@@ -394,7 +365,7 @@ impl Install {
         self.kind == EntryKind::Directory && !self.owns_target()
     }
 
-    fn verify_file(&self, current: Option<&Blake3Hash>) -> Result<()> {
+    fn verify_target_file(&self, current: Option<&Blake3Hash>) -> Result<()> {
         let Some(current) = current else {
             return Ok(());
         };
@@ -407,9 +378,51 @@ impl Install {
             None => Err(occupied_path(&self.path)),
         }
     }
+
+    fn verify_target_bundle(&self, plan: &BundlePlan, version: VersionNum) -> Result<()> {
+        let Some(track) = self
+            .prior_here()
+            .filter(|_| self.choice != Checkout::Backup)
+        else {
+            return Ok(());
+        };
+        let Snapshot::Bundle(members) = &track.snapshot else {
+            return Ok(());
+        };
+        // Reopening a restored version also checks its complete member list.
+        if track.restored_from == Some(version) {
+            let path = &self.path;
+            if kind(path)? == Some(EntryKind::Directory) {
+                let local = zip_bundle::collect(path, &path.join(IGNORE_FILE))?;
+                if local.iter().map(|entry| &entry.path).ne(members.keys()) {
+                    return Err(Error::CheckoutConflict);
+                }
+            }
+            let incoming = plan
+                .members
+                .iter()
+                .map(|(path, hash)| (path, hash.as_ref()));
+            let saved = members
+                .iter()
+                .map(|(path, file)| (path, file.as_ref().map(|file| &file.blake3)));
+            if incoming.ne(saved) {
+                return Err(Error::CheckoutConflict);
+            }
+        }
+        if plan.old_files.iter().any(|(path, hash)| {
+            members
+                .get(path)
+                .and_then(Option::as_ref)
+                .map(|old| &old.blake3)
+                != Some(hash)
+        }) {
+            return Err(Error::CheckoutConflict);
+        }
+        Ok(())
+    }
 }
 
-fn report_publication<T>(result: Result<T>, backup: Option<&Path>) -> Result<T> {
+fn with_backup_context<T>(result: Result<T>, backup: Option<&Path>) -> Result<T> {
     result.map_err(|error| match backup {
         Some(path) if path.exists() => {
             Error::LocalConflict(format!("{error}。原件保留于 {}", path.display()))
@@ -419,7 +432,7 @@ fn report_publication<T>(result: Result<T>, backup: Option<&Path>) -> Result<T> 
 }
 
 impl Retirement {
-    fn apply(self) -> Result<bool> {
+    fn move_to_backup(self) -> Result<bool> {
         if let Some(plan) = self.bundle {
             zip_bundle::retain_members(&self.source, &plan, Some(&self.backup))?;
             zip_bundle::remove_empty(&self.source)?;

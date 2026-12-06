@@ -7,10 +7,10 @@ const state = {
   workspaceName: null, workspaceBundle: undefined, bundleWarnings: [], search: false,
   listRequest: 0, detailRequest: 0, checkoutRequest: 0, sessionRequest: 0, browseVersion: 0, selectionVersion: 0,
 };
-const app = { state, select, setConnection, load, loadAfterFolderChange, detail, closeDetail, updateFileTags };
+const app = { state, select, setConnection, load, reloadAfterCurrentList, detail, closeDetail, updateFileTags };
 const shell = document.querySelector(".shell");
 let filterTimer;
-let folderChangeRefresh;
+let reloadAfterListRequest;
 
 function setConnection(info, recovering = false) {
   if (!setTarget(info.target, recovering && !info.server && info.workspace === state.workspace)) return false;
@@ -35,10 +35,9 @@ function setConnection(info, recovering = false) {
 function renderPath() {
   const bar = $("crumbs");
   bar.replaceChildren();
-  const view = state.view;
+  const { view, folder: current } = state;
   if (view !== "workspace" && view !== "files") return;
   const local = view === "workspace";
-  const current = state.folder;
   const add = (text, path, title = text) => {
     const node = action(text, () => select(view, path), { variant: "ghost crumb" });
     node.replaceChildren(create("span", text, "ellipsis"));
@@ -74,9 +73,9 @@ function select(view, folder, version, { preserveSearch = false } = {}) {
   return load(false, version);
 }
 
-function loadAfterFolderChange() {
+function reloadAfterCurrentList() {
   if (!$("table").hasAttribute("aria-busy")) return load(false, null);
-  folderChangeRefresh = state.listRequest;
+  reloadAfterListRequest = state.listRequest;
 }
 
 async function load(append = false, version = getDialogVersion(), { background = false, onMissingFolder } = {}) {
@@ -121,11 +120,11 @@ async function load(append = false, version = getDialogVersion(), { background =
       return select("files", undefined, version);
     }
   } finally {
-    const folderChanged = folderChangeRefresh === id;
-    if (folderChanged) folderChangeRefresh = undefined;
+    const reload = reloadAfterListRequest === id;
+    if (reload) reloadAfterListRequest = undefined;
     if (id === state.listRequest) {
       $("table").removeAttribute("aria-busy");
-      if (folderChanged) void load(false, null);
+      if (reload) void load(false, null);
     }
   }
 }
