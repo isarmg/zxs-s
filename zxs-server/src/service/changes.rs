@@ -69,7 +69,7 @@ impl State {
         } else {
             container.tags = tags;
             container.updated_at = now().max(container.updated_at);
-            self.transact(&new_tx_id()?, &Change::UpdateTags(container.clone()))?;
+            self.apply_and_index(&new_tx_id()?, &Change::UpdateTags(container.clone()))?;
         }
         Ok(container)
     }
@@ -111,13 +111,13 @@ impl State {
                 previous,
                 container: container.clone(),
             };
-            self.transact(&tx_id, &change)?;
+            self.apply_and_index(&tx_id, &change)?;
             return Ok(container);
         }
         drop(guard);
         container.id = super::new_container_id()?;
         let mut stage = None;
-        let prepared = self
+        let copy_result = self
             .store
             .copy_for_move(movement, &tx_id, &mut stage)
             .and_then(|copied| {
@@ -133,13 +133,13 @@ impl State {
             });
         self.publish(&keys, || {
             self.check_snapshot(&previous, "container changed during move preparation")?;
-            prepared?;
+            copy_result?;
             self.require_vacant_container(&movement.to)?;
             let change = Change::MoveContainer {
                 previous,
                 container: container.clone(),
             };
-            Ok((container, self.transact(&tx_id, &change)?))
+            Ok((container, self.apply_and_index(&tx_id, &change)?))
         })
     }
 
@@ -176,8 +176,8 @@ impl State {
         };
         let _stage = self
             .store
-            .stage(DiskKind::Recycle, &entry.recycle_disk, &tx_id)?;
-        let prepared = self.store.prepare_archive(&tx_id, &entry, &history);
+            .create_stage(DiskKind::Recycle, &entry.recycle_disk, &tx_id)?;
+        let copy_result = self.store.prepare_archive(&tx_id, &entry, &history);
         let keys = [
             Resource::Container(id),
             Resource::Path(&path),
@@ -185,12 +185,12 @@ impl State {
         ];
         self.publish(&keys, || {
             self.check_snapshot(container, "container changed during recycle preparation")?;
-            prepared?;
+            copy_result?;
             let change = Change::Recycle {
                 source: &path,
                 entry: &entry,
             };
-            Ok(((), self.transact(&tx_id, &change)?))
+            Ok(((), self.apply_and_index(&tx_id, &change)?))
         })?;
         Ok(entry)
     }
@@ -215,23 +215,21 @@ impl State {
             self.require_vacant_container(&path)?;
         }
         let disk = self.store.paths.data_disk(&container.folder)?;
-        let mut stage = None;
-        let prepared = self
-            .store
-            .stage(DiskKind::Data, &disk, &tx_id)
-            .and_then(|guard| {
-                self.store
-                    .prepare_restore(&entry, &stage.insert(guard).path, &container)
-            });
+        let stage = self.store.create_stage(DiskKind::Data, &disk, &tx_id);
+        let staged_versions = match stage {
+            Ok(ref guard) => self.store.prepare_restore(&entry, &guard.path, &container),
+            Err(error) => Err(error),
+        };
         self.publish(&keys, || {
+            // A purge during the copy takes precedence over a staging error.
             self.db.require_recycle(recycle_id)?;
-            let versions = prepared?;
+            let versions = staged_versions?;
             self.require_vacant_container(&path)?;
             let detail = Detail {
                 container: container.clone(),
                 versions,
             };
-            let cleanup = self.transact(&tx_id, &Change::Restore { detail, entry })?;
+            let cleanup = self.apply_and_index(&tx_id, &Change::Restore { detail, entry })?;
             Ok((container, cleanup))
         })
     }
@@ -240,7 +238,7 @@ impl State {
         self.publish(&[Resource::Archive(id)], || {
             let entry = self.db.recycled(id)?;
             self.store.check_batch(&entry)?;
-            let cleanup = self.transact(&new_tx_id()?, &Change::Purge(entry))?;
+            let cleanup = self.apply_and_index(&new_tx_id()?, &Change::Purge(entry))?;
             Ok(((), cleanup))
         })
     }

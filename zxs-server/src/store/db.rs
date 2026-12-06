@@ -124,7 +124,8 @@ impl Db {
     }
 
     pub fn write(&self, change: impl FnOnce(&Transaction<'_>) -> Result<()>) -> Result<()> {
-        write_index(&*self.lock()?, change)
+        let mut connection = self.lock()?;
+        write_index(&mut connection, change)
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
@@ -133,10 +134,10 @@ impl Db {
 }
 
 fn write_index(
-    connection: &Connection,
+    connection: &mut Connection,
     change: impl FnOnce(&Transaction<'_>) -> Result<()>,
 ) -> Result<()> {
-    let tx = connection.unchecked_transaction()?;
+    let tx = connection.transaction()?;
     change(&tx)?;
     tx.commit().map_err(Into::into)
 }

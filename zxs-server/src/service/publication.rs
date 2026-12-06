@@ -5,6 +5,7 @@ use crate::{domain::Error, store::remove_tree_if_present};
 use super::{Change, Resource, Result, State, TxId, db};
 
 impl State {
+    /// Runs publication under the resource locks and attempts cleanup after releasing them.
     pub(super) fn publish<T>(
         &self,
         resources: &[Resource<'_>],
@@ -22,7 +23,14 @@ impl State {
         Ok(value)
     }
 
-    pub(super) fn transact(&self, tx_id: &TxId, change: &Change<'_>) -> Result<Option<PathBuf>> {
+    /// Applies disk and index changes while the caller holds the affected resource locks.
+    pub(super) fn apply_and_index(
+        &self,
+        tx_id: &TxId,
+        change: &Change<'_>,
+    ) -> Result<Option<PathBuf>> {
+        // Preparation only checks storage and writes temporary files. After it succeeds,
+        // a file or index error requires a restart to rebuild the index from disk.
         self.store.prepare_publication(tx_id, change)?;
         let enter_recovery = |stage: &str, error: &Error| {
             if !self.needs_recovery.swap(true, Ordering::AcqRel) {
@@ -31,7 +39,7 @@ impl State {
         };
         let retired = self
             .store
-            .apply(tx_id, change)
+            .apply_files(tx_id, change)
             .inspect_err(|error| enter_recovery("apply_files", error))?;
         self.db
             .write(|tx| db::apply_change(tx, change))

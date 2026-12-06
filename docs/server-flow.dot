@@ -13,8 +13,9 @@ digraph zxs_server {
     start [shape=oval, label="监听 HTTP 请求"];
     session [shape=diamond, label="会话请求？"];
     login [label="POST /sessions · 验证口令并签发会话\nDELETE /sessions/current · 验证并撤销当前会话"];
-    auth [shape=diamond, label="会话有效？"];
-    reject [shape=oval, label="返回 401"];
+    session_ok [shape=oval, label="登录返回 201\n登出返回 204"];
+    auth [shape=diamond, label="鉴权与服务状态检查通过？"];
+    reject [shape=oval, label="无效会话或口令返回 401\n服务处于恢复状态返回 503"];
     route [shape=diamond, label="按接口分流"];
     reads [fillcolor="#e8f3ed", label="GET /folders · 目录清单\nGET /containers · 容器查询\nGET /containers/{id} · 升序版本历史\nGET /recycle · 回收清单"];
     payload [fillcolor="#e8f3ed", label="GET / HEAD /containers/{id}/versions/{v}/payload\n按容器和路径加锁打开原件，检查类型与长度\n释放锁，GET 流式返回原件"];
@@ -26,10 +27,12 @@ digraph zxs_server {
     recycle [fillcolor="#e9f2ff", label="DELETE /containers/{id} · 回收\nPOST /recycle/{id}/restore · 还原\nDELETE /recycle/{id} · 彻底清除"];
     copy [label="跨盘移动、回收和还原\n复制到目标盘暂存，回读校验"];
     locks [label="取得涉及的容器、路径或回收项锁"];
-    check [shape=diamond, label="发布条件满足？\n版本、原路径、目标空位或归档状态"];
+    check [shape=diamond, label="发布条件满足且准备完成？\n复核版本、原路径、目标空位或归档状态"];
     refused [shape=oval, label="返回错误并释放资源"];
     disk [label="切换正式目录或替换元数据并刷盘\n跨盘移动、回收和还原共用发布流程\n目标正式发布并刷盘后移出源"];
-    index [label="提交内存 SQLite 事务\n释放资源锁，清理各盘退役内容"];
+    index [label="提交内存 SQLite 事务"];
+    cleanup [label="释放资源锁\n清理各盘退役内容"];
+    failed [shape=oval, fillcolor="#fff1df", label="进入恢复状态\n记录事务 ID、失败阶段和错误\n修复故障后重启"];
     ok [shape=oval, label="返回操作回执"];
 
     boot -> bind -> recovery -> ready;
@@ -39,7 +42,8 @@ digraph zxs_server {
     clean -> start -> session;
     session -> login [label="是"];
     session -> auth [label="否"];
-    login -> ok [style=dashed, constraint=false];
+    login -> session_ok [label="成功"];
+    login -> reject [label="鉴权或状态检查失败"];
     auth -> reject [label="否"];
     auth -> route [label="是"];
     route -> reads;
@@ -62,6 +66,9 @@ digraph zxs_server {
     locks -> check;
     check -> refused [label="否"];
     check -> disk [label="是"];
-    disk -> index -> ok;
-    disk -> boot [style=dashed, label="故障后重启", constraint=false];
+    disk -> index [label="成功"];
+    index -> cleanup [label="成功"];
+    cleanup -> ok;
+    disk -> failed [label="文件切换或同步失败"];
+    index -> failed [label="索引更新失败"];
 }

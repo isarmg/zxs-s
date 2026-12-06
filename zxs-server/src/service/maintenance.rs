@@ -67,7 +67,7 @@ mod tests {
         let store = root.store()?;
         let disk = &store.paths.data_disks[0].name;
         let tx = crate::service::new_tx_id()?;
-        let stage = store.paths.stage(disk, &tx);
+        let stage = store.paths.stage_path(disk, &tx);
         fs::create_dir(&stage)?;
         let partial = stage.join("partial");
         fs::write(&partial, b"unfinished upload")?;

@@ -113,7 +113,7 @@ impl Store {
         })
     }
 
-    pub fn apply(&self, tx: &TxId, change: &Change<'_>) -> Result<Option<PathBuf>> {
+    pub fn apply_files(&self, tx: &TxId, change: &Change<'_>) -> Result<Option<PathBuf>> {
         Ok(match change {
             Change::Publish { commit } => {
                 self.publish(commit, tx)?;
@@ -154,7 +154,7 @@ impl Store {
         let c = &commit.container;
         let disk = self.paths.data_disk(&c.folder)?;
         let path = self.paths.container(c);
-        let stage = self.paths.stage(&disk, tx);
+        let stage = self.paths.stage_path(&disk, tx);
         let n = commit.version.number;
         if n == VersionNum::FIRST {
             rename_into(&stage, &path)
@@ -178,10 +178,10 @@ impl Store {
             return Ok(None);
         }
         moving::publish_then_retire(
-            &self.paths.stage(&target_disk, tx),
+            &self.paths.stage_path(&target_disk, tx),
             &target,
             &source,
-            self.paths.stage(&source_disk, tx),
+            self.paths.stage_path(&source_disk, tx),
         )
         .map(Some)
     }

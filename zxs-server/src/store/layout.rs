@@ -27,10 +27,7 @@ impl Layout {
     pub fn disk_marker(&self, name: &DiskName) -> PathBuf {
         self.disk_root(name).join(".zxs/disk.toml")
     }
-    pub fn is_online(&self, kind: DiskKind, name: &DiskName) -> bool {
-        self.online_disk(kind, name).is_some()
-    }
-    pub(super) fn online_disk(&self, kind: DiskKind, name: &DiskName) -> Option<&OnlineDisk> {
+    pub(super) fn discovered_disk(&self, kind: DiskKind, name: &DiskName) -> Option<&OnlineDisk> {
         let disks = match kind {
             DiskKind::Data => &self.data_disks,
             DiskKind::Recycle => &self.recycle_disks,
@@ -39,7 +36,7 @@ impl Layout {
     }
     pub fn data_disk(&self, folder: &FolderPath) -> Result<DiskName> {
         let name = folder.disk()?;
-        if self.is_online(DiskKind::Data, &name) {
+        if self.discovered_disk(DiskKind::Data, &name).is_some() {
             return Ok(name);
         }
         Err(invalid(format!("unknown data disk: {name}")))
@@ -73,7 +70,7 @@ impl Layout {
     pub(super) fn staging_root(&self, disk: &DiskName) -> PathBuf {
         self.disk_root(disk).join(".zxs/staging")
     }
-    pub fn stage(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
+    pub fn stage_path(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
         self.staging_root(disk).join(tx.as_str())
     }
     pub fn folder(&self, folder: &FolderPath) -> PathBuf {

@@ -123,7 +123,7 @@ impl Store {
     pub fn require_disk(&self, kind: DiskKind, name: &DiskName) -> Result<()> {
         let disk = self
             .paths
-            .online_disk(kind, name)
+            .discovered_disk(kind, name)
             .ok_or_else(|| Error::DiskUnavailable(name.clone()))?;
         self.check_online_disk(kind, disk)
     }

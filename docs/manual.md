@@ -137,38 +137,49 @@ zxs-prepare prune /mnt/disk1 资料/初稿.txt --renumber
 
 ---
 
-## 四、HTTP/1.1 通信契约速查
+## 四、HTTP/1.1 通信契约
 
 以下契约对应当前源码。自建客户端须在上传、移动或还原前创建所需的父目录，并在追加版本时携带已确认的完整原路径。
 
-不同容器可同时收流和发布。同一容器、同一路径以及祖先与后代路径上的操作依次发布。服务端在取得相关资源后重新核对写入条件，例如两个客户端从同一版追加时，先成功的一方推进版号，另一方收到 `409`。已开始传输的下载可以沿用打开的句柄读完。客户端根据成功回执更新工作区。 [服务端操作流程图](server-flow.png)
+同一容器的写入按序发布。例如两个客户端从同一版追加时，先成功的一方推进版号，另一方收到 `409`。客户端根据成功回执更新工作区。 [发布与锁边界](../zxs-design-document.md#34-发布移动与裁剪) · [服务端操作流程图](server-flow.png)
 
-服务端使用明文 HTTP，只部署在可信局域网内，或通过 VPN 访问。除 `POST /sessions` 外，所有请求均通过 `Authorization: Bearer <token>` 鉴权（禁止 URL 传参）。服务端仅在进程内存中保存令牌摘要；重启后客户端收到 `401` 会使用本机保存的口令自动重登续接，仅在执行 `reset-password` 或主动登出后需重新输入口令。
+服务端使用明文 HTTP，只部署在可信局域网内，或通过 VPN 访问。除 `POST /sessions` 外，下表所有接口通过 `Authorization: Bearer <token>` 鉴权，令牌须放在此请求头。登录使用 Argon2id 校验口令，签发以 64 个小写十六进制字符表示的 256 位令牌。会话无定时过期，登出只撤销当前会话，服务端停止时全部会话失效。重启后，桌面客户端收到 `401` 会用已保存的口令重新登录，如口令已变更则需输入新口令。主动登出时桌面客户端清除本地凭据，撤销请求收到 `401` 时视为会话已经失效。
 
-流式上传请求体为 `application/octet-stream`，必带 `Content-Length`（支持 `0` 字节空文件）与 `Zxs-Params`（无填充 Base64URL 编码的 UTF-8 JSON），可选附带 `Zxs-Blake3` 声明正文哈希，支持 `Expect: 100-continue` 预检。`Zxs-Params` 编码后最多 120 KiB，超过上限返回 `400 invalid_request`。请求头过大时，HTTP 层可在路由前直接返回 `431`。经反向代理部署时，上传能接受的参数还取决于代理对单个请求头和全部请求头的大小限制。桌面客户端发送完正文后，最多等 5 分钟接收发布回执的响应头。上传成功但响应丢失时，客户端重试核对远端最新 `latest_blake3`，内容一致直接认领。
+带 JSON 请求体的接口使用 `Content-Type: application/json`。这类请求体的上限为 1 MiB，标签更新上限为 2 MiB。JSON 和查询参数拒绝未知字段。
 
-容器列表和回收站列表的默认页长是 100 条。`limit=0` 返回 `400 invalid_request`，超过 256 时按 256 条返回。翻页时沿用同一查询条件，将 `next_cursor` 原样传入下一次请求的 `cursor`。使用旧容器游标返回 `400 invalid_request`，升级后从容器列表第一页重新查询。
+流式上传请求体为 `application/octet-stream`，必带 `Content-Length`（支持 `0` 字节空文件）与 `Zxs-Params`（无填充 Base64URL 编码的 UTF-8 JSON），可选附带 `Zxs-Blake3`（64 个小写十六进制字符），供服务端在发布前校验正文哈希。支持 `Expect: 100-continue` 预检。`Zxs-Params` 编码后最多 120 KiB，超过上限返回 `400 invalid_request`。请求头过大时，HTTP 层可在路由前直接返回 `431`。代理也可能限制单个请求头或全部请求头的大小。
+
+桌面客户端会为可编辑的散文件计算并提交摘要，私有暂存的目录包可单遍流传并核对回执。客户端读不到声明的正文长度时中止上传。发送完正文后，桌面客户端最多等 5 分钟接收回执的响应头。上传成功但回执丢失时，客户端重试核对远端最新 `latest_blake3`，内容一致直接认领。
+
+容器列表和回收站列表的默认页长是 100 条。`limit=0` 返回 `400 invalid_request`，超过 256 时按 256 条返回。翻页时沿用同一查询条件，将 `next_cursor` 原样传入下一次请求的 `cursor`。`next_cursor` 为 `null` 表示到达末页。无效游标返回 `400`，容器游标超出查询范围时返回 `400 invalid_request`。升级后从第一页重新查询。翻页期间改名可能导致同一容器再次出现，桌面界面按容器 ID 以新记录替换旧记录。
 
 | 方法与路径 | 请求参数与响应摘要 |
 | --- | --- |
-| `POST /sessions` | JSON `{"password":"…"}` → `201` 返回内存会话 `token`。 |
-| `DELETE /sessions/current` | 销毁当前内存会话 → `204`。 |
+| `POST /sessions` | JSON `{"password":"…"}`。成功返回 `201` 和 `{"token":"…"}`，响应带 `Cache-Control: no-store`。 |
+| `DELETE /sessions/current` | 撤销请求头指定的会话，成功返回 `204`，正文为空。 |
 | `POST /containers` | 上传首版。`Zxs-Params` 包含 `folder`、`name` 和可选的 `tags`。服务端在接收正文前和发布前都核对目标目录与名称。成功返回 `201` 和 `{container, version}`。 |
-| `POST /containers/{id}/versions` | 追加新版。`Zxs-Params` 须带 `expected_version` 与 `expected_path`（已确认的完整原路径，含文件名）。任一字段缺失返回 `400`。路径或版本已变化返回 `409`。成功返回 `201` 和 `{container, version}`。 |
-| `PATCH /containers/{id}/tags` | JSON 必填 `add`、`remove` 两个数组。服务端在容器锁内增删标签。重复项按集合处理，同一标签出现在两组时返回 `400`。成功返回容器摘要。 |
-| `POST /containers/{id}/move` | JSON 必填 `from`、`to` 两条完整路径，均含文件名。原路径发生变化返回 `409`。成功返回容器摘要，同盘保留原 ID，跨盘返回新 ID。 |
-| `GET /containers` | 支持 `folder`、`recursive`、`tag`、`q`、`cursor`、`limit`。直接目录按文件名升序排列，递归和全库列表按包含文件名的完整逻辑路径升序排列，两者均按原始 UTF-8 字节比较（`BINARY`）。已发布摘要包含 `latest_blake3`。也可单独传逗号分隔的 `ids` 查询最多 100 项，返回匹配的摘要，顺序未指定。普通最新版检出用 `?ids=<id>` 取得单个摘要，按 `latest_version` 下载并核对 `latest_blake3`。 |
-| `GET /containers/{id}` | 返回 `container` 与升序排列的 `versions` 列表（含每版 `size` 与 `blake3`）。查看历史、指定版本检出和恢复中断检出使用此接口选取并核对版本。 |
-| `GET` \| `HEAD /containers/{id}/versions/{version}/payload` | 校验原件路径末级为普通文件且长度与索引一致。`GET` 返回 `200` 和完整原件，`HEAD` 返回相同的响应头，正文为空。排队下载在取得传输名额后重新打开原件，版本已不可用时返回 `404`。两种方法都忽略 `Range` 和 `If-Range`。响应使用 `application/octet-stream`，并携带完整长度和强 BLAKE3 `ETag`。 |
-| `DELETE /containers/{id}` | 将单个容器移入回收站。可传 `expected_version` 和 `expected_path`（完整原路径）作为查询参数。不匹配时返回 `409`。成功返回 `{recycle, recycle_disk, container}`。 |
-| `GET /recycle` | 支持 `cursor`、`limit`，返回当前在线回收盘上的 `entries` 与 `next_cursor`。 |
-| `POST /recycle/{id}/restore` | JSON 必填 `folder`、可选 `name` → 返回还原后的容器摘要，分配新容器 ID，保留历史与标签。 |
-| `DELETE /recycle/{id}` | 彻底删除指定回收记录，成功返回 `{"purged":1}`。清空回收站由客户端先从 `GET /recycle` 收集回收 ID，再逐条调用此接口。 |
-| `GET` \| `POST` \| `PATCH` \| `DELETE /folders` | `GET ?folder=<路径>[&recursive=true]` 列目录（`/` 列在线数据盘）。`POST {folder}` 在已有父目录中创建一级目录，新建返回 `201`，精确同名的目录已存在返回 `200`。`PATCH {from,to}` 同盘移动目录。`DELETE ?folder=<路径>` 删除空目录。 |
+| `POST /containers/{id}/versions` | 追加 `latest_version + 1`。`Zxs-Params` 须带 `expected_version` 与 `expected_path`（已确认的完整原路径，含文件名）。任一字段缺失返回 `400`。路径或版本已变化返回 `409`。成功返回 `201` 和 `{container, version}`。 |
+| `PATCH /containers/{id}/tags` | JSON 必填 `add`、`remove` 两个数组，重复项按集合处理，同一标签出现在两组时返回 `400`。成功返回 `200` 和容器摘要。无实际变化时返回原摘要。 |
+| `POST /containers/{id}/move` | JSON 必填 `from`、`to` 两条完整路径，均含文件名。原路径发生变化返回 `409`。成功返回 `200` 和容器摘要，同盘保留原 ID 和更新时间，跨盘分配新 ID。 |
+| `GET /containers` | 返回 `200` 和 `{containers, next_cursor}`。`folder` 默认精确匹配，`folder=/` 在非递归模式下返回空列表。`recursive=true` 列出指定目录及其子树，须同时提供 `folder`。未指定目录时跨全库查询。直接目录按文件名升序，递归和全库按完整逻辑路径升序，均按原始 UTF-8 字节比较。`q` 对文件名做区分大小写的字面子串匹配，`tag` 精确匹配标签。也可单独传逗号分隔的 `ids` 查询至多 100 项，缺项省略，顺序未指定。 |
+| `GET /containers/{id}` | 返回 `200` 和 `{container, versions}`，`versions` 按版号升序。查看历史、指定版本检出和恢复中断检出均使用此接口。 |
+| `GET` 或 `HEAD` `/containers/{id}/versions/{version}/payload` | 校验原件路径末级为普通文件且长度与索引一致。`GET` 返回 `200` 和完整原件，`HEAD` 返回 `200` 和相同的响应头，正文为空。两者都忽略 `Range` 和 `If-Range`。排队下载取得传输名额后重新定位并打开原件，索引中找不到该容器或版本时返回 `404`。 |
+| `DELETE /containers/{id}` | 将单个容器移入回收站。可传 `expected_version` 和 `expected_path`（完整原路径）作为查询参数。前置条件不匹配返回 `409`。成功返回 `200` 和 `{recycle, recycle_disk, container}`。 |
+| `GET /recycle` | 支持 `cursor`、`limit`，返回 `200` 和 `{entries, next_cursor}`。跨回收盘按 `recycled_at` 倒序，同一时间按 `recycle_id` 倒序。 |
+| `POST /recycle/{id}/restore` | JSON 必填 `folder`，可选 `name`，省略时沿用归档名称。目标被占用返回 `409`。成功返回 `200` 和还原后的容器摘要，分配新容器 ID，保留历史与标签。 |
+| `DELETE /recycle/{id}` | 彻底删除指定回收记录，成功返回 `200` 和 `{"purged":1}`。清空回收站由客户端先从 `GET /recycle` 收集回收 ID，再逐条调用此接口。 |
+| `GET /folders?folder=<路径>[&recursive=true]` | 返回 `200` 和 `{folders: [{folder}, …]}`，包含空目录。默认列直接子目录，查询 `/` 时列数据盘根。`recursive=true` 列出子树中的目录。 |
+| `POST /folders` | JSON `{folder}`，在已有父目录中创建一级目录。新建返回 `201`，精确同名的目录已存在时返回 `200`，响应正文均为 `{folder}`。 |
+| `PATCH /folders` | JSON `{from,to}`，同盘移动目录。目标不能是源目录的后代，移动后的完整逻辑路径最长 1024 个 UTF-8 字节。成功返回 `200` 和 `{folder}`，其中 `folder` 为目标路径。 |
+| `DELETE /folders?folder=<路径>` | 删除空目录，成功返回 `200` 和 `{folder}`。目录非空返回 `409`。 |
+
+容器摘要含 `container_id`、`folder`、`name`、`tags`、`latest_version`、`latest_blake3`、`created_at` 和 `updated_at`。`{container, version}` 回执及历史列表中的版本记录含 `version`、`created_at`、`name_at_commit`、`size`（字节）和 `blake3`。回收记录中的 `recycle` 含 `recycle_id` 和 `recycled_at`，`recycle_disk` 为回收盘名。归档的 `container` 摘要省略 `folder`。时间戳为 Unix 秒，容器 ID 与回收 ID 均为 32 个小写十六进制字符。
+
+下载响应含 `Content-Type: application/octet-stream`、完整的 `Content-Length` 和强 BLAKE3 `ETag`（双引号内为 64 个十六进制字符）。`Content-Disposition` 使用 `inline` 和 UTF-8 `filename*` 提供提交时的名称，还带 `Cache-Control: private, no-store`、`Referrer-Policy: no-referrer` 和 `X-Content-Type-Options: nosniff`。普通最新版检出用 `?ids=<id>` 读取摘要，按 `latest_version` 下载并核对 `latest_blake3`。
 
 创建首版、移动文件或目录、还原回收项和新建目录，都要求目标的直接父目录已存在且拼写一致。自建客户端如需创建 `/disk1/资料/草稿`，先向 `POST /folders` 提交 `{"folder":"/disk1/资料"}`，收到 `200` 或 `201` 后再提交 `{"folder":"/disk1/资料/草稿"}`。每一级创建成功后会独立保留。索引缺少直接父目录或盘上的对应目录已不存在时返回 `404 not_found`。直接父目录或目标位置发生占用冲突时返回 `409`。客户端逐级检查或创建目录时可定位更上层的冲突。首版发布时若目标目录已被移走或删除，先确认目标位置，再决定是否重新提交。目录按路径识别，发布前已在同一路径按相同拼写重建目录时，可向该目录发布。旧客户端若仍发送 `require_folder` 会收到 `400`，适配时应移除此字段。
 
-直接访问启动时在线的磁盘时，如果该盘未通过身份检查，服务端返回 HTTP `503` 和 `disk_unavailable`。纯索引查询仍返回已提交的元数据。涉及挂载变更时须先停服。若随后请求持续返回 `503 recovery_required`，请查看服务端首次记录的 `entering recovery mode` 日志，按事务 ID、失败阶段和原始错误定位原因。修复故障后重启，服务端会从在线盘的正式目录重建索引。
+回收时，服务端从本次启动发现的回收盘中筛出身份匹配且能读取可用空间的盘，选择可用字节最多的一块。没有这样的盘时返回 `507 recycle_storage_offline`。可用字节少于所有版本的原件总大小，或复制归档时磁盘空间不足，返回 `507 recycle_storage_full`。其他磁盘写入遇到空间不足可返回 `507 storage_full`。
 
 照片、视频和音频请完整检出后，通过系统文件管理器或桌面端「打开」使用本地默认应用。HTTP 下载地址提供完整文件，适合先下载再播放。
 
@@ -192,3 +203,11 @@ HTTP `409` 的 JSON 响应包含 `code` 与 `message`，部分冲突另含 `reas
 | `version_changed` | 重新读取最新版号，让用户核对追加或回收的依据。 |
 | `target_occupied` | 刷新目标目录，提示另选位置或名称。 |
 | `folder_not_empty` | 刷新目录内容。用户确认后，可列出子树并逐个回收容器，再删除空目录。 |
+
+**处理其他错误**
+
+服务端业务错误的 JSON 响应包含 `code` 和 `message`。例如请求无效用 `400 invalid_request`，名称不合法用 `400 invalid_name`，记录不存在用 `404 not_found`，鉴权失败用 `401 unauthorized` 并带 `WWW-Authenticate: Bearer`。HTTP 层也会直接拒绝无效请求，客户端应能根据状态码处理缺少 JSON 正文的响应。`HEAD` 响应正文为空。
+
+访问启动时发现的磁盘时，若身份检查失败，相关请求返回 `503 disk_unavailable`。服务健康时，纯索引查询仍可以返回已提交的元数据。涉及挂载变更时先停服。
+
+单次请求也可能返回 `503 recovery_required`，例如原件类型异常或长度与索引不符。磁盘发布或索引提交失败导致整个服务进入恢复状态时，后续请求可持续收到 `503 recovery_required`。服务端首次进入该状态会写下 `entering recovery mode` 日志，其中包含事务 ID、失败阶段和原始错误。修复故障后重启，服务端从在线盘的正式目录重建索引。

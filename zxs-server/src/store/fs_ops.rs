@@ -56,12 +56,12 @@ impl Store {
 
     pub fn save_config(&self, config: &Config) -> Result<()> {
         let text = toml::to_string(config).map_err(|err| Error::Config(err.to_string()))?;
-        atomic_bytes_limited(&self.paths.config(), text.as_bytes(), METADATA_LIMIT)
+        write_metadata_atomically(&self.paths.config(), text.as_bytes())
     }
 
-    pub fn stage(&self, kind: DiskKind, disk: &DiskName, tx: &TxId) -> Result<StageGuard> {
+    pub fn create_stage(&self, kind: DiskKind, disk: &DiskName, tx: &TxId) -> Result<StageGuard> {
         self.require_disk(kind, disk)?;
-        StageGuard::create(self.paths.stage(disk, tx))
+        StageGuard::create(self.paths.stage_path(disk, tx))
     }
 
     pub(super) fn metadata_temp(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
@@ -143,6 +143,7 @@ pub(super) fn validate_version(container: &Path, number: VersionNum) -> Result<V
     })
 }
 
+#[must_use = "dropping the guard removes the staging directory"]
 pub struct StageGuard {
     pub path: PathBuf,
 }
@@ -176,7 +177,7 @@ impl StageGuard {
 impl Drop for StageGuard {
     fn drop(&mut self) {
         if let Err(error) = remove_tree_if_present(&self.path) {
-            tracing::error!(?error, "staging cleanup failed");
+            tracing::error!(path = %self.path.display(), ?error, "staging cleanup failed");
         }
     }
 }
@@ -197,21 +198,17 @@ pub fn version_dir(path: &Path) -> Option<VersionNum> {
 }
 
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    read_json_limited(path, METADATA_LIMIT)
-}
-
-pub(super) fn read_json_limited<T: DeserializeOwned>(path: &Path, limit: usize) -> Result<T> {
-    let bytes = read_limited(path, limit)?;
+    let bytes = read_metadata(path)?;
     serde_json::from_slice(&bytes).map_err(|error| invalid(format!("{}: {error}", path.display())))
 }
 
 pub(super) fn read_toml<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    let bytes = read_limited(path, METADATA_LIMIT)?;
+    let bytes = read_metadata(path)?;
     let text = std::str::from_utf8(&bytes).map_err(|error| Error::Config(error.to_string()))?;
     toml::from_str(text).map_err(|error| Error::Config(error.to_string()))
 }
 
-fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
+fn read_metadata(path: &Path) -> Result<Vec<u8>> {
     if !fs::symlink_metadata(parent(path)?)?.is_dir() || !fs::symlink_metadata(path)?.is_file() {
         return Err(invalid(format!(
             "expected a regular metadata file: {}",
@@ -220,11 +217,11 @@ fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
     }
     let mut bytes = Vec::new();
     File::open(path)?
-        .take(limit as u64 + 1)
+        .take(METADATA_LIMIT as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
+    if bytes.len() > METADATA_LIMIT {
         return Err(invalid(format!(
-            "metadata exceeds {limit} bytes: {}",
+            "metadata exceeds {METADATA_LIMIT} bytes: {}",
             path.display()
         )));
     }
@@ -233,7 +230,7 @@ fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
 
 pub(super) fn write_staged_json(path: &Path, value: &impl Serialize) -> Result<()> {
     // The prepared directory is published as a unit. A temporary name could collide with an original.
-    write_metadata(path, &serde_json::to_vec(value)?, METADATA_LIMIT)?;
+    write_metadata(path, &serde_json::to_vec(value)?)?;
     sync_parent(path)
 }
 
@@ -243,9 +240,9 @@ pub(crate) fn discard_temp(path: &Path) {
     }
 }
 
-pub(super) fn atomic_bytes_limited(path: &Path, value: &[u8], limit: usize) -> Result<()> {
+pub(super) fn write_metadata_atomically(path: &Path, value: &[u8]) -> Result<()> {
     let temp = path.with_extension("tmp");
-    write_metadata(&temp, value, limit)?;
+    write_metadata(&temp, value)?;
     rename(&temp, path)
 }
 
@@ -255,9 +252,9 @@ fn private_output() -> OpenOptions {
     options
 }
 
-fn write_metadata(path: &Path, value: &[u8], limit: usize) -> Result<()> {
-    if value.len() > limit {
-        return Err(invalid(format!("metadata exceeds {limit} bytes")));
+fn write_metadata(path: &Path, value: &[u8]) -> Result<()> {
+    if value.len() > METADATA_LIMIT {
+        return Err(invalid(format!("metadata exceeds {METADATA_LIMIT} bytes")));
     }
     let mut file = private_output().create(true).truncate(true).open(path)?;
     file.write_all(value)?;
@@ -279,13 +276,9 @@ pub fn sync_parent(path: &Path) -> Result<()> {
 }
 
 pub(super) fn rename_into(from: &Path, to: &Path) -> Result<()> {
-    rename_noreplace(from, to)?;
-    sync_renamed(from, to)
-}
-
-pub(super) fn rename_noreplace(from: &Path, to: &Path) -> Result<()> {
     renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)
-        .map_err(|error| target_io_error(error.into()))
+        .map_err(|error| target_io_error(error.into()))?;
+    sync_renamed(from, to)
 }
 
 fn target_io_error(error: io::Error) -> Error {

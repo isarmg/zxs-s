@@ -36,28 +36,20 @@ impl Store {
 
     // Rewrite identity only on a verified staged copy; recycle keeps the original ID.
     pub fn prepare_copy(path: &Path, expected: &Detail, target: &ContainerId) -> Result<()> {
-        finish_copy(
-            path,
-            &(&expected.container).into(),
-            &expected.versions,
-            |mut meta| {
-                if &meta.id == target {
-                    return None;
-                }
-                meta.id.clone_from(target);
-                Some(meta)
-            },
-        )
-        .map(drop)
+        let mut metadata = verify_copy(path, &(&expected.container).into(), &expected.versions)?;
+        if &metadata.id != target {
+            metadata.id.clone_from(target);
+            write_staged_json(&Layout::metadata(path), &metadata)?;
+        }
+        Ok(())
     }
 }
 
-pub(super) fn finish_copy(
+pub(super) fn verify_copy(
     path: &Path,
     expected: &ArchivedContainer,
     expected_versions: &[Version],
-    update: impl FnOnce(ContainerMeta) -> Option<ContainerMeta>,
-) -> Result<Vec<Version>> {
+) -> Result<ContainerMeta> {
     let metadata = container_meta(path)?;
     let versions = read_version_files(path)?;
     let head = versions.last().ok_or(Error::Recovery)?;
@@ -66,10 +58,7 @@ pub(super) fn finish_copy(
         return Err(Error::IncompleteHistory(path.into()));
     }
     verify_payloads(path, &versions)?;
-    if let Some(metadata) = update(metadata) {
-        write_staged_json(&Layout::metadata(path), &metadata)?;
-    }
-    Ok(versions)
+    Ok(metadata)
 }
 
 fn verify_payloads(path: &Path, versions: &[Version]) -> Result<()> {

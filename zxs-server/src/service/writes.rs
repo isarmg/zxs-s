@@ -42,6 +42,7 @@ impl Key {
     }
 }
 
+#[must_use = "dropping this guard releases the resource locks"]
 pub(super) struct ResourceGuard<'a> {
     owner: &'a Writes,
     keys: Arc<[Key]>,

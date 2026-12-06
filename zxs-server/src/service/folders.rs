@@ -21,7 +21,7 @@ impl State {
             let change = Change::CreateFolder {
                 folder: folder.clone(),
             };
-            let cleanup = self.transact(&tx_id, &change)?;
+            let cleanup = self.apply_and_index(&tx_id, &change)?;
             Ok((true, cleanup))
         })?;
         Ok((Folder { folder }, created))
@@ -48,7 +48,7 @@ impl State {
                 from: from.clone(),
                 to: to.clone(),
             };
-            Ok(((), self.transact(&tx_id, &change)?))
+            Ok(((), self.apply_and_index(&tx_id, &change)?))
         })?;
         Ok(Folder {
             folder: movement.to,
@@ -69,7 +69,7 @@ impl State {
             let change = Change::DeleteFolder {
                 folder: folder.clone(),
             };
-            Ok(((), self.transact(&tx_id, &change)?))
+            Ok(((), self.apply_and_index(&tx_id, &change)?))
         })?;
         Ok(Folder { folder })
     }

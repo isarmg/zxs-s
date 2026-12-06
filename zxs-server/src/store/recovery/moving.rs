@@ -27,7 +27,7 @@ impl Store {
         let source_disk = self.paths.data_disk(from)?;
         self.require_disk(DiskKind::Data, &source_disk)?;
         let target = &stage
-            .insert(self.stage(DiskKind::Data, &destination, tx)?)
+            .insert(self.create_stage(DiskKind::Data, &destination, tx)?)
             .path;
         copy_tree_contents(&self.paths.folder(from), target)?;
         Ok(target)

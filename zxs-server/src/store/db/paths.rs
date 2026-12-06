@@ -74,25 +74,37 @@ pub(super) fn descendants(key: &str) -> (String, String) {
     (format!("{trimmed}/"), format!("{trimmed}0"))
 }
 
+enum Occupant {
+    Folder,
+    Container,
+}
+
 pub(super) fn container_slot(conn: &Connection, path: &FolderPath) -> Result<()> {
     match occupant(conn, path)? {
-        Some(true) => Err(conflict("the path is occupied by folder", path)),
-        Some(false) => Err(conflict("the path is occupied by a container:", path)),
+        Some(Occupant::Folder) => Err(conflict("the path is occupied by folder", path)),
+        Some(Occupant::Container) => Err(conflict("the path is occupied by a container:", path)),
         None => Ok(()),
     }
 }
 
 pub(super) fn folder_slot(conn: &Connection, path: &FolderPath) -> Result<bool> {
     match occupant(conn, path)? {
-        Some(false) => Err(conflict("the path is occupied by a container:", path)),
-        found => Ok(found.is_some()),
+        Some(Occupant::Folder) => Ok(true),
+        Some(Occupant::Container) => Err(conflict("the path is occupied by a container:", path)),
+        None => Ok(false),
     }
 }
 
-fn occupant(conn: &Connection, path: &FolderPath) -> Result<Option<bool>> {
+fn occupant(conn: &Connection, path: &FolderPath) -> Result<Option<Occupant>> {
     let sql = "SELECT 1 FROM folders WHERE path=?1
                UNION ALL SELECT 0 FROM containers WHERE path_key=?1";
-    rows::one(conn, sql, [path.as_str()], |row| Ok(row.get(0)?))
+    rows::one(conn, sql, [path.as_str()], |row| {
+        Ok(if row.get::<_, bool>(0)? {
+            Occupant::Folder
+        } else {
+            Occupant::Container
+        })
+    })
 }
 
 pub(super) fn require_folder(conn: &Connection, path: &FolderPath) -> Result<()> {
@@ -125,8 +137,8 @@ pub(super) fn move_folder(tx: &Transaction<'_>, from: &FolderPath, to: &FolderPa
 
 pub(super) fn require_parent(conn: &Connection, parent: &FolderPath) -> Result<()> {
     match occupant(conn, parent)? {
-        Some(true) => Ok(()),
-        Some(false) => Err(conflict("the path is occupied by a container:", parent)),
+        Some(Occupant::Folder) => Ok(()),
+        Some(Occupant::Container) => Err(conflict("the path is occupied by a container:", parent)),
         None => Err(Error::Missing("folder not found")),
     }
 }

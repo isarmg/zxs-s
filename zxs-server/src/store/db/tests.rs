@@ -26,7 +26,7 @@ fn listing_fixture() -> Result<Connection> {
 }
 
 fn patch_fixture() -> Result<(Connection, Container)> {
-    let connection = Connection::open_in_memory()?;
+    let mut connection = Connection::open_in_memory()?;
     connection.execute_batch("PRAGMA foreign_keys=ON")?;
     connection.execute_batch(SCHEMA)?;
     let container = Container {
@@ -39,7 +39,7 @@ fn patch_fixture() -> Result<(Connection, Container)> {
         created_at: 1,
         updated_at: 1,
     };
-    super::write_index(&connection, |tx| {
+    super::write_index(&mut connection, |tx| {
         super::put_folder(tx, &container.folder)?;
         add_container(tx, &container)?;
         tx.execute(
@@ -133,7 +133,7 @@ fn tag_patch_only_updates_summary_and_tag_rows() -> Result<()> {
 
 #[test]
 fn reidentification_collision_preserves_the_original_container_and_history() -> Result<()> {
-    let (connection, previous) = patch_fixture()?;
+    let (mut connection, previous) = patch_fixture()?;
     let occupied = ContainerId::parse("b".repeat(32))?;
     connection.execute(
         "INSERT INTO containers(id,folder,name,data) VALUES (?1,'/other','neighbor','{}')",
@@ -144,7 +144,7 @@ fn reidentification_collision_preserves_the_original_container_and_history() -> 
         folder: FolderPath::parse("/other")?,
         ..previous.clone()
     };
-    let failed = super::write_index(&connection, |tx| {
+    let failed = super::write_index(&mut connection, |tx| {
         super::put_folder(tx, &target.folder)?;
         super::move_container(tx, &previous, &target)
     });

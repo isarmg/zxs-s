@@ -1,4 +1,4 @@
-mod transfer;
+use std::{fs::OpenOptions, io::Write};
 
 use tokio::sync::mpsc::Receiver;
 
@@ -7,7 +7,7 @@ use super::{
     NewVersion, Resource, Result, StageGuard, State, TxId, Version, VersionNum, new_container_id,
     new_tx_id, now, sort_tags,
 };
-use crate::domain::ContainerMeta;
+use crate::domain::{ContainerMeta, invalid, update_hash};
 use crate::store::{DiskKind, Layout};
 
 pub enum UploadIntent {
@@ -96,7 +96,7 @@ impl State {
             }
         };
         let disk = self.store.paths.data_disk(target.location().0)?;
-        let staging = self.store.stage(DiskKind::Data, &disk, &tx_id)?;
+        let staging = self.store.create_stage(DiskKind::Data, &disk, &tx_id)?;
         let upload = Box::new(Upload {
             tx_id,
             headers,
@@ -138,18 +138,18 @@ impl State {
         let id = container.id.clone();
         let path = container.folder.child(&container.name)?;
         self.publish(&[Resource::Container(&id), Resource::Path(&path)], || {
-            let mut container = self.publication_target(container, upload.next, &path)?;
+            let mut container = self.recheck_upload_target(container, upload.next, &path)?;
             container.updated_at = container.updated_at.max(version.created_at);
             container.latest_version = upload.next;
             container.latest_blake3 = version.blake3.clone();
             let commit = Commit { container, version };
             let change = Change::Publish { commit: &commit };
-            let cleanup = self.transact(&upload.tx_id, &change)?;
+            let cleanup = self.apply_and_index(&upload.tx_id, &change)?;
             Ok((commit, cleanup))
         })
     }
 
-    fn publication_target(
+    fn recheck_upload_target(
         &self,
         container: Container,
         next: VersionNum,
@@ -159,6 +159,7 @@ impl State {
             self.require_vacant_container(path)?;
             return Ok(container);
         }
+        // Append checks the path and version, and keeps tag edits made during upload.
         let current = self.container(&container.id)?;
         if current.name != container.name || current.folder != container.folder {
             return Err(Error::PathChanged(
@@ -182,14 +183,32 @@ pub(super) fn check_expected(latest: VersionNum, expected: VersionNum) -> Result
 
 impl Upload {
     /// Writes and seals the payload, returning its verified BLAKE3 hash.
-    pub fn receive(&self, chunks: Receiver<Vec<u8>>) -> Result<Blake3Hash> {
+    pub fn receive(&self, mut chunks: Receiver<Vec<u8>>) -> Result<Blake3Hash> {
         let path =
             Layout::version(&self.staging.path, self.next).join(self.target.location().1.as_str());
-        transfer::receive(
-            chunks,
-            &path,
-            self.headers.size,
-            self.headers.expected.as_ref(),
-        )
+        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        let mut hasher = blake3::Hasher::new();
+        let mut remaining = self.headers.size;
+        while let Some(chunk) = chunks.blocking_recv() {
+            remaining = remaining
+                .checked_sub(chunk.len() as u64)
+                .ok_or_else(|| invalid("payload exceeds Content-Length"))?;
+            update_hash(&mut hasher, &chunk);
+            file.write_all(&chunk)?;
+        }
+        if remaining != 0 {
+            return Err(invalid("payload length does not match Content-Length"));
+        }
+        let actual = Blake3Hash::parse(hasher.finalize().to_hex().to_string())?;
+        if self
+            .headers
+            .expected
+            .as_ref()
+            .is_some_and(|expected| expected != &actual)
+        {
+            return Err(invalid("payload BLAKE3 does not match headers"));
+        }
+        file.sync_all()?;
+        Ok(actual)
     }
 }

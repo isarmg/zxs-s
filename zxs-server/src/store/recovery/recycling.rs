@@ -11,7 +11,7 @@ use crate::{
         ArchivedContainer, Container, Detail, DiskName, Error, FileName, FolderPath, RecycleId,
         RecycleInfo, Recycled, Result, TxId, Version, invalid,
     },
-    store::integrity::finish_copy,
+    store::integrity::verify_copy,
 };
 
 use super::{
@@ -36,7 +36,7 @@ impl Store {
     pub fn prepare_archive(&self, tx: &TxId, entry: &Recycled, expected: &Detail) -> Result<()> {
         self.require_disk(DiskKind::Data, &expected.container.folder.disk()?)?;
         let source = self.paths.container(&expected.container);
-        let incoming = self.paths.stage(&entry.recycle_disk, tx);
+        let incoming = self.paths.stage_path(&entry.recycle_disk, tx);
         let container = incoming.join(entry.container.name.as_str());
         let copy = || {
             require_container(&source, &entry.container.id)?;
@@ -68,10 +68,10 @@ impl Store {
     ) -> Result<PathBuf> {
         let source_disk = self.paths.data_disk(source)?;
         publish_then_retire(
-            &self.paths.stage(&entry.recycle_disk, tx),
+            &self.paths.stage_path(&entry.recycle_disk, tx),
             &self.paths.recycled_entry(entry),
             &self.paths.folder(source),
-            self.paths.stage(&source_disk, tx),
+            self.paths.stage_path(&source_disk, tx),
         )
     }
 
@@ -168,7 +168,9 @@ impl Store {
         let head = versions.last().ok_or(Error::Recovery)?;
         require_archive_summary(entry, &batch, &source, head)?;
         copy_tree_contents(&source, copied)?;
-        finish_copy(copied, &entry.container, &versions, |_| Some(c.metadata()))
+        verify_copy(copied, &entry.container, &versions)?;
+        write_staged_json(&Layout::metadata(copied), &c.metadata())?;
+        Ok(versions)
     }
 
     pub(super) fn install_restore(
@@ -180,17 +182,17 @@ impl Store {
         let destination = container.folder.child(&container.name)?;
         let disk = self.paths.data_disk(&destination)?;
         publish_then_retire(
-            &self.paths.stage(&disk, tx),
+            &self.paths.stage_path(&disk, tx),
             &self.paths.folder(&destination),
             &self.paths.recycled_entry(entry),
-            self.paths.stage(&entry.recycle_disk, tx),
+            self.paths.stage_path(&entry.recycle_disk, tx),
         )
     }
 
     pub(super) fn detach_archive(&self, entry: &Recycled, tx: &TxId) -> Result<PathBuf> {
         retire(
             &self.paths.recycled_entry(entry),
-            self.paths.stage(&entry.recycle_disk, tx),
+            self.paths.stage_path(&entry.recycle_disk, tx),
         )
     }
 }
