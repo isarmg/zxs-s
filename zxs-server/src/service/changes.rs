@@ -110,7 +110,6 @@ impl State {
             let change = Change::MoveContainer {
                 previous,
                 container: container.clone(),
-                staged: false,
             };
             self.transact(&tx_id, &change)?;
             return Ok(container);
@@ -139,7 +138,6 @@ impl State {
             let change = Change::MoveContainer {
                 previous,
                 container: container.clone(),
-                staged: true,
             };
             Ok((container, self.transact(&tx_id, &change)?))
         })

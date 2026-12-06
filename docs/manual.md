@@ -68,10 +68,13 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs/data reset-pa
 - **监听地址**：`zxs serve --listen <IP:端口>` 覆盖配置中的监听地址。
 - **启动与接盘**。启动和 `verify` 都扫描库根的一级子目录，按 `.zxs/disk.toml` 发现在线盘并读取 `kind` 分类。缺少标记的目录跳过。标记无效或盘 ID 重复时报告错误。启动时锁定在线数据盘，同步在线盘的文件系统，再扫描正式目录建立内存 SQLite 索引。索引建立后，逐盘创建或确认 `.zxs/staging/`，并清理其中的暂存内容。客户端根目录显示本次发现的数据盘。增减磁盘时先停服，完成挂载变更后重启。
 - **配置**。`<DATA_DIR>/.zxs/config.toml` 保存 `listen` 和 `password_hash`。
+- **版本号**。服务端和准备工具从 `v000001` 等目录名读取版本号。版本目录内的 `.zxs` 保存 `created_at`、`name_at_commit`、`size` 和 `blake3`。HTTP 回执及历史详情仍用 `version` 返回版本号。旧盘面若在版本 `.zxs` 内保存 `version`，当前程序会报告元数据格式错误。
 - **移动与回收**。同盘改名保留容器 ID 和更新时间。跨盘移动、回收和还原先回读校验目标，再发布并同步，随后移走源。每块盘使用自己的 `.zxs/staging/` 存放待发布与退役内容。归档批次名为 `<Unix秒>_<回收ID>`，其中的 `.zxs` 记录回收时的容器目录名。还原和彻底删除核对归档摘要及目录内容，发现分歧时保留归档。跨盘目标和还原后的容器分配新 ID。若断电时源和目标都在正式目录，重启后两边都可查询。
 - **异常恢复与核验**。恢复按正式目录中的实际版本重建。若裁剪中断，已经移出正式目录的版本纳入暂存清理，仍在正式位置的版本可以继续访问。文件系统同步或正式目录扫描失败时保留暂存并报告错误。`verify` 以 `Data disks:` 和 `Recycle disks:` 列出发现的盘名，无盘显示 `(none)`。它核对各版本原件的 BLAKE3，报告版本目录里多出的条目，核验成功后输出 `Verified N versions`。核对整版或整容器丢失时可对照独立备份。
 
 ### 双根库改用同一根目录
+
+以下挂载步骤以当前盘面格式为前提。
 
 先停服，沿用原数据根和已有数据盘的挂载名。将现有回收盘改挂到同一库根的一级子目录，例如从 `/srv/zxs/recycle/rec1` 改挂到 `/srv/zxs/data/rec1`。如果目标名已被某块盘占用，为回收盘另选挂载名。更新系统挂载配置和启动命令，移除 `--recycle-dir` 与 `ZXS_RECYCLE_DIR`。从 `<DATA_DIR>/.zxs/config.toml` 删除 `recycle_dir` 及尚存的 `data_disks`、`recycle_disks` 列表。运行 `zxs --data-dir <库根> verify`，核对 `Data disks:` 和 `Recycle disks:` 列出的盘名与计划上线的盘一致，再启动服务。
 
@@ -86,7 +89,7 @@ zxs-prepare prune /mnt/disk1 资料/初稿.txt --renumber
 
 第一条命令保留实际存在的第 3 版及之后的版本，永久删除更早版本。指定的首保留版须存在，最新版始终保留。第二条命令将全部现存版本按原顺序重新编号为 v1、v2、v3……。发生重新编号时会生成新容器 ID，旧版本链接失效，已检出的本地文件仍在原处。
 
-也可以一次完成裁剪和重新编号。先用 `--inspect` 查看原容器 ID 与版本，再同时指定 `--retain-from`、`--renumber` 和 `--expected-id <原容器ID>`。重新编号在原容器内逐个改名。命令报错时，先用 `--inspect` 核对当前容器 ID 和版本，再决定如何继续。
+也可以一次完成裁剪和重新编号。先用 `--inspect` 查看原容器 ID 与版本，再同时指定 `--retain-from`、`--renumber` 和 `--expected-id <原容器ID>`。重编号先发布新容器 ID，再逐个移动版本目录，版本元数据与原件随目录一起移动。命令报错时，先用 `--inspect` 核对当前容器 ID 和现存版本，再决定如何继续。
 
 ### 升级到 v1.0.0
 
@@ -130,7 +133,7 @@ zxs-prepare prune /mnt/disk1 资料/初稿.txt --renumber
 
 - **依赖同步**：需 Python 3.11+。运行各自目录下的 `python3 tools/sync_vendor.py --check` 校验离线依赖和平台裁剪。裁剪按 Cargo 解析出的目标和功能进行：服务端只保留 Linux amd64 / arm64，客户端的清单也覆盖磁盘准备工具。锁文件中的非目标平台依赖仅保留离线解析和许可证所需的文件。升级依赖时先更新相关 `Cargo.lock`，再运行对应的 `tools/sync_vendor.py`。
 - **测试执行**：根目录运行 `python3 tests/run.py`（支持 `--suite rust|integration|desktop|browser`），详见 [测试说明](../tests/README.md)。CI 对全部工程强制执行 `cargo clippy --all-targets --all-features -- -D clippy::pedantic -D warnings`。
-- **发行标签**。标签须与对应 `Cargo.toml` 版本一致。联合发行提供 Windows x64、macOS ARM64、Linux x86_64 的桌面客户端和准备工具，以及 Linux x86_64 服务端。归档中的 `BUILD.txt` 记录版本、提交与编译器信息，发布页的 `SHA256SUMS` 列出七个发布包的校验值。
+- **发行标签**。标签须与对应 `Cargo.toml` 版本一致。盘面格式变更时随联合标签同步发行服务端与准备工具。联合发行提供 Windows x64、macOS ARM64、Linux x86_64 的桌面客户端和准备工具，以及 Linux x86_64 服务端。归档中的 `BUILD.txt` 记录版本、提交与编译器信息，发布页的 `SHA256SUMS` 列出七个发布包的校验值。
 
 ---
 

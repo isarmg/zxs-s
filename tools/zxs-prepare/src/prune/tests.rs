@@ -38,7 +38,6 @@ impl Fixture {
             paths::write_json(
                 &directory.join(SYSTEM),
                 &VersionMeta {
-                    number,
                     created_at: u64::from(number) + 2,
                     name_at_commit: "文件.txt".to_owned(),
                     size: 4,
@@ -92,6 +91,7 @@ fn renumber_keeps_retained_payloads_and_publishes_new_identity() -> Result<()> {
     )?;
     let old_directory_inode = fs::metadata(container.join("v000008"))?.ino();
     let old_inode = fs::metadata(container.join("v000008/文件.txt"))?.ino();
+    let old_metadata = fs::read(container.join("v000008/.zxs"))?;
     let before = inspect(&fixture.0, CONTAINER)?;
     assert!(prune(&fixture.0, CONTAINER, Some(4), true, Expected::None).is_err());
     let output = prune(
@@ -117,6 +117,7 @@ fn renumber_keeps_retained_payloads_and_publishes_new_identity() -> Result<()> {
     let newest = container.join("v000002/文件.txt");
     assert_eq!(fs::read(&newest)?, 8_u32.to_le_bytes());
     assert_eq!(fs::metadata(newest)?.ino(), old_inode);
+    assert_eq!(fs::read(container.join("v000002/.zxs"))?, old_metadata);
     assert!(
         prune(
             &fixture.0,
@@ -189,25 +190,41 @@ fn prune_rejects_a_same_size_corrupt_retained_payload() -> Result<()> {
 }
 
 #[test]
-fn failed_metadata_replacement_puts_the_version_directory_back() -> Result<()> {
-    let fixture = Fixture::new(&[2, 4])?;
+fn interrupted_renumber_keeps_completed_moves_readable_under_the_new_id() -> Result<()> {
+    let fixture = Fixture::new(&[3, 4, 8])?;
     let target = Target::open(&fixture.0, CONTAINER)?;
-    let item = Renumbered {
-        old_version: 2,
-        new_version: 1,
-    };
-    assert!(
-        target
-            .rename_version(&item, &target.staging.join("missing"))
-            .is_err()
-    );
+    let (mut identity, _) = target.history()?;
+    identity.id = identifier(None)?;
+    let mappings = [
+        Renumbered {
+            old_version: 3,
+            new_version: 1,
+        },
+        Renumbered {
+            old_version: 4,
+            new_version: 2,
+        },
+        Renumbered {
+            old_version: 8,
+            new_version: 3,
+        },
+    ];
+    // Occupy the second destination after inspecting history to interrupt the sequence.
+    paths::rename_new(
+        &target.container.join("v000008"),
+        &target.container.join("v000002"),
+    )?;
+    assert!(target.renumber(&identity, &mappings, &[]).is_err());
     let (container, versions) = target.history()?;
-    assert_eq!(container.id, CONTAINER_ID);
-    assert!(versions.iter().map(|version| version.number).eq([2, 4]));
-    assert_eq!(
-        fs::read(fixture.container().join("v000002/文件.txt"))?,
-        2_u32.to_le_bytes()
-    );
+    assert_eq!(container.id, identity.id);
+    assert!(versions.iter().map(|(number, _)| *number).eq([1, 2, 4]));
+    for (current, original) in [(1, 3_u32), (2, 8), (4, 4)] {
+        let path = target
+            .container
+            .join(version_name(current))
+            .join("文件.txt");
+        assert_eq!(fs::read(path)?, original.to_le_bytes());
+    }
     Ok(())
 }
 

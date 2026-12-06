@@ -77,6 +77,26 @@ pub struct Version {
     pub blake3: Blake3Hash,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VersionMeta {
+    pub created_at: u64,
+    pub name_at_commit: FileName,
+    pub size: u64,
+    pub blake3: Blake3Hash,
+}
+
+impl Version {
+    pub fn metadata(&self) -> VersionMeta {
+        VersionMeta {
+            created_at: self.created_at,
+            name_at_commit: self.name_at_commit.clone(),
+            size: self.size,
+            blake3: self.blake3.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Detail {
@@ -235,7 +255,6 @@ pub enum Change<'a> {
     MoveContainer {
         previous: Container,
         container: Container,
-        staged: bool,
     },
     Recycle {
         source: &'a FolderPath,

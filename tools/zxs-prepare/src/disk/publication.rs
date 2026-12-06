@@ -59,7 +59,12 @@ impl Disk {
             fs::remove_dir(&stage)?;
         }
         fs::remove_file(self.pending())?;
-        paths::sync_dir(&self.work)?;
+        paths::sync_dir(&self.work).map_err(|error| {
+            invalid(format!(
+                "磁盘已准备，清理准备记录后的同步失败。请使用 scan 核对磁盘状态 · {} · {error}",
+                self.work.display()
+            ))
+        })?;
         Ok(Report {
             root: self.root.clone(),
             kind: pending.kind,

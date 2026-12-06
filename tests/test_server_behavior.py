@@ -340,7 +340,8 @@ class ServerBehavior(ServerCase):
         self.assertEqual(set(metadata), {"container_id", "tags", "created_at", "updated_at"})
         self.assertEqual(metadata["container_id"], cid)
         self.assertEqual({entry.name for entry in version.iterdir()}, {".zxs", name})
-        self.assertEqual(json.loads((version / ".zxs").read_bytes()), commit["version"])
+        self.assertEqual(json.loads((version / ".zxs").read_bytes()),
+                         {key: value for key, value in commit["version"].items() if key != "version"})
         self.assertEqual((version / name).read_bytes(), contents)
 
         updated = self.zxs.http("PATCH", f"/containers/{cid}/tags", 200, {"add": ["kept"], "remove": []})[0]
@@ -354,18 +355,22 @@ class ServerBehavior(ServerCase):
         self.assertNotIn("folder", entry["container"])
         self.assertEqual((batch / name / "v000001" / name).read_bytes(), contents)
 
-    def test_generated_config_and_recycle_manifest_reject_unknown_fields(self):
+    def test_generated_config_and_storage_metadata_reject_unknown_fields(self):
         t = self.zxs
         cid = self.create("/disk1", "note.txt", b"archived")["container"]["container_id"]
         entry = t.http("DELETE", f"/containers/{cid}", 200)[0]
         t.stop()
         config = t.data / ".zxs/config.toml"
-        manifest = t.archived(entry) / ".zxs"
+        batch = t.archived(entry)
+        manifest = batch / ".zxs"
         metadata = json.loads(manifest.read_bytes())
+        version = batch / "note.txt/v000001/.zxs"
+        version_metadata = json.loads(version.read_bytes())
         self.assertIn("Verified 1 versions", t.offline("verify"))
         for path, content, unknown in (
             (config, b'listen_addr = "0.0.0.0:7739"\n' + config.read_bytes(), "listen_addr"),
             (manifest, json.dumps(metadata | {"original_folder": "/disk1"}).encode(), "original_folder"),
+            (version, json.dumps(version_metadata | {"version": 1}).encode(), "version"),
         ):
             with self.subTest(field=unknown):
                 saved = path.read_bytes()
@@ -1659,6 +1664,10 @@ class ServerBehavior(ServerCase):
         relative = f"docs/{name}"
         t.stop()
         path = t.path(original)
+        kept = [
+            ((path / "v000002/.zxs").read_bytes(), b"first kept"),
+            ((path / "v000003/.zxs").read_bytes(), b"second kept"),
+        ]
         inspected = json.loads(t.local(PREPARE, [*t.prune_args(disk, relative), "--inspect"]))
         self.assertEqual(inspected, {"container_id": old_id, "versions": [1, 2, 3]})
         t.prune(disk, relative, 2, renumber=True, expected=1)
@@ -1674,10 +1683,10 @@ class ServerBehavior(ServerCase):
         ])
         t.prune(disk, relative, 2, renumber=True, expected_id=old_id, expected=1)
         self.assertEqual(json.loads((path / ".zxs").read_text())["container_id"], new_id)
-        for number, version, body in ((1, second, b"first kept"), (2, third, b"second kept")):
+        for number, (metadata, body) in enumerate(kept, 1):
             directory = path / f"v{number:06d}"
             self.assertEqual((directory / name).read_bytes(), body)
-            self.assertEqual(json.loads((directory / ".zxs").read_text()), version | {"version": number})
+            self.assertEqual((directory / ".zxs").read_bytes(), metadata)
         self.assertFalse((path / "v000003").exists())
         self.assertEqual(t.prune(disk, relative, renumber=True), {"removed": [], "retained": [1, 2]})
         inspected = json.loads(t.local(PREPARE, [*t.prune_args(disk, relative), "--inspect"]))
@@ -1704,6 +1713,7 @@ class ServerBehavior(ServerCase):
         disk = t.data / "disk1"
         marker = (disk / ".zxs/disk.toml").read_bytes()
         t.stop()
+        metadata = (disk / relative / "v000002/.zxs").read_bytes()
         outside = Path(self.enterContext(TemporaryDirectory(prefix="zxs-detached-")))
         mounted = disk.rename(outside / "backup-disk")
         try:
@@ -1729,7 +1739,7 @@ class ServerBehavior(ServerCase):
             container = mounted / relative
             self.assertEqual({child.name for child in container.iterdir()}, {".zxs", "v000001"})
             self.assertEqual((container / "v000001" / name).read_bytes(), b"newer bytes")
-            self.assertEqual(json.loads((container / "v000001/.zxs").read_text()), latest | {"version": 1})
+            self.assertEqual((container / "v000001/.zxs").read_bytes(), metadata)
             self.assertFalse(list((mounted / ".zxs/staging").iterdir()))
         finally:
             mounted.rename(disk)
@@ -1737,6 +1747,7 @@ class ServerBehavior(ServerCase):
         t.login_session()
         t.http("GET", f"/containers/{old_id}", 404)
         self.assertEqual(self.detail(new_id)["container"]["tags"], ["kept"])
+        self.assertEqual(self.detail(new_id)["versions"], [latest | {"version": 1}])
         self.assertEqual(t.http("GET", f"/containers/{new_id}/versions/1/payload", 200)[0], b"newer bytes")
 
     def test_disk_identity_preflight_does_not_block_another_disk(self):
@@ -1820,24 +1831,24 @@ class ServerBehavior(ServerCase):
             saved.rename(head)
         self.assertEqual(self.append(cid, 2, b"new")["version"]["version"], 3)
 
-    def test_mismatched_disk_version_number_refuses_cold_start(self):
+    def test_noncanonical_version_directory_refuses_cold_start(self):
         t = self.zxs
         first = self.create("/disk1", "revision.txt", b"first")
         cid = first["container"]["container_id"]
         second = self.append(cid, 1, b"second")["version"]
         path = t.path(first["container"])
         t.stop()
-        metadata = path / "v000001/.zxs"
-        original = metadata.read_bytes()
-        metadata.write_text(json.dumps(second))
+        original = path / "v000002"
+        invalid = original.rename(path / "v0000002")
         try:
+            t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
             with self.assertRaisesRegex(AssertionError, "server did not start"):
                 t.start()
             self.assertEqual((path / "v000001/revision.txt").read_bytes(), b"first")
-            self.assertEqual((path / "v000002/revision.txt").read_bytes(), b"second")
+            self.assertEqual((invalid / "revision.txt").read_bytes(), b"second")
         finally:
             t.stop()
-            metadata.write_bytes(original)
+            invalid.rename(original)
         t.start()
         t.login_session()
         self.assertEqual(self.detail(cid)["versions"], [first["version"], second])
@@ -2076,12 +2087,13 @@ class ServerBehavior(ServerCase):
         retained, head = 999_998, 1_000_000
         first_version = first["version"] | {"version": retained}
         third = third | {"version": head}
-        for previous, version in ((1, first_version), (3, third)):
-            renamed = (path / f"v{previous:06d}").rename(path / f"v{version['version']:06d}")
-            (renamed / ".zxs").write_text(json.dumps(version))
+        (path / "v000001").rename(path / f"v{retained:06d}")
+        (path / "v000003").rename(path / f"v{head:06d}")
         t.start()
         t.login_session()
         self.assertEqual(self.detail(cid)["versions"], [first_version, third])
+        for number, body in ((retained, b"first"), (head, b"third")):
+            self.assertEqual(t.http("GET", f"/containers/{cid}/versions/{number}/payload", 200)[0], body)
         t.http("GET", f"/containers/{cid}/versions/999999/payload", 404)
         t.stop()
         disk = t.data / "disk2"

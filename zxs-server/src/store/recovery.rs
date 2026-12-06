@@ -42,8 +42,7 @@ impl Store {
         if latest != Some(c.latest_version) {
             return Err(Error::Recovery);
         }
-        let head = validate_version(&Layout::version(&path, c.latest_version), c.latest_version)
-            .map_err(|_| Error::Recovery)?;
+        let head = validate_version(&path, c.latest_version).map_err(|_| Error::Recovery)?;
         if c.latest_blake3 != head.blake3 {
             return Err(Error::Recovery);
         }
@@ -63,16 +62,14 @@ impl Store {
             Change::MoveContainer {
                 previous,
                 container,
-                staged,
             } => {
                 let source = previous.folder.disk()?;
                 let target = container.folder.disk()?;
                 self.require_disk(Data, &source)?;
-                if source != target {
-                    self.require_disk(Data, &target)?;
-                }
-                if !staged {
+                if source == target {
                     require_container(&self.paths.container(previous), &previous.id)?;
+                } else {
+                    self.require_disk(Data, &target)?;
                 }
                 Ok(())
             }
@@ -132,8 +129,7 @@ impl Store {
             Change::MoveContainer {
                 previous,
                 container,
-                staged,
-            } => self.move_container(previous, container, tx, *staged)?,
+            } => self.move_container(previous, container, tx)?,
             Change::Recycle { source, entry } => Some(self.apply_archive(source, tx, entry)?),
             Change::Restore { detail, entry } => {
                 Some(self.install_restore(&detail.container, entry, tx)?)
@@ -172,26 +168,22 @@ impl Store {
         previous: &Container,
         container: &Container,
         tx: &TxId,
-        staged: bool,
     ) -> Result<Option<PathBuf>> {
-        if staged {
-            let from = previous.folder.child(&previous.name)?;
-            let to = container.folder.child(&container.name)?;
-            let source_disk = self.paths.data_disk(&from)?;
-            let target_disk = self.paths.data_disk(&to)?;
-            return moving::publish_then_retire(
-                &self.paths.stage(&target_disk, tx),
-                &self.paths.folder(&to),
-                &self.paths.folder(&from),
-                self.paths.stage(&source_disk, tx),
-            )
-            .map(Some);
+        let source_disk = previous.folder.disk()?;
+        let target_disk = container.folder.disk()?;
+        let source = self.paths.container(previous);
+        let target = self.paths.container(container);
+        if source_disk == target_disk {
+            rename_into(&source, &target)?;
+            return Ok(None);
         }
-        rename_into(
-            &self.paths.container(previous),
-            &self.paths.container(container),
-        )?;
-        Ok(None)
+        moving::publish_then_retire(
+            &self.paths.stage(&target_disk, tx),
+            &target,
+            &source,
+            self.paths.stage(&source_disk, tx),
+        )
+        .map(Some)
     }
 }
 

@@ -242,7 +242,7 @@ class ContainerPublication(ServerCase):
         self.assertEqual(self.detail(cid)["versions"], [latest])
         self.assertEqual(self.payload(cid, 3), b"v3")
 
-    def test_renumber_metadata_staging_failure_preserves_history(self):
+    def test_renumber_identity_staging_failure_preserves_history(self):
         t = self.zxs
         folder, name = "/disk1/renumber", "notes.txt"
         cid, versions = self.history_file(folder, name)
@@ -253,8 +253,8 @@ class ContainerPublication(ServerCase):
         t.stop()
 
         staging = disk / ".zxs/staging"
-        trigger = t.root / "fail-renumber-metadata-sync"
-        t.env.update(LD_PRELOAD=str(self.library), ZXS_TEST_FULL_PATTERN=str(staging / "*/2"),
+        trigger = t.root / "fail-renumber-identity-sync"
+        t.env.update(LD_PRELOAD=str(self.library), ZXS_TEST_FULL_PATTERN=str(staging / "*/.zxs"),
                      ZXS_TEST_FULL_TRIGGER=str(trigger))
         trigger.touch()
         t.prune(disk, relative, 2, renumber=True, expected_id=cid, expected=1)

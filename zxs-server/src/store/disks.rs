@@ -136,19 +136,29 @@ impl Store {
     }
 
     pub fn recycle_target(&self, bytes: u64) -> Result<DiskName> {
-        let mut best = None;
-        for disk in &self.paths.recycle_disks {
-            if self.check_online_disk(DiskKind::Recycle, disk).is_err() {
-                continue;
-            }
-            let path = self.paths.disk_root(&disk.name);
-            let stats = rustix::fs::statvfs(&path).map_err(io::Error::from)?;
-            let free = stats.f_bavail.saturating_mul(stats.f_frsize);
-            if best.is_none_or(|(_, most)| free >= most) {
-                best = Some((&disk.name, free));
-            }
-        }
-        let (name, free) = best.ok_or(Error::RecycleOffline)?;
+        self.select_recycle_disk(bytes, |disk| {
+            let stats = rustix::fs::statvfs(self.paths.disk_root(disk))?;
+            Ok(stats.f_bavail.saturating_mul(stats.f_frsize))
+        })
+    }
+
+    fn select_recycle_disk(
+        &self,
+        bytes: u64,
+        available: impl Fn(&DiskName) -> io::Result<u64>,
+    ) -> Result<DiskName> {
+        let candidates = self.paths.recycle_disks.iter().filter_map(|disk| {
+            self.check_online_disk(DiskKind::Recycle, disk).ok()?;
+            let free = available(&disk.name)
+                .inspect_err(|error| {
+                    tracing::warn!(disk = %disk.name, %error, "cannot query recycle disk space");
+                })
+                .ok()?;
+            Some((&disk.name, free))
+        });
+        let (name, free) = candidates
+            .max_by_key(|&(_, free)| free)
+            .ok_or(Error::RecycleOffline)?;
         if free < bytes {
             return Err(Error::RecycleFull);
         }
@@ -160,7 +170,7 @@ impl Store {
 mod tests {
     use crate::test_support::{TestDir, prepare_disk};
 
-    use super::{Error, File, Result, TryLockError, fs};
+    use super::{DiskName, Error, File, Result, TryLockError, fs, io};
 
     #[test]
     fn data_disk_locks_release_on_contention_and_leave_recycle_disks_unlocked() -> Result<()> {
@@ -208,6 +218,34 @@ mod tests {
         fs::rename(store.paths.root.join("rec1"), root.0.join("offline"))?;
         assert!(matches!(
             store.recycle_target(0),
+            Err(Error::RecycleOffline)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn recycle_skips_disks_with_unreadable_capacity() -> Result<()> {
+        let root = TestDir::create()?;
+        let mut store = root.store()?;
+        prepare_disk(&store.paths.root.join("rec2"), "recycle", 3)?;
+        store.discover_disks()?;
+
+        for healthy in ["rec1", "rec2"] {
+            let available = |disk: &DiskName| {
+                if disk.as_str() == healthy {
+                    Ok(100)
+                } else {
+                    Err(io::Error::from(rustix::io::Errno::IO))
+                }
+            };
+            assert_eq!(store.select_recycle_disk(100, available)?.as_str(), healthy);
+            assert!(matches!(
+                store.select_recycle_disk(101, available),
+                Err(Error::RecycleFull)
+            ));
+        }
+        assert!(matches!(
+            store.select_recycle_disk(0, |_| Err(io::Error::from(rustix::io::Errno::IO))),
             Err(Error::RecycleOffline)
         ));
         Ok(())

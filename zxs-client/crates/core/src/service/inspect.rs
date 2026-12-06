@@ -93,32 +93,36 @@ pub(super) fn local_state(
 fn inspect_track(
     layout: &Layout,
     track: &Track,
-    spelling_as_missing: bool,
+    directory_scan: bool,
     verify_contents: bool,
 ) -> Result<(FileState, Option<(Stamp, Blake3Hash)>)> {
     let target = match layout.path(&track.path) {
-        Err(Error::LocalConflict(_)) if spelling_as_missing => {
+        Err(Error::LocalConflict(_)) if directory_scan => {
             return Ok((FileState::Missing, None));
         }
         result => result?,
     };
+    // Directory submission compares contents even when an editor only touched the timestamp.
+    let content_only = directory_scan && verify_contents;
     match (&track.snapshot, entry_metadata(&target)?) {
         (_, None) => return Ok((FileState::Missing, None)),
         _ if track.restored_from.is_some() => return Ok((FileState::Modified, None)),
-        (Snapshot::File(file), Some((EntryKind::File, metadata)))
-            if Stamp::from_metadata(&metadata)? == file.stamp =>
-        {
+        (Snapshot::File(file), Some((EntryKind::File, metadata))) => {
+            let stamp = Stamp::from_metadata(&metadata)?;
+            if stamp != file.stamp && !(content_only && stamp.size == file.stamp.size) {
+                return Ok((FileState::Modified, None));
+            }
             if let Some(actual) = verify_contents.then(|| digest::file(&target)).transpose()?
                 && actual != file.blake3
             {
-                return Ok((FileState::Modified, Some((file.stamp.clone(), actual))));
+                return Ok((FileState::Modified, Some((stamp, actual))));
             }
         }
         (Snapshot::Bundle(previous), Some((EntryKind::Directory, _)))
             if let Some(manifest) = zip_bundle::manifest_path(&target)? =>
         {
             let members = zip_bundle::collect(&target, &manifest)?;
-            if !same_bundle_contents(&members, previous, verify_contents)? {
+            if !same_bundle_contents(&members, previous, verify_contents, content_only)? {
                 return Ok((FileState::Modified, None));
             }
         }
@@ -131,11 +135,15 @@ fn same_bundle_contents(
     members: &[ScannedMember],
     previous: &BundleSnapshot,
     verify: bool,
+    content_only: bool,
 ) -> Result<bool> {
     let pairs = members.iter().zip(previous);
     if members.len() != previous.len()
         || !pairs.clone().all(|(member, (path, file))| {
-            member.path == *path && member.stamp.as_ref() == file.as_ref().map(|file| &file.stamp)
+            let seen = member.stamp.as_ref();
+            let saved = file.as_ref().map(|file| &file.stamp);
+            member.path == *path
+                && (seen == saved || content_only && seen.map(|s| s.size) == saved.map(|s| s.size))
         })
     {
         return Ok(false);

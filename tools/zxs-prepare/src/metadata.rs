@@ -13,8 +13,6 @@ pub struct ContainerMeta {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct VersionMeta {
-    #[serde(rename = "version")]
-    pub number: u32,
     pub created_at: u64,
     pub name_at_commit: String,
     pub size: u64,

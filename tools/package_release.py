@@ -39,7 +39,7 @@ def binary(project, target, name, version):
     if actual != version:
         raise SystemExit(f"{name} has version {actual}, expected {version}")
     if project == PREPARE:
-        for command in ("prepare", "ui"):
+        for command in ("prepare", "prune", "ui"):
             try:
                 output(path, command, "--help")
             except subprocess.CalledProcessError as error:

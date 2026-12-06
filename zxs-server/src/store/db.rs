@@ -263,7 +263,6 @@ pub fn apply_change(tx: &Transaction<'_>, change: &Change<'_>) -> Result<()> {
         Change::MoveContainer {
             previous,
             container,
-            ..
         } => move_container(tx, previous, container),
         Change::Recycle { source, entry } => {
             change_container_row(

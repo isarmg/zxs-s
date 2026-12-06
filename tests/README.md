@@ -9,14 +9,14 @@
 | Vendor 清单、格式、严格 Clippy、Rust 单元测试、调试构建（含最小版磁盘准备工具） | `python3 tests/run.py --suite rust` |
 | Linux 服务端、CLI 和数据完整性 | `python3 tests/run.py --suite integration` |
 | 单个集成测试分片（不含冒烟脚本） | `python3 tests/run.py --suite integration --integration-shard 1/4` |
-| Linux 跨文件系统回收和还原 | `python3 tests/run.py --suite integration --recycle-parent /dev/shm` |
+| Linux 跨文件系统回收、还原和移动 | `python3 tests/run.py --suite integration --recycle-parent /dev/shm` |
 | 单独运行冒烟及跨文件系统回归 | `python3 tests/run.py --suite smoke --recycle-parent /dev/shm` |
 | 原生桌面历史恢复、跨盘路径、目录包和磁盘准备 | `python3 tests/run.py --suite desktop` |
 | Chromium 中实际点击和文件保存 | `python3 tests/run.py --suite browser` |
 
 可重复传入 `--suite`。Python 需要 3.11 或更新版本。集成与浏览器测试使用 `rust` 生成的调试二进制。外部构建可通过 `ZXS_SERVER_BIN`、`ZXS_CLIENT_BIN` 和 `ZXS_PREPARE_BIN` 指定绝对路径。
 
-显式传入 `--recycle-parent /dev/shm` 时，跨文件系统用例把另一文件系统中的临时目录绑定挂载到测试库根下的回收盘位置，测试结束后卸载。运行该选项需要在 Linux 上允许非交互式执行 `sudo -n mount --bind` 和 `sudo -n umount`。默认测试无需挂载权限。
+显式传入 `--recycle-parent /dev/shm` 时，跨文件系统用例把另一文件系统中的临时目录绑定挂载到测试库根下的回收盘位置。跨文件系统冒烟也会把第二块数据盘挂在另一文件系统上，验证移动后仍能读取全部版本。测试结束后卸载这些临时盘。运行该选项需要在 Linux 上允许非交互式执行 `sudo -n mount --bind` 和 `sudo -n umount`。默认测试无需挂载权限。
 
 Linux 的同设备 bind mount 检出回归需要临时挂载权限。构建后可在隔离挂载命名空间运行：
 

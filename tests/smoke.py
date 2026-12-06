@@ -196,7 +196,7 @@ class Test:
 
 
 @contextmanager
-def temporary_test(prefix, recycle_parent=None):
+def temporary_test(prefix, recycle_parent=None, *, mount_data_disk=False):
     with ExitStack() as cleanup:
         test = Test(Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix=prefix))))
         if recycle_parent is not None:
@@ -204,15 +204,16 @@ def temporary_test(prefix, recycle_parent=None):
                 prefix="zxs-recycle-", dir=recycle_parent,
             )))
             if source.stat().st_dev == test.data.stat().st_dev:
-                raise ValueError("the cross-filesystem test requires a separate recycle filesystem")
-            for name in RECYCLE_DISKS:
+                raise ValueError("the cross-filesystem test requires a separate filesystem")
+            disks = (*RECYCLE_DISKS, "disk2") if mount_data_disk else RECYCLE_DISKS
+            for name in disks:
                 (source / name).mkdir()
                 disk = test.data / name
                 subprocess.run(["sudo", "-n", "mount", "--bind", source / name, disk],
                                check=True, timeout=30)
                 cleanup.callback(subprocess.run, ["sudo", "-n", "umount", disk], check=True, timeout=30)
                 if disk.stat().st_dev != source.stat().st_dev:
-                    raise AssertionError(f"the recycle disk was not mounted on the second filesystem: {disk}")
+                    raise AssertionError(f"the test disk was not mounted on the second filesystem: {disk}")
         cleanup.callback(test.stop)
         yield test
 
@@ -344,6 +345,35 @@ def payload_and_recycle(t, cid):
     return new_id
 
 
+def move_to_second_disk(t, cid):
+    detail = t.http("GET", f"/containers/{cid}", 200)[0]
+    source = t.path(detail["container"])
+    folder = "/disk2/跨盘"
+    t.make_folders(folder)
+
+    history = []
+    for version in detail["versions"]:
+        number = version["version"]
+        directory = Path(f"v{number:06d}")
+        payload = directory / version["name_at_commit"]
+        history.append((number, payload, (source / payload).read_bytes(),
+                        (source / directory / ".zxs").read_bytes()))
+
+    moved = t.cli(t.a, "patch", cid, "--folder", folder)
+    new_id = moved["container_id"]
+    assert new_id != cid and moved["folder"] == folder
+    assert not source.exists()
+    t.http("GET", f"/containers/{cid}", 404)
+    assert t.http("GET", f"/containers/{new_id}", 200)[0] == {
+        "container": moved, "versions": detail["versions"],
+    }
+    target = t.path(moved)
+    for number, payload, body, metadata in history:
+        assert (target / payload).read_bytes() == body
+        assert (target / payload.parent / ".zxs").read_bytes() == metadata
+        assert t.http("GET", f"/containers/{new_id}/versions/{number}/payload", 200)[0] == body
+
+
 def physical_namespace(t):
     def create(folder, name, status):
         params = {"folder": folder, "name": name}
@@ -359,7 +389,7 @@ def physical_namespace(t):
     path = t.data / "disk1/Case/Docs/version.json"
     assert (path / "v000001/version.json").read_bytes() == b""
     metadata = json.loads((path / "v000001/.zxs").read_bytes())
-    assert set(metadata) == {"version", "created_at", "name_at_commit", "size", "blake3"}
+    assert set(metadata) == {"created_at", "name_at_commit", "size", "blake3"}
     assert metadata["name_at_commit"] == "version.json"
     t.make_folders("/disk1/case/Elsewhere")
     create("/disk1/case/Elsewhere", "other.txt", 201)
@@ -1184,12 +1214,12 @@ def passwords_follow_the_metadata_contract(t):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cross-recycle-only", action="store_true",
-                        help="exercise recycle and restore with data and recycle on different filesystems")
+                        help="exercise recycle, restore and moves between separate filesystems")
     options = parser.parse_args()
     recycle_parent = os.environ.get("ZXS_SMOKE_RECYCLE_PARENT")
     if options.cross_recycle_only and not recycle_parent:
         parser.error("--cross-recycle-only requires ZXS_SMOKE_RECYCLE_PARENT on a different filesystem")
-    with temporary_test("zxs-smoke-", recycle_parent) as t:
+    with temporary_test("zxs-smoke-", recycle_parent, mount_data_disk=options.cross_recycle_only) as t:
         t.offline("init")
         assert not list((t.data / ".zxs").glob("index.sqlite*"))
         imported = t.root / "seed-client"
@@ -1201,8 +1231,9 @@ def main():
             t.start()
             cid = session_and_versions(t)
             if options.cross_recycle_only:
-                payload_and_recycle(t, cid)
-                print("zxs-s cross-filesystem recycle and restore smoke checks passed")
+                restored = payload_and_recycle(t, cid)
+                move_to_second_disk(t, restored)
+                print("zxs-s cross-filesystem recycle, restore and move smoke checks passed")
                 return
             t.cli(imported, "mkdir", "/disk1/导入/Enclosed/Empty")
             for name in ("empty.txt", "PHOTO.JPG"):

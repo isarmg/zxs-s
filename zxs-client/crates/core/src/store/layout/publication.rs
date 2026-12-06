@@ -51,7 +51,13 @@ pub fn move_checked_file(source: &Path, backup: &Path, expected: &Blake3Hash) ->
     let verified =
         (|| Ok(kind(backup)? == Some(EntryKind::File) && digest::file(backup)? == *expected))();
     if !matches!(verified, Ok(true)) {
-        move_new(backup, source)?;
+        move_new(backup, source).map_err(|error| {
+            Error::LocalConflict(format!(
+                "无法将 {} 撤回到 {}：{error}。请核对这两个路径。",
+                backup.display(),
+                source.display()
+            ))
+        })?;
     }
     verified
 }

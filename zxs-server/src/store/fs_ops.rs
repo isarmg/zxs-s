@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use super::{DiskKind, Layout};
 use crate::domain::{
     Container, ContainerMeta, Detail, DiskName, Error, METADATA_LIMIT, Result, TxId, Version,
-    VersionNum, invalid,
+    VersionMeta, VersionNum, invalid,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -111,21 +111,36 @@ pub(super) fn read_version_files(path: &Path) -> Result<Vec<Version>> {
     numbers
         .into_iter()
         .map(|number| {
-            let dir = Layout::version(path, number);
-            validate_version(&dir, number)
-                .map_err(|error| invalid(format!("{}: {error}", dir.display())))
+            validate_version(path, number).map_err(|error| {
+                invalid(format!(
+                    "{}: {error}",
+                    Layout::version(path, number).display()
+                ))
+            })
         })
         .collect()
 }
 
-pub(super) fn validate_version(dir: &Path, number: VersionNum) -> Result<Version> {
-    let version: Version = read_json(&Layout::metadata(dir))?;
-    let payload = dir.join(version.name_at_commit.as_str());
+pub(super) fn validate_version(container: &Path, number: VersionNum) -> Result<Version> {
+    let dir = Layout::version(container, number);
+    let VersionMeta {
+        created_at,
+        name_at_commit,
+        size,
+        blake3,
+    } = read_json(&Layout::metadata(&dir))?;
+    let payload = dir.join(name_at_commit.as_str());
     let metadata = fs::symlink_metadata(payload)?;
-    if version.number != number || !metadata.is_file() || metadata.len() != version.size {
+    if !metadata.is_file() || metadata.len() != size {
         return Err(invalid("invalid version metadata or original size/type"));
     }
-    Ok(version)
+    Ok(Version {
+        number,
+        created_at,
+        name_at_commit,
+        size,
+        blake3,
+    })
 }
 
 pub struct StageGuard {
@@ -150,7 +165,7 @@ impl StageGuard {
         metadata: Option<&ContainerMeta>,
     ) -> Result<()> {
         let directory = Layout::version(&self.path, version.number);
-        write_staged_json(&Layout::metadata(&directory), version)?;
+        write_staged_json(&Layout::metadata(&directory), &version.metadata())?;
         if let Some(metadata) = metadata {
             write_staged_json(&Layout::metadata(&self.path), metadata)?;
         }

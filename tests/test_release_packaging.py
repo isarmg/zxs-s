@@ -31,12 +31,21 @@ class ReleasePackaging(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "lacks prepare"):
                 release.binary(release.PREPARE, release.LINUX, "zxs-prepare", "0.1.5")
 
-    def test_full_disk_tool_checks_both_advertised_commands(self):
-        with patch.object(release, "output", side_effect=["zxs-prepare 0.1.5", "prepare help", "ui help"]) as output:
+    def test_disk_tool_without_prune_does_not_satisfy_full_release_contract(self):
+        with patch.object(release, "output", side_effect=[
+            "zxs-prepare 0.1.5", "prepare help", subprocess.CalledProcessError(2, "zxs-prepare prune --help"),
+        ]):
+            with self.assertRaisesRegex(SystemExit, "lacks prune"):
+                release.binary(release.PREPARE, release.MACOS, "zxs-prepare", "0.1.5")
+
+    def test_full_disk_tool_checks_all_advertised_commands(self):
+        with patch.object(release, "output", side_effect=[
+            "zxs-prepare 0.1.5", "prepare help", "prune help", "ui help",
+        ]) as output:
             executable = release.binary(release.PREPARE, release.WINDOWS, "zxs-prepare", "0.1.5")
         self.assertEqual(executable.name, "zxs-prepare.exe")
         self.assertEqual([call.args[1:] for call in output.call_args_list],
-                         [("--version",), ("prepare", "--help"), ("ui", "--help")])
+                         [("--version",), ("prepare", "--help"), ("prune", "--help"), ("ui", "--help")])
 
     def test_archive_bytes_do_not_depend_on_file_timestamps(self):
         version, commit, compiler = "1.0.0", "fixture-commit", "rustc fixture"

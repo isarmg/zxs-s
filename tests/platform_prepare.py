@@ -48,15 +48,19 @@ def prune_history(cli, disk):
     versions = {}
     for number, (name, contents) in originals.items():
         prepared = folder / name / "v000001"
-        version = json.loads((prepared / ".zxs").read_bytes()) | {"version": number}
+        metadata = (prepared / ".zxs").read_bytes()
+        version = json.loads(metadata)
+        assert set(version) == {"created_at", "name_at_commit", "size", "blake3"}
         assert version["name_at_commit"] == name and version["size"] == len(contents)
         assert (prepared / name).read_bytes() == contents
-        versions[number] = version
         if number != 1:
             directory = container / f"v{number:06}"
             directory.mkdir()
             (directory / name).write_bytes(contents)
-            (directory / ".zxs").write_text(json.dumps(version), encoding="utf-8")
+            # Keep formatting that distinguishes moving a version from rewriting its metadata.
+            metadata = (json.dumps(version, indent=2) + "\n").encode()
+            (directory / ".zxs").write_bytes(metadata)
+        versions[number] = metadata
 
     def check_files(numbering):
         assert set(path.name for path in container.iterdir()) == {
@@ -66,7 +70,7 @@ def prune_history(cli, disk):
             name, contents = originals[old]
             directory = container / f"v{new:06}"
             assert (directory / name).read_bytes() == contents
-            assert json.loads((directory / ".zxs").read_bytes()) == versions[old] | {"version": new}
+            assert (directory / ".zxs").read_bytes() == versions[old]
 
     args = ("prune", disk, str(Path("档案") / originals[1][0]))
     marker = disk / ".zxs/disk.toml"
@@ -77,6 +81,14 @@ def prune_history(cli, disk):
         assert "其他离线操作" in cli(*args, "--inspect", expected=1)
         assert "其他离线操作" in cli(*args, "--retain-from", "4", expected=1)
     cli(*args, "--retain-from", "3", expected=1)
+
+    sidecar = container / "v000008/.zxs"
+    try:
+        legacy = json.loads(versions[8]) | {"version": 8}
+        sidecar.write_text(json.dumps(legacy), encoding="utf-8")
+        cli(*args, "--inspect", expected=1)
+    finally:
+        sidecar.write_bytes(versions[8])
 
     name, contents = originals[8]
     payload = container / "v000008" / name
@@ -140,7 +152,8 @@ def main():
             metadata = json.loads((container / ".zxs").read_bytes())
             assert set(metadata) == {"container_id", "tags", "created_at", "updated_at"}
             version = json.loads((container / "v000001" / ".zxs").read_bytes())
-            assert (version["version"], version["name_at_commit"]) == (1, name)
+            assert set(version) == {"created_at", "name_at_commit", "size", "blake3"}
+            assert version["name_at_commit"] == name
         assert (data / "readme.txt" / "v000001" / "readme.txt").read_bytes() == b"ordinary contents"
         assert (data / ".zxs" / "originals" / "工程" / "子目录" / "笔记.txt").read_bytes() == b"nested contents"
         with ZipFile(data / "工程.zip" / "v000001" / "工程.zip") as archive:

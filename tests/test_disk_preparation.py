@@ -4,6 +4,7 @@ from io import BytesIO
 import json
 from os import R_OK, access
 from pathlib import Path
+from shutil import copytree
 from subprocess import run
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
@@ -475,6 +476,69 @@ class DiskPreparation(TestCase):
         self.assertEqual(json.loads(output)["disk_id"], disk_id)
         self.assertEqual((disk / "notes.txt/v000001/notes.txt").read_bytes(), b"original")
         self.assertEqual((disk / ".zxs/originals/notes.txt").read_bytes(), b"original")
+
+    @skipUnless(tracing_available(), "working strace is required for directory fsync fault injection")
+    def test_prepare_reports_the_published_disk_when_cleanup_sync_fails(self):
+        t = self.zxs
+        trace = t.root / "cleanup.trace"
+        ptrace = ["-qq", "-y", "-e", "trace=fsync", "-o", trace]
+        baseline, disk = t.root / "baseline", t.root / "cleanup-error"
+        for path in (baseline, disk):
+            path.mkdir()
+            (path / "notes.txt").write_bytes(b"original")
+
+        t.local("strace", [*ptrace, PREPARE, "prepare", baseline])
+        fsyncs = trace.read_text().splitlines()
+        self.assertIn(f"<{baseline / '.zxs/prepare'}>", fsyncs[-1])
+        result = run(["strace", *ptrace, "-e", f"inject=fsync:error=EIO:when={len(fsyncs)}",
+                      PREPARE, "prepare", disk], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("(INJECTED)", trace.read_text().splitlines()[-1])
+        self.assertIn("磁盘已准备", result.stderr)
+        self.assertIn("请使用 scan", result.stderr)
+        self.assertEqual(json.loads(t.local(PREPARE, ["scan", disk]))["status"], "prepared")
+        self.assertFalse((disk / ".zxs/prepare/pending.json").exists())
+        self.assertEqual((disk / "notes.txt/v000001/notes.txt").read_bytes(), b"original")
+        self.assertEqual((disk / ".zxs/originals/notes.txt").read_bytes(), b"original")
+
+    @skipUnless(tracing_available(), "working strace is required for prune fault injection")
+    def test_prune_and_renumber_report_the_stage_after_a_failed_move(self):
+        t = self.zxs
+        trace = t.root / "prune.trace"
+        name = "note.txt"
+        for renumber, failed_move, retired, remaining in [
+            (False, 2, (1,), [2, 3, 4]),
+            (True, 4, (1, 2), [1, 4]),
+        ]:
+            with self.subTest(renumber=renumber):
+                disk = t.root / ("renumber" if renumber else "prune")
+                disk.mkdir()
+                (disk / name).write_bytes(b"original")
+                t.local(PREPARE, ["prepare", disk])
+                container = disk / name
+                for version in (2, 3, 4):
+                    copytree(container / "v000001", container / f"v{version:06d}")
+
+                inspect = ["prune", disk, name, "--inspect"]
+                old_id = json.loads(t.local(PREPARE, inspect))["container_id"]
+                args = t.prune_args(disk, name, 3)
+                if renumber:
+                    args += ["--renumber", "--expected-id", old_id]
+                result = run(["strace", "-qq", "-e", "trace=renameat2", "-o", trace,
+                              "-e", f"inject=renameat2:error=EACCES:when={failed_move}", PREPARE,
+                              *args], capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("(INJECTED)", trace.read_text())
+                stage, = (disk / ".zxs/staging").iterdir()
+                self.assertIn(f"暂存保留在 {stage}", result.stderr)
+                self.assertIn("--inspect", result.stderr)
+                self.assertEqual({path.name for path in stage.iterdir()},
+                                 {f"v{number:06d}" for number in retired})
+                for number in retired:
+                    self.assertEqual((stage / f"v{number:06d}" / name).read_bytes(), b"original")
+                state = json.loads(t.local(PREPARE, inspect))
+                self.assertEqual(state["versions"], remaining)
+                self.assertEqual(state["container_id"] != old_id, renumber)
 
     def test_path_limit_counts_the_final_mount_name_and_utf8_bytes(self):
         t = self.zxs

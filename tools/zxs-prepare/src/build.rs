@@ -205,7 +205,6 @@ impl Builder {
         write_json(
             &version.join(SYSTEM),
             &VersionMeta {
-                number: 1,
                 created_at: self.now.as_secs(),
                 name_at_commit: filename.to_owned(),
                 size,

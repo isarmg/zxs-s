@@ -2050,6 +2050,60 @@ class WorkspaceBehavior(ServerCase):
                 tracked = next(entry for entry in t.cli(t.b, "status")["entries"] if entry["container_id"] == cid)
                 self.assertEqual((tracked["path"], tracked["state"]), (relative, "clean"))
 
+    @skipUnless(sys.platform.startswith("linux") and tracing_available(), "requires Linux strace")
+    def test_sync_move_keeps_an_editor_replacement_at_its_original_path(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        cid = self.create("/disk1", "old.txt", b"published")["container"]["container_id"]
+        for workspace in (t.b, t.c):
+            self.checkout(cid, workspace)
+        t.http("POST", f"/containers/{cid}/move", 200, {"from": "/disk1/old.txt", "to": "/disk1/new.txt"})
+
+        for workspace, second_save in ((t.b, False), (t.c, True)):
+            with self.subTest(second_save=second_save):
+                source = workspace / "disk1/old.txt"
+                target = source.with_name("new.txt")
+                draft = source.with_name("editor.tmp")
+                draft.write_bytes(b"first draft")
+                trace = t.root / f"mirror-rename-{workspace.name}.log"
+                args = ["strace", "--kill-on-exit", "-qq", "-P", source, "-P", target, "-e", "trace=renameat2",
+                        "-e", "inject=renameat2:delay_enter=1s", "-o", trace, CLIENT, "--workspace", workspace, "sync"]
+                with subprocess.Popen(args, env=t.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as sync:
+                    def wait_for_rename(attempt):
+                        deadline = monotonic() + 15
+                        while not trace.exists() or trace.read_text().count(str(target)) < attempt:
+                            self.assertIsNone(sync.poll(), f"sync exited before rename {attempt}")
+                            self.assertLess(monotonic(), deadline, f"sync did not reach rename {attempt}")
+                            sleep(.01)
+
+                    try:
+                        wait_for_rename(1)
+                        draft.replace(source)
+                        if second_save:
+                            wait_for_rename(2)
+                            with source.open("xb") as replacement:
+                                replacement.write(b"second draft")
+                        stdout, stderr = sync.communicate(timeout=15)
+                    finally:
+                        if sync.poll() is None:
+                            sync.kill()
+                self.assertEqual(sync.returncode, 1, (stdout, stderr))
+                report = json.loads(stdout)
+                self.assertEqual(report["updated"], 0)
+                issue, = report["issues"]
+                self.assertEqual(issue["path"], "disk1/old.txt")
+                if second_save:
+                    for path in (source, target):
+                        self.assertIn(str(path), issue["reason"])
+                    self.assertEqual(source.read_bytes(), b"second draft")
+                    self.assertEqual(target.read_bytes(), b"first draft")
+                else:
+                    self.assertIn("内容已改变", issue["reason"])
+                    self.assertEqual(source.read_bytes(), b"first draft")
+                    self.assertFalse(target.exists())
+                tracked, = [entry for entry in t.cli(workspace, "status")["entries"] if entry["container_id"] == cid]
+                self.assertEqual((tracked["path"], tracked["state"]), ("disk1/old.txt", "modified"))
+
     def test_sync_move_preserves_an_untracked_destination_with_different_case(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
@@ -3150,6 +3204,30 @@ class WorkspaceBehavior(ServerCase):
         self.assertEqual(issue["conflict"], {"tracked": ids["B.txt"], "path": "/disk1/work/B.txt"})
         self.assertEqual((local / "B.txt").read_text(), "local draft B.txt")
         self.assertEqual(self.detail(ids["B.txt"])["container"]["latest_version"], 2)
+
+    def test_directory_commit_skips_timestamp_only_file_and_bundle_changes(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        folder = "/disk1/work"
+        unchanged = self.create(folder, "note.txt", b"first")["container"]["container_id"]
+        bundle = self.create(folder, "project.zip", bundle_bytes("", {"member.txt": b"first"}))["container"]["container_id"]
+        changed = self.create(folder, "edit.txt", b"first")["container"]["container_id"]
+        plain = t.b / self.checkout(unchanged)["local"]
+        member = t.b / self.checkout(bundle)["local"] / "member.txt"
+        edited = t.b / self.checkout(changed)["local"]
+        for path in (plain, member):
+            stamp = path.stat()
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
+        stamp = edited.stat()
+        edited.write_bytes(b"other")
+        os.utime(edited, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+        with ui(t.b, t.config) as action:
+            report = action("commit_directory", directory=folder[1:])
+        self.assertEqual((report["committed"], report["issues"]), (1, []))
+        versions = {item["container_id"]: item["latest_version"] for item in self.listing(folder=folder)["containers"]}
+        self.assertEqual(versions, {unchanged: 1, bundle: 1, changed: 2})
+        self.assertEqual(t.http("GET", f"/containers/{changed}/versions/2/payload", 200)[0], b"other")
 
     def test_directory_commit_checks_the_disk_once_for_new_bundles(self):
         t = self.zxs

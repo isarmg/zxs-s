@@ -1,5 +1,5 @@
 use super::{Container, Error, FileState, LocalPath, Result, Track, Workspace, local_state};
-use crate::store::layout::{kind, move_new, preflight_creation};
+use crate::store::layout::{kind, move_checked_file, move_new, preflight_creation};
 
 impl Workspace {
     pub(super) fn moved_mirror(
@@ -19,15 +19,18 @@ impl Workspace {
         self.check_local_target(target, Some(&track.container_id))?;
         let destination = self.layout.path(target)?;
         if kind(&destination)?.is_some() {
-            return Err(Error::LocalConflict(format!(
-                "本地目标路径已存在 {}",
-                destination.display()
-            )));
+            return Err(super::occupied_path(&destination));
         }
         preflight_creation(&destination)?;
         require_move_clean(&local_state(&self.layout, track, true)?)?;
         let source = self.layout.path(&track.path)?;
-        move_new(&source, &destination)?;
+        if let Some(expected) = track.snapshot.file_hash() {
+            if !move_checked_file(&source, &destination, expected)? {
+                return require_move_clean(&FileState::Modified);
+            }
+        } else {
+            move_new(&source, &destination)?;
+        }
         let old = std::mem::replace(&mut track.path, target.clone());
         if let Err(error) = self.db.relocate(&old, track) {
             move_new(&destination, &source)?;

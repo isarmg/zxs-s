@@ -152,7 +152,7 @@ impl Store {
             .into_iter()
             .max()
             .ok_or(Error::Recovery)?;
-        let head = validate_version(&Layout::version(&path, number), number).map_err(damaged)?;
+        let head = validate_version(&path, number).map_err(damaged)?;
         require_archive_summary(entry, &batch, &path, &head)
     }
 

@@ -61,7 +61,7 @@ pub fn inspect(disk: &Path, relative: &str) -> Result<History> {
     let (container, versions) = target.history()?;
     Ok(History {
         container_id: container.id,
-        versions: versions.iter().map(|version| version.number).collect(),
+        versions: versions.into_iter().map(|(number, _)| number).collect(),
     })
 }
 
@@ -78,7 +78,7 @@ pub fn prune(
         ));
     }
     let target = Target::open(disk, relative)?;
-    let (mut container, mut versions) = target.history()?;
+    let (mut container, versions) = target.history()?;
     let changed = match expected {
         Expected::None => false,
         Expected::Identity(id) => container.id != id,
@@ -88,7 +88,7 @@ pub fn prune(
                     .versions
                     .iter()
                     .copied()
-                    .ne(versions.iter().map(|version| version.number))
+                    .ne(versions.iter().map(|(number, _)| *number))
         }
     };
     if changed {
@@ -96,13 +96,13 @@ pub fn prune(
     }
     let cutoff = retain_from.map_or(Ok(0), |number| {
         versions
-            .binary_search_by_key(&number, |version| version.number)
+            .binary_search_by_key(&number, |(number, _)| *number)
             .map_err(|_| invalid("指定的首个保留版本不存在"))
     })?;
-    let (older, kept) = versions.split_at_mut(cutoff);
+    let (older, kept) = versions.split_at(cutoff);
     let mut report = Report {
-        removed: older.iter().map(|version| version.number).collect(),
-        retained: kept.iter().map(|version| version.number).collect(),
+        removed: older.iter().map(|(number, _)| *number).collect(),
+        retained: kept.iter().map(|(number, _)| *number).collect(),
         container_id: None,
         renumbered: Vec::new(),
         cleanup_pending: None,
@@ -121,7 +121,7 @@ pub fn prune(
             })
             .collect::<Vec<_>>();
         container.id = identifier(Some(SystemTime::now().duration_since(UNIX_EPOCH)?))?;
-        report.cleanup_pending = target.renumber(&container, kept, &mappings, &report.removed)?;
+        report.cleanup_pending = target.renumber(&container, &mappings, &report.removed)?;
         report.container_id = Some(container.id);
         report.retained = mappings.iter().map(|item| item.new_version).collect();
         report.renumbered = mappings;
@@ -168,7 +168,7 @@ impl Target {
         })
     }
 
-    fn history(&self) -> Result<(ContainerMeta, Vec<VersionMeta>)> {
+    fn history(&self) -> Result<(ContainerMeta, Vec<(u32, VersionMeta)>)> {
         let metadata: ContainerMeta =
             serde_json::from_str(&read_text(&self.container.join(SYSTEM))?)?;
         if !is_hex(&metadata.id, 32)
@@ -200,20 +200,20 @@ impl Target {
                     entry.path.display()
                 )));
             }
-            versions.push(validate_version(&entry.path, number)?);
+            versions.push((number, validate_version(&entry.path)?));
         }
         if versions.is_empty() {
             return Err(invalid("未找到可保留的版本"));
         }
-        versions.sort_unstable_by_key(|version| version.number);
+        versions.sort_unstable_by_key(|(number, _)| *number);
         Ok((metadata, versions))
     }
 
-    fn verify_retained(&self, versions: &[VersionMeta]) -> Result<()> {
-        for version in versions {
+    fn verify_retained(&self, versions: &[(u32, VersionMeta)]) -> Result<()> {
+        for (number, version) in versions {
             let payload = self
                 .container
-                .join(version_name(version.number))
+                .join(version_name(*number))
                 .join(&version.name_at_commit);
             let mut hasher = blake3::Hasher::new();
             hasher
@@ -230,9 +230,7 @@ impl Target {
     }
 
     fn retire(&self, numbers: &[u32]) -> Result<Option<PathBuf>> {
-        let retired = self.new_stage()?;
-        self.move_retired(numbers, &retired)?;
-        Ok(self.clean_stage(retired))
+        self.apply_in_stage(self.new_stage()?, |stage| self.move_retired(numbers, stage))
     }
 
     fn move_retired(&self, numbers: &[u32], retired: &Path) -> Result<()> {
@@ -248,48 +246,45 @@ impl Target {
     fn renumber(
         &self,
         container: &ContainerMeta,
-        versions: &mut [VersionMeta],
         mappings: &[Renumbered],
         removed: &[u32],
     ) -> Result<Option<PathBuf>> {
         let stage = DropGuard::new(self.new_stage()?, |path| drop(self.clean_stage(path)));
         let identity = stage.join(SYSTEM);
         paths::write_json(&identity, container)?;
-        let mut pending = Vec::new();
-        for (version, item) in versions.iter_mut().zip(mappings) {
-            if item.old_version == item.new_version {
-                continue;
-            }
-            version.number = item.new_version;
-            let metadata = stage.join(item.new_version.to_string());
-            paths::write_json(&metadata, version)?;
-            pending.push((item, metadata));
-        }
-
-        let stage = DropGuard::dismiss(stage);
-        self.move_retired(removed, &stage)?;
         let live_identity = self.container.join(SYSTEM);
         fs::rename(identity, &live_identity)
             .map_err(|error| paths::path_error(&live_identity, &error))?;
-        // Each new number is lower than its old number. Earlier moves free any occupied targets.
-        for (item, metadata) in pending {
-            self.rename_version(item, &metadata)?;
-        }
-        Ok(self.clean_stage(stage))
+        // Persist the new identity before existing version numbers can refer to different content.
+        paths::sync_dir(&self.container)?;
+
+        self.apply_in_stage(DropGuard::dismiss(stage), |stage| {
+            self.move_retired(removed, stage)?;
+            // Each new number is lower than its old number. Earlier moves free occupied targets.
+            for item in mappings
+                .iter()
+                .filter(|item| item.old_version != item.new_version)
+            {
+                let from = self.container.join(version_name(item.old_version));
+                let to = self.container.join(version_name(item.new_version));
+                paths::rename_new(&from, &to)?;
+            }
+            Ok(paths::sync_dir(&self.container)?)
+        })
     }
 
-    fn rename_version(&self, item: &Renumbered, metadata: &Path) -> Result<()> {
-        let from = self.container.join(version_name(item.old_version));
-        let to = self.container.join(version_name(item.new_version));
-        paths::rename_new(&from, &to)?;
-        let live_metadata = to.join(SYSTEM);
-        if let Err(error) = fs::rename(metadata, &live_metadata) {
-            let error = paths::path_error(&live_metadata, &error);
-            paths::rename_new(&to, &from)
-                .map_err(|restore| invalid(format!("{error}，恢复原版本目录失败：{restore}")))?;
-            return Err(error.into());
-        }
-        Ok(())
+    fn apply_in_stage(
+        &self,
+        stage: PathBuf,
+        apply: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<Option<PathBuf>> {
+        apply(&stage).map_err(|error| {
+            invalid(format!(
+                "操作未完成，暂存保留在 {}。请先使用 --inspect 核对当前历史 · {error}",
+                stage.display()
+            ))
+        })?;
+        Ok(self.clean_stage(stage))
     }
 
     fn new_stage(&self) -> Result<PathBuf> {
@@ -318,13 +313,12 @@ impl Target {
     }
 }
 
-fn validate_version(path: &Path, number: u32) -> Result<VersionMeta> {
+fn validate_version(path: &Path) -> Result<VersionMeta> {
     let text = read_text(&path.join(SYSTEM))?;
     let version: VersionMeta = serde_json::from_str(&text)?;
     let name = paths::name(&version.name_at_commit)?;
     let metadata = paths::exact_child(path, name, name)?.metadata()?;
-    if version.number != number
-        || paths::kind(&metadata) != EntryKind::File
+    if paths::kind(&metadata) != EntryKind::File
         || metadata.len() != version.size
         || !is_hex(&version.blake3, 64)
     {

@@ -48,7 +48,7 @@ fn ordinary_version(dir: &Path, c: &Container, n: u32) -> Result<Version> {
     let file = dir.join(c.name.as_str());
     fs::write(&file, bytes)?;
     fs::set_permissions(file, fs::Permissions::from_mode(0o444))?;
-    atomic_json(&Layout::metadata(dir), &v)?;
+    atomic_json(&Layout::metadata(dir), &v.metadata())?;
     Ok(v)
 }
 fn fixture(store: &Store, c: &Container, last: u32) -> Result<()> {
@@ -177,6 +177,10 @@ fn restart_indexes_sparse_versions_without_rewriting_metadata() -> Result<()> {
     for n in [3, 10] {
         ordinary_version(&Layout::version(&path, num(n)?), &c, n)?;
     }
+    fs::rename(
+        Layout::version(&path, num(10)?),
+        Layout::version(&path, num(12)?),
+    )?;
     // Recovery only reads layout/length, not all user bytes. Full verification remains explicit.
     let payload = Layout::version(&path, num(3)?).join(c.name.as_str());
     let replacement = path.join("temp-body");
@@ -186,11 +190,11 @@ fn restart_indexes_sparse_versions_without_rewriting_metadata() -> Result<()> {
     for _ in 0..2 {
         let state = boot(&store)?;
         let detail = state.detail(&c.id)?;
-        assert_eq!(detail.container.latest_version, num(10)?);
+        assert_eq!(detail.container.latest_version, num(12)?);
         assert_eq!(detail.container.updated_at, 20);
         assert_eq!(
             detail.versions.iter().map(|v| v.number).collect::<Vec<_>>(),
-            [num(1)?, num(3)?, num(10)?],
+            [num(1)?, num(3)?, num(12)?],
         );
         assert_eq!(container_meta(&path)?, c.metadata());
     }
@@ -202,7 +206,7 @@ fn restart_indexes_sparse_versions_without_rewriting_metadata() -> Result<()> {
 fn restart_rejects_malformed_or_incomplete_versions() -> Result<()> {
     for problem in [
         "noncanonical name",
-        "conflicting version number",
+        "obsolete version field",
         "bad size",
         "missing body",
         "missing version metadata",
@@ -217,17 +221,10 @@ fn restart_rejects_malformed_or_incomplete_versions() -> Result<()> {
         } else {
             Layout::version(&path, num(2)?)
         };
-        ordinary_version(
-            &dir,
-            &c,
-            if problem == "conflicting version number" {
-                3
-            } else {
-                2
-            },
-        )?;
+        let version = ordinary_version(&dir, &c, 2)?;
         let payload = dir.join(c.name.as_str());
         match problem {
+            "obsolete version field" => atomic_json(&Layout::metadata(&dir), &version)?,
             "bad size" => {
                 fs::remove_file(&payload)?;
                 fs::write(&payload, b"!")?;
@@ -377,7 +374,6 @@ fn cross_disk_move_publishes_target_before_detaching_and_crash_keeps_both() -> R
     let change = Change::MoveContainer {
         previous: source.clone(),
         container: target.clone(),
-        staged: true,
     };
     let destination = store.paths.container(&target);
     fs::create_dir(&destination)?;
