@@ -102,6 +102,14 @@ struct Builder {
     containers: usize,
 }
 
+struct PlannedEntry<'a> {
+    source: &'a Entry,
+    relative: String,
+    filename: String,
+    packed: bool,
+    path_bytes: usize,
+}
+
 impl Builder {
     fn level(
         &mut self,
@@ -111,7 +119,7 @@ impl Builder {
         output_prefix_bytes: usize,
     ) -> Result<Vec<String>> {
         let mut names = BTreeSet::new();
-        let mut checked = Vec::with_capacity(entries.len());
+        let mut planned = Vec::with_capacity(entries.len());
         for entry in entries {
             let original = entry.utf8_name()?;
             let relative = paths::child(source_parent, original);
@@ -130,7 +138,13 @@ impl Builder {
             if entry.kind == EntryKind::Unsupported {
                 return Err(invalid(format!("不支持符号链接或特殊文件 {relative}")));
             }
-            checked.push((entry, relative, filename, packed, path_bytes + 1));
+            planned.push(PlannedEntry {
+                source: entry,
+                relative,
+                filename,
+                packed,
+                path_bytes,
+            });
         }
         // Reserve all sibling destinations on this volume before copying any payload.
         for name in &names {
@@ -151,44 +165,24 @@ impl Builder {
                 "name_conflict: 目标文件系统无法保留输出名称的原始拼写",
             ));
         }
-        let published = checked
-            .into_iter()
-            .map(|(entry, relative, filename, packed, child_prefix_bytes)| {
-                self.write_entry(
-                    entry,
-                    &output.join(&filename),
-                    (&relative, &filename),
-                    packed,
-                    child_prefix_bytes,
+        let mut published = Vec::with_capacity(planned.len());
+        for entry in planned {
+            let target = output.join(&entry.filename);
+            if entry.source.kind == EntryKind::Directory && !entry.packed {
+                self.level(
+                    &paths::entries(&entry.source.path, false)?,
+                    &target,
+                    &entry.relative,
+                    entry.path_bytes + 1,
                 )?;
-                Ok(filename)
-            })
-            .collect::<Result<_>>()?;
+            } else {
+                self.container(entry.source, &target, &entry.filename, entry.packed)?;
+                self.containers += 1;
+            }
+            published.push(entry.filename);
+        }
         paths::sync_dir(output)?;
         Ok(published)
-    }
-
-    fn write_entry(
-        &mut self,
-        source: &Entry,
-        output: &Path,
-        names: (&str, &str),
-        packed: bool,
-        child_prefix_bytes: usize,
-    ) -> Result<()> {
-        let (relative, filename) = names;
-        if source.kind == EntryKind::Directory && !packed {
-            self.level(
-                &paths::entries(&source.path, false)?,
-                output,
-                relative,
-                child_prefix_bytes,
-            )?;
-        } else {
-            self.container(source, output, filename, packed)?;
-            self.containers += 1;
-        }
-        Ok(())
     }
 
     fn container(&self, source: &Entry, output: &Path, filename: &str, packed: bool) -> Result<()> {

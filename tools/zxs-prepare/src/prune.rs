@@ -107,13 +107,14 @@ pub fn prune(
         renumbered: Vec::new(),
         cleanup_pending: None,
     };
-    let consecutive = 1..=u32::try_from(kept.len())?;
-    let renumber = renumber && report.retained.iter().copied().ne(consecutive.clone());
-    if renumber || !report.removed.is_empty() {
-        target.verify_retained(kept)?;
+    let new_numbers = 1..=u32::try_from(kept.len())?;
+    let needs_renumbering = renumber && report.retained.iter().copied().ne(new_numbers.clone());
+    if !needs_renumbering && report.removed.is_empty() {
+        return Ok(report);
     }
-    if renumber {
-        let mappings = consecutive
+    target.verify_retained(kept)?;
+    if needs_renumbering {
+        let mappings = new_numbers
             .zip(&report.retained)
             .map(|(new_version, &old_version)| Renumbered {
                 old_version,
@@ -125,7 +126,7 @@ pub fn prune(
         report.container_id = Some(container.id);
         report.retained = mappings.iter().map(|item| item.new_version).collect();
         report.renumbered = mappings;
-    } else if !report.removed.is_empty() {
+    } else {
         report.cleanup_pending = target.retire(&report.removed)?;
     }
     Ok(report)
@@ -256,7 +257,13 @@ impl Target {
         fs::rename(identity, &live_identity)
             .map_err(|error| paths::path_error(&live_identity, &error))?;
         // Persist the new identity before existing version numbers can refer to different content.
-        paths::sync_dir(&self.container)?;
+        paths::sync_dir(&self.container).map_err(|error| {
+            invalid(format!(
+                "容器 ID 已替换为 {}，版本目录尚未移动。容器目录同步失败，请先使用 --inspect 核对当前历史 · {}",
+                container.id,
+                paths::path_error(&self.container, &error)
+            ))
+        })?;
 
         self.apply_in_stage(DropGuard::dismiss(stage), |stage| {
             self.move_retired(removed, stage)?;

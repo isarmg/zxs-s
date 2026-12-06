@@ -242,7 +242,7 @@ class ContainerPublication(ServerCase):
         self.assertEqual(self.detail(cid)["versions"], [latest])
         self.assertEqual(self.payload(cid, 3), b"v3")
 
-    def test_renumber_identity_staging_failure_preserves_history(self):
+    def test_renumber_sync_failure_distinguishes_staging_from_published_identity(self):
         t = self.zxs
         folder, name = "/disk1/renumber", "notes.txt"
         cid, versions = self.history_file(folder, name)
@@ -260,12 +260,31 @@ class ContainerPublication(ServerCase):
         t.prune(disk, relative, 2, renumber=True, expected_id=cid, expected=1)
         self.assertFalse(trigger.exists())
         self.assertFalse(list(staging.iterdir()))
-        history = json.loads(t.local(PREPARE, [*t.prune_args(disk, relative), "--inspect"]))
+        inspect = [*t.prune_args(disk, relative), "--inspect"]
+        history = json.loads(t.local(PREPARE, inspect))
         self.assertEqual(history, {"container_id": cid, "versions": [1, 2, 3]})
+
+        t.env["ZXS_TEST_FULL_PATTERN"] = str(container)
+        trigger.touch()
+        failed = subprocess.run(
+            [PREPARE, *t.prune_args(disk, relative, 2), "--renumber", "--expected-id", cid],
+            env=t.env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(failed.returncode, 1, failed.stderr)
+        self.assertFalse(trigger.exists())
+        self.assertFalse(list(staging.iterdir()))
+        history = json.loads(t.local(PREPARE, inspect))
+        active_id = history["container_id"]
+        self.assertNotEqual(active_id, cid)
+        self.assertEqual(history["versions"], [1, 2, 3])
+        self.assertIn(f"容器 ID 已替换为 {active_id}，版本目录尚未移动", failed.stderr)
+        self.assertIn("--inspect", failed.stderr)
+        self.assertIn("os error 28", failed.stderr)
         self.assertEqual((container / "v000001" / name).read_bytes(), name.encode())
-        result = t.prune(disk, relative, 2, renumber=True, expected_id=cid)
+        t.prune(disk, relative, 2, renumber=True, expected_id=cid, expected=1)
+        result = t.prune(disk, relative, 2, renumber=True, expected_id=active_id)
         new_id = result["container_id"]
-        self.assertNotEqual(new_id, cid)
+        self.assertNotEqual(new_id, active_id)
 
         t.start()
         t.login_session()

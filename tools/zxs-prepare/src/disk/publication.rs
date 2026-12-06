@@ -23,12 +23,8 @@ impl Disk {
     pub(super) fn commit(&self, pending: Pending) -> Result<Report> {
         paths::sync_dir(&self.root)?;
         paths::sync_dir(&self.system)?;
-        let scratch = self.work.join("pending.tmp");
-        if paths::exists(&scratch)? {
-            fs::remove_file(&scratch)?;
-        }
-        paths::write_json(&scratch, &pending)?;
-        paths::rename_new(&scratch, &self.pending())?;
+        let record = serde_json::to_vec(&pending)?;
+        self.publish_record("pending.tmp", &self.pending(), &record)?;
         self.finish(pending)
     }
 
@@ -45,12 +41,7 @@ impl Disk {
         if !paths::exists(&marker)? {
             paths::sync_dir(&self.work)?;
             self.switch_tree(&pending, &backup, &stage)?;
-            let scratch = self.work.join("disk.tmp");
-            if paths::exists(&scratch)? {
-                fs::remove_file(&scratch)?;
-            }
-            paths::write_bytes(&scratch, identity.as_bytes())?;
-            paths::rename_new(&scratch, &marker)?;
+            self.publish_record("disk.tmp", &marker, identity.as_bytes())?;
         } else if fs::read_to_string(&marker)? != identity {
             return Err(invalid("盘身份与准备记录不一致"));
         }
@@ -72,6 +63,15 @@ impl Disk {
             containers: pending.containers,
             originals: (!pending.originals.is_empty()).then_some(backup),
         })
+    }
+
+    fn publish_record(&self, scratch_name: &str, target: &Path, contents: &[u8]) -> Result<()> {
+        let scratch = self.work.join(scratch_name);
+        if paths::exists(&scratch)? {
+            fs::remove_file(&scratch)?;
+        }
+        paths::write_bytes(&scratch, contents)?;
+        paths::rename_new(&scratch, target)
     }
 
     fn switch_tree(&self, pending: &Pending, backup: &Path, stage: &Path) -> Result<()> {

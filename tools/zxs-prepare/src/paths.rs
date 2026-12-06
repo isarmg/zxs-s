@@ -233,6 +233,7 @@ pub fn rename_new(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "full")]
 pub fn write_json(path: &Path, data: &impl Serialize) -> Result<()> {
     write_bytes(path, &serde_json::to_vec(data)?)
 }
