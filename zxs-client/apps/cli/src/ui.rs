@@ -3,10 +3,10 @@ mod progress;
 mod session;
 
 use std::{
+    borrow::Cow,
     fs,
     hash::{BuildHasher, RandomState},
     io::{self, Cursor, ErrorKind, Write},
-    net::SocketAddr,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -43,7 +43,7 @@ fn asset(url: &str) -> Option<Reply> {
 
 struct Ui {
     root: RwLock<PathBuf>,
-    address: SocketAddr,
+    authority: String,
     access: Access,
     auth: Mutex<Auth>,
     targets: RandomState,
@@ -71,14 +71,14 @@ pub fn run(root: &Path) -> Result<()> {
     let (access, secret) = Access::new(address.port())?;
     let state = Ui {
         root: RwLock::new(root),
-        address,
+        authority: address.to_string(),
         access,
         auth: Mutex::default(),
         targets: RandomState::new(),
         target_generation: AtomicU64::new(0),
         transfers: progress::Transfers::default(),
     };
-    let url = format!("http://{address}/#{secret}");
+    let url = format!("http://{}/#{secret}", state.authority);
     writeln!(io::stdout().lock(), "{url}")?;
     if let Err(error) = open_browser(&url) {
         eprintln!("Could not open the browser: {error}");
@@ -114,11 +114,12 @@ fn dispatch(state: &Ui, mut request: Request) -> Result<()> {
 type Reply = Response<Box<dyn std::io::Read + Send>>;
 
 fn route(state: &Ui, request: &mut Request) -> Result<Reply> {
-    if read_header(request, "host") != Some(state.address.to_string().as_str()) {
+    if read_header(request, "host") != Some(&state.authority) {
         return Err(http_error(403, "invalid loopback host"));
     }
     if request.method() == &Method::Post
-        && read_header(request, "origin") != Some(format!("http://{}", state.address).as_str())
+        && read_header(request, "origin").and_then(|origin| origin.strip_prefix("http://"))
+            != Some(&state.authority)
     {
         return Err(http_error(403, "invalid loopback origin"));
     }
@@ -233,11 +234,14 @@ fn open_target(target: &Path) -> Result<()> {
         "windows" => "explorer.exe",
         _ => "xdg-open",
     };
+    start_opener(Command::new(opener).arg(shell_compatible_path(target).as_os_str()))
+}
+
+fn shell_compatible_path(target: &Path) -> Cow<'_, Path> {
     #[cfg(windows)]
-    let ordinary = shell_path(target);
-    #[cfg(windows)]
-    let target = ordinary.as_deref().unwrap_or(target);
-    start_opener(Command::new(opener).arg(target))
+    return shell_path(target).map_or(Cow::Borrowed(target), Cow::Owned);
+    #[cfg(not(windows))]
+    Cow::Borrowed(target)
 }
 
 #[cfg(any(windows, test))]

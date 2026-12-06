@@ -453,10 +453,15 @@ impl SyncReport {
     }
 
     fn issue(&mut self, path: String, error: &Error) {
+        let issue = self.register_failure(path, error);
+        self.issues.push(issue);
+    }
+
+    fn register_failure(&mut self, path: String, error: &Error) -> SyncIssue {
         self.password_rejected |= error.status() == 401;
-        self.issues.push(SyncIssue {
+        SyncIssue {
             path,
             reason: error.to_string(),
-        });
+        }
     }
 }

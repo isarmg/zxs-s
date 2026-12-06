@@ -8,7 +8,7 @@ use zxs_core::{
 
 use super::{
     Reply, Ui, check_current_profile, json_input, json_response, open_target, read_header, revoke,
-    serialize, target_changed,
+    serialize, shell_compatible_path, target_changed,
 };
 use crate::commands::{CheckoutArgs, CommitArgs, SyncArgs, SyncDeleteArgs};
 use std::{
@@ -248,19 +248,11 @@ fn with_remote(remote: &Remote, root: &Path, action: Action) -> Result<Reply> {
 
 fn info(state: &Ui, root: &Path, profile: Option<&Profile>) -> Value {
     json!({
-        "workspace": display_path(root),
+        "workspace": shell_compatible_path(root).to_string_lossy(),
         "workspace_name": root.file_name().map(|name| name.to_string_lossy()),
         "server": profile.map(|p| &p.endpoint),
         "target": state.target(root, profile),
     })
-}
-
-fn display_path(path: &Path) -> String {
-    #[cfg(windows)]
-    let ordinary = super::shell_path(path);
-    #[cfg(windows)]
-    let path = ordinary.as_deref().unwrap_or(path);
-    path.to_string_lossy().into_owned()
 }
 
 #[cfg(test)]
@@ -318,7 +310,7 @@ mod tests {
         let new = Profile::load()?.ok_or_else(|| invalid("missing fixture profile"))?;
         let state = Ui {
             root: RwLock::new(root.into()),
-            address: ([127, 0, 0, 1], 2).into(),
+            authority: "127.0.0.1:2".into(),
             access: Access::new(2)?.0,
             auth: Mutex::new(Auth {
                 connected: Some((new.clone(), new.remote()?)),

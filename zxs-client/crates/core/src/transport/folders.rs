@@ -19,9 +19,8 @@ impl KnownFolders {
         match remote.folders(scope, true) {
             Ok(folders) => {
                 known.remember(scope.clone());
-                known
-                    .existing
-                    .extend(folders.into_iter().map(|entry| entry.folder));
+                let paths = folders.into_iter().map(|entry| entry.folder);
+                known.existing.extend(paths);
             }
             Err(Error::Remote { status: 404, .. }) => {}
             Err(error) if error.conflict_reason() == Some(ConflictReason::TargetOccupied) => {}

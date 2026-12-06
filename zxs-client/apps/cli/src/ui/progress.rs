@@ -47,6 +47,7 @@ impl Transfers {
     pub(super) fn read(&self, id: &str) -> Result<Reply> {
         let jobs = self.0.lock().map_err(|error| invalid(error.to_string()))?;
         let sample = jobs.get(id).and_then(|job| job.sample);
+        drop(jobs);
         serialize(sample)
     }
 

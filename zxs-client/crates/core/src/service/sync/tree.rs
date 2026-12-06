@@ -273,7 +273,11 @@ impl Remote {
             }
             for (path, item) in inventory.files {
                 active.clone_from(&path);
-                let receipt = if let Some(to) = tree.unattempted_moves.remove(&path) {
+                let receipt = if target.is_some() {
+                    let to = tree
+                        .unattempted_moves
+                        .remove(&path)
+                        .ok_or_else(|| invalid("移动清单缺少目标路径"))?;
                     let change = PathMove {
                         from: path.clone(),
                         to,
@@ -310,11 +314,9 @@ impl Remote {
             Ok(())
         })();
         let mut issues = conflicts.issues.into_iter();
-        tree.failure = if let Err(error) = result {
-            report.issue(active.to_string(), &error);
-            report.issues.pop()
-        } else {
-            issues.next()
+        tree.failure = match result {
+            Ok(()) => issues.next(),
+            Err(error) => Some(report.register_failure(active.to_string(), &error)),
         };
         report.issues.extend(issues);
         report.tree = Some(tree);
