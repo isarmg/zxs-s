@@ -56,11 +56,15 @@ impl Workspace {
     pub(super) fn manifests_in(
         &self,
         roots: impl Iterator<Item = (LocalPath, bool)>,
+        scope: Option<&LocalPath>,
     ) -> impl Iterator<Item = (LocalPath, Result<()>)> {
         let directories: BTreeSet<_> = roots
             .flat_map(|(path, include_self)| {
                 std::iter::successors(Some(path), LocalPath::parent)
                     .skip(usize::from(!include_self))
+                    .take_while(|path| {
+                        scope.is_none_or(|scope| super::browse::contains(scope, path))
+                    })
             })
             .collect();
         directories.into_iter().filter_map(|directory| {

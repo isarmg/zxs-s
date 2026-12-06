@@ -123,8 +123,7 @@ pub struct FileSnapshot {
 }
 
 /// Every included path has one entry. Directories have no file contents.
-pub type BundleSnapshot = BTreeMap<LocalPath, Option<FileSnapshot>>;
-pub type MemberHashes = BTreeMap<LocalPath, Blake3Hash>;
+pub type BundleSnapshot<F = FileSnapshot> = BTreeMap<LocalPath, Option<F>>;
 
 /// A file being prepared for upload has a stamp. A persisted track also carries its verified hash.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -152,17 +151,19 @@ impl Snapshot {
     }
 }
 
-#[derive(Default)]
-pub struct CheckoutFile {
-    pub old: Option<Blake3Hash>,
-    pub new: Option<Blake3Hash>,
-}
-
 pub struct BundlePlan {
-    pub files: BTreeMap<LocalPath, CheckoutFile>,
-    pub members: BTreeMap<LocalPath, EntryKind>,
+    pub old_files: BTreeMap<LocalPath, Blake3Hash>,
+    pub members: BundleSnapshot<Blake3Hash>,
     pub remove_directories: Vec<LocalPath>,
     pub backup_directories: bool,
+}
+
+impl BundlePlan {
+    pub fn retiring_files(&self) -> impl Iterator<Item = (&LocalPath, &Blake3Hash)> {
+        self.old_files
+            .iter()
+            .filter(|(path, old)| self.members.get(*path).and_then(Option::as_ref) != Some(*old))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

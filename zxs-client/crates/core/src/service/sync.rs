@@ -207,7 +207,7 @@ impl Workspace {
             report.issue(scope.into(), &error);
             Vec::new()
         });
-        for (path, result) in self.manifests_in(roots.chain(paths)) {
+        for (path, result) in self.manifests_in(roots.chain(paths), None) {
             match result {
                 Ok(()) => report.bundle_warnings.push(path),
                 Err(error) => report.issue(path.into(), &error),

@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     domain::{
-        BUFFER, Blake3Hash, EntryKind, Error, LocalPath, METADATA_LIMIT, MemberHashes, Result,
+        BUFFER, Blake3Hash, BundleSnapshot, EntryKind, Error, LocalPath, METADATA_LIMIT, Result,
         invalid,
     },
     store::{
@@ -30,11 +30,6 @@ pub struct Bundle {
     members: BTreeMap<LocalPath, ArchiveMember>,
     rules: Rules,
     size: u64,
-}
-
-pub struct Expansion {
-    pub members: BTreeMap<LocalPath, EntryKind>,
-    pub hashes: MemberHashes,
 }
 
 struct ArchiveMember {
@@ -74,18 +69,20 @@ impl Bundle {
         &self.rules
     }
 
-    pub fn extract(&mut self, stage: &Path) -> Result<Expansion> {
+    pub fn extract(&mut self, stage: &Path) -> Result<BundleSnapshot<Blake3Hash>> {
         space::require(stage, self.size)?;
         fs::create_dir(stage)?;
         let mut included = BTreeMap::new();
-        let mut hashes = MemberHashes::new();
-        for (path, source) in &self.members {
-            included.insert(path.clone(), source.kind);
-            for path in successors(path.parent(), LocalPath::parent).filter(|p| !p.is_root()) {
-                included.entry(path).or_insert(EntryKind::Directory);
+        for member in self.members.keys() {
+            for path in
+                successors(Some(member.clone()), LocalPath::parent).take_while(|p| !p.is_root())
+            {
+                if included.insert(path, None).is_some() {
+                    break;
+                }
             }
         }
-        for (path, kind) in &included {
+        for (path, hash) in &mut included {
             let target = stage.join(path.as_str());
             let spelling = |error: Error| match error {
                 Error::Io(error) if error.kind() == ErrorKind::AlreadyExists => {
@@ -96,13 +93,13 @@ impl Bundle {
                 }
                 error => error,
             };
-            if *kind == EntryKind::Directory {
-                fs::create_dir(&target).map_err(|error| spelling(error.into()))?;
+            if let Some(source) = self.members.get(path).filter(|s| s.kind == EntryKind::File) {
+                *hash = Some(
+                    extract_member(self.zip.by_index(source.index)?, &target, source.size)
+                        .map_err(spelling)?,
+                );
             } else {
-                let source = &self.members[path];
-                let hash = extract_member(self.zip.by_index(source.index)?, &target, source.size)
-                    .map_err(spelling)?;
-                hashes.insert(path.clone(), hash);
+                fs::create_dir(&target).map_err(|error| spelling(error.into()))?;
             }
         }
         let mut paths = ExactPaths::default();
@@ -114,10 +111,7 @@ impl Bundle {
                 )));
             }
         }
-        Ok(Expansion {
-            members: included,
-            hashes,
-        })
+        Ok(included)
     }
 }
 

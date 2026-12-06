@@ -49,10 +49,8 @@ impl Workspace {
         &self,
         request: &CheckoutRequest,
         target: &Selection<'_>,
-        local: &LocalPath,
         path: &Path,
     ) -> Result<(Option<PathBuf>, bool)> {
-        self.check_local_target(local, Some(&target.container.container_id))?;
         let source = target
             .prior
             .as_ref()
@@ -87,8 +85,7 @@ impl Workspace {
             zip_bundle::require_bundle_suffix(target.container.name.as_str())?;
         }
         let path = self.layout.path(&local)?;
-        let (source, permit_untracked) =
-            self.check_install_target(request, &target, &local, &path)?;
+        let (source, permit_untracked) = self.check_install_target(request, &target, &path)?;
         let saved_mirror = target.interrupted.as_ref().and_then(|entry| entry.mirrored);
         let mirrored = match saved_mirror.or(prior.map(|track| track.mirrored)) {
             Some(mirrored) => mirrored,

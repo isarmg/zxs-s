@@ -27,13 +27,10 @@ pub(super) fn status(
         (track.path.clone(), is_file)
     });
     let pending = checkouts.iter().map(|entry| (entry.path.clone(), false));
-    let mut warnings = BTreeSet::new();
-    for (path, result) in workspace.manifests_in(tracked_paths.chain(pending)) {
-        result?;
-        if browse::contains(directory, &path) {
-            warnings.insert(path);
-        }
-    }
+    let warnings = workspace
+        .manifests_in(tracked_paths.chain(pending), Some(directory))
+        .map(|(path, result)| result.map(|()| path))
+        .collect::<Result<_>>()?;
     let layout = &workspace.layout;
     let interrupted: BTreeSet<_> = checkouts.iter().map(|entry| &entry.container_id).collect();
     let tracked: Vec<_> = tracks

@@ -7,7 +7,7 @@ use std::{
 use zip::{ZipArchive, ZipWriter, read::HasZipMetadata as _, write::SimpleFileOptions};
 
 use crate::{
-    domain::{EntryKind, Error, FileSnapshot, LocalPath, Result, Snapshot, invalid},
+    domain::{Error, FileSnapshot, LocalPath, Result, Snapshot, invalid},
     store::{
         digest,
         layout::{Layout, TempDir, publish_staged_file},
@@ -326,7 +326,12 @@ fn bundle_expands_exact_member_paths_to_a_new_directory() -> Result<()> {
     let destination = stage.child("expanded");
     let expansion = bundle.extract(&destination)?;
     let member = LocalPath::parse("資料/note.txt")?;
-    assert_eq!(expansion.members.get(&member), Some(&EntryKind::File));
+    assert_eq!(
+        expansion[&member],
+        Some(digest::file(&destination.join(member.as_str()))?)
+    );
+    assert_eq!(expansion[&LocalPath::parse("資料")?], None);
+    assert_eq!(expansion[&LocalPath::parse("empty")?], None);
     assert!(destination.join("empty").is_dir());
     assert!(bundle.extract(&destination).is_err());
     assert_eq!(
@@ -487,8 +492,15 @@ fn backup_refuses_a_real_alias_and_preserves_a_distinct_spelling() -> Result<()>
         return Ok(());
     }
     let plan = plan?;
-    assert!(plan.files[&LocalPath::parse("Report.txt")?].old.is_some());
-    assert!(plan.files[&LocalPath::parse("report.txt")?].old.is_none());
+    assert!(
+        plan.old_files
+            .contains_key(&LocalPath::parse("Report.txt")?)
+    );
+    assert!(
+        !plan
+            .old_files
+            .contains_key(&LocalPath::parse("report.txt")?)
+    );
     let backup = stage.child("backup");
     finish_bundle(&root, &plan, Some((&stage, Some(&backup))))?;
     assert_eq!(fs::read(backup.join("Report.txt"))?, b"local draft");
@@ -538,13 +550,7 @@ fn backup_keeps_a_distinct_local_rename_without_rebinding_it() -> Result<()> {
         return Ok(());
     }
     let plan = plan?;
-    assert_eq!(
-        plan.files
-            .iter()
-            .filter(|(path, change)| path.as_str() == "Notes.txt" && change.old.is_some())
-            .count(),
-        1
-    );
+    assert!(plan.old_files.contains_key(&LocalPath::parse("Notes.txt")?));
     let backup = stage.child("backup");
     finish_bundle(&root, &plan, Some((&stage, Some(&backup))))?;
     let mut saved = fs::read_dir(&backup)?;

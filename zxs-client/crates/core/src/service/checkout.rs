@@ -154,8 +154,10 @@ impl Workspace {
         let local = self.checkout_destination(&request, &selection)?;
         let path = self.checkout_path(&local)?;
         preflight_creation(&path)?;
+        // The workspace lock keeps tracking stable across the payload transfer.
+        self.check_local_target(&local, Some(&selection.container.container_id))?;
         let staged = if inspect_zip {
-            self.check_install_target(&request, &selection, &local, &path)?;
+            self.check_install_target(&request, &selection, &path)?;
             let stage = self.checkout_stage(&path, true)?;
             let payload = stage.child("payload");
             remote.download_version(&request.id, version, &payload)?;

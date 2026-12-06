@@ -3051,6 +3051,34 @@ class WorkspaceBehavior(ServerCase):
                              contents)
         self.assertEqual(t.cli(t.b, "status")["entries"], [])
 
+    @skipUnless(os.name == "posix", "requires POSIX directory permissions")
+    def test_scoped_browse_and_commit_ignore_unreadable_unrelated_checkout(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        t.cli(t.b, "status")
+        selected = t.b / "disk1/selected"
+        selected.mkdir()
+        (selected / "draft.txt").write_bytes(b"local draft")
+        blocked = t.b / "disk1/other"
+        blocked.mkdir()
+        cid = self.create("/disk1", "unrelated.txt", b"remote")["container"]["container_id"]
+        path = "disk1/other/copy.txt"
+        pending = dict(path=path, container_id=cid, version=1, endpoint=t.endpoint, kind="file")
+        with open_database(t.b / ".zxs/workspace.sqlite") as db:
+            db.execute("INSERT INTO interrupted_checkout VALUES (?, ?, ?)", (cid, path, json.dumps(pending)))
+
+        blocked.chmod(0)
+        try:
+            if os.access(blocked, os.X_OK):
+                self.skipTest("requires enforced directory permissions")
+            with ui(t.b, t.config) as action:
+                page = action("browse_workspace", directory="disk1/selected")
+                self.assertEqual([row["path"] for row in page["entries"]], ["disk1/selected/draft.txt"])
+                report = action("commit_directory", directory="disk1/selected")
+                self.assertEqual((report["committed"], report["issues"]), (1, []))
+        finally:
+            blocked.chmod(0o755)
+
     def test_directory_commit_respects_interrupted_paths_and_ids_outside_the_scope(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

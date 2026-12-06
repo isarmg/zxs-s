@@ -12,7 +12,9 @@ use super::{
     rules::{Rules, ScannedMember},
 };
 use crate::{
-    domain::{BundlePlan, CheckoutFile, EntryKind, Error, LocalPath, Result, Snapshot},
+    domain::{
+        Blake3Hash, BundlePlan, BundleSnapshot, EntryKind, Error, LocalPath, Result, Snapshot,
+    },
     store::{
         digest,
         layout::{ExactPaths, IGNORE_FILE, TempDir, checked_join, exact_entry, kind, parent},
@@ -38,7 +40,7 @@ pub fn plan_retirement(
     let rules = Rules::from_file(local_rules_root(root, saved_backup)?)?;
     let members = super::rules::inventory(root, &rules)?;
     let expected = members.len();
-    let mut files = BTreeMap::new();
+    let mut old_files = BTreeMap::new();
     let mut directories = Vec::new();
     for ScannedMember {
         path,
@@ -61,20 +63,14 @@ pub fn plan_retirement(
             super::check_source(&source, path.depth())?;
             digest::file(&source)?
         };
-        files.insert(
-            path,
-            CheckoutFile {
-                old: Some(hash),
-                new: None,
-            },
-        );
+        old_files.insert(path, hash);
     }
     if count_entries(fs::read_dir(root)?)? + entry_count(root, directories.iter())? != expected {
         return Err(collision(root));
     }
     directories.sort_unstable_by_key(|path| std::cmp::Reverse(path.depth()));
     Ok(BundlePlan {
-        files,
+        old_files,
         members: BTreeMap::new(),
         remove_directories: directories,
         backup_directories,
@@ -89,9 +85,9 @@ pub fn plan_bundle(
     retry: bool,
     saved_backup: Option<&Path>,
 ) -> Result<BundlePlan> {
-    let expanded = bundle.extract(stage)?;
+    let members = bundle.extract(stage)?;
     if kind(path)? == Some(EntryKind::Directory) {
-        check_target_names(path, expanded.members.keys())?;
+        check_target_names(path, members.keys())?;
     }
     let rules_root = local_rules_root(path, saved_backup)?;
     let rules = Rules::from_file(rules_root)?;
@@ -122,7 +118,7 @@ pub fn plan_bundle(
         plan(
             path,
             scanned.chain(saved),
-            &expanded.members,
+            &members,
             (&rules, incoming),
             retry,
             backup_directories && !local_bundle,
@@ -133,18 +129,15 @@ pub fn plan_bundle(
     removal
         .directories
         .sort_unstable_by_key(|path| std::cmp::Reverse(path.depth()));
-    let mut files = BTreeMap::<LocalPath, CheckoutFile>::new();
+    let mut old_files = BTreeMap::new();
     let mut paths = ExactPaths::default();
     for member in removal.files {
         let old = digest::file(&paths.join(path, &member)?)?;
-        files.entry(member).or_default().old = Some(old);
-    }
-    for (member, hash) in expanded.hashes {
-        files.entry(member).or_default().new = Some(hash);
+        old_files.insert(member, old);
     }
     Ok(BundlePlan {
-        files,
-        members: expanded.members,
+        old_files,
+        members,
         remove_directories: removal.directories,
         backup_directories,
     })
@@ -155,14 +148,15 @@ pub(super) fn check_target_names<'a>(
     members: impl Iterator<Item = &'a LocalPath>,
 ) -> Result<()> {
     let mut paths = ExactPaths::default();
-    let mut siblings = BTreeMap::<_, Vec<_>>::new();
-    let all: BTreeSet<_> = members
-        .flat_map(|member| std::iter::successors(Some(member.clone()), LocalPath::parent))
-        .filter(|member| !member.is_root())
-        .collect();
-    for member in &all {
-        if let Some(folder) = member.parent() {
-            siblings.entry(folder).or_default().push(member.name());
+    let mut siblings = BTreeMap::<_, BTreeSet<_>>::new();
+    for member in members {
+        let mut member = member.clone();
+        while let Some(folder) = member.parent() {
+            let names = siblings.entry(folder.clone()).or_default();
+            if !names.insert(member.name().to_owned()) {
+                break;
+            }
+            member = folder;
         }
     }
     for (folder, names) in siblings {
@@ -180,7 +174,7 @@ pub(super) fn check_target_names<'a>(
             base = parent(base)?;
         }
         let probe = TempDir::create(base)?;
-        for &name in &names {
+        for name in &names {
             match fs::File::create_new(probe.child(name)) {
                 Ok(_) => {}
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {
@@ -190,7 +184,7 @@ pub(super) fn check_target_names<'a>(
             }
         }
         let mut probe_entries = ExactPaths::default();
-        for name in names {
+        for name in &names {
             if !probe_entries.contains(&probe.child(name))? {
                 return Err(collision(&directory.join(name)));
             }
@@ -217,7 +211,7 @@ fn add_local_backups(
     path: &Path,
     removal: &mut Removal,
     prior: &HashSet<&LocalPath>,
-    next: &BTreeMap<LocalPath, EntryKind>,
+    next: &BundleSnapshot<Blake3Hash>,
     (local, incoming): (&Rules, &Rules),
 ) -> Result<()> {
     for member in super::rules::inventory(path, local)? {
@@ -244,7 +238,7 @@ fn add_local_backups(
 fn plan<'a>(
     root: &Path,
     old: impl Iterator<Item = (&'a LocalPath, EntryKind)> + Clone,
-    next: &BTreeMap<LocalPath, EntryKind>,
+    next: &BundleSnapshot<Blake3Hash>,
     (local, incoming): (&Rules, &Rules),
     retry: bool,
     backup_additions: bool,
@@ -261,7 +255,7 @@ fn plan<'a>(
         let is_dir = actual == EntryKind::Directory;
         if local.ignores(path, is_dir)
             || incoming.ignores(path, is_dir)
-            || (is_dir && next.get(path) == Some(&EntryKind::Directory))
+            || (is_dir && next.get(path) == Some(&None))
         {
             continue;
         }
@@ -277,8 +271,8 @@ fn plan<'a>(
         match kind(&target)? {
             None => {}
             Some(_) if removable.contains(path) => {}
-            Some(EntryKind::Directory) if *desired == EntryKind::Directory => {}
-            Some(EntryKind::File) if retry && *desired == EntryKind::File => {
+            Some(EntryKind::Directory) if desired.is_none() => {}
+            Some(EntryKind::File) if retry && desired.is_some() => {
                 removal.files.push(path.clone());
             }
             Some(actual) if backup_additions => {
@@ -292,7 +286,7 @@ fn plan<'a>(
         add_local_backups(root, &mut removal, &tracked, next, (local, incoming))?;
     }
     for directory in &removal.directories {
-        if next.get(directory) == Some(&EntryKind::File) {
+        if next.get(directory).is_some_and(Option::is_some) {
             require_removable_tree(root, directory, &removal)?;
         }
     }

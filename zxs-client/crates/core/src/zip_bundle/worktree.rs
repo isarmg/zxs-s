@@ -2,8 +2,8 @@ use std::{collections::BTreeSet, fs, io::ErrorKind, path::Path};
 
 use crate::{
     domain::{
-        BundlePlan, BundleSnapshot, CheckoutFile, EntryKind, Error, FileSnapshot, LocalPath,
-        Result, Snapshot,
+        Blake3Hash, BundlePlan, BundleSnapshot, EntryKind, Error, FileSnapshot, LocalPath, Result,
+        Snapshot,
     },
     store::{
         digest,
@@ -39,7 +39,7 @@ pub fn finish_bundle(
             root.join(member.as_str())
         };
         let file = match entry {
-            EntryKind::Directory => {
+            None => {
                 if source.is_some() {
                     fs::create_dir_all(&target)?;
                     paths.remember(&target);
@@ -50,12 +50,7 @@ pub fn finish_bundle(
                 }
                 None
             }
-            EntryKind::File => {
-                let next = plan
-                    .files
-                    .get(member)
-                    .and_then(|change| change.new.as_ref())
-                    .ok_or_else(|| edited(&target))?;
+            Some(next) => {
                 if let Some((staged, slot)) = &source {
                     match kind(&target)? {
                         None => {
@@ -83,17 +78,12 @@ pub fn finish_bundle(
 
 pub fn retain_members(root: &Path, plan: &BundlePlan, backup: Option<&Path>) -> Result<()> {
     if let Some(backup) = backup {
-        let files = plan.files.iter().filter_map(|(path, file)| {
-            (file.old.is_some() && file.old != file.new).then_some(path)
-        });
+        let files = plan.retiring_files().map(|(path, _)| path);
         let directories = plan.backup_directories.then_some(&plan.remove_directories);
         super::apply::check_target_names(backup, files.chain(directories.into_iter().flatten()))?;
     }
     let mut paths = ExactPaths::default();
-    let retire = |paths: &mut ExactPaths, member: &LocalPath, change: &CheckoutFile| {
-        let Some(expected) = change.old.as_ref().filter(|_| change.old != change.new) else {
-            return Ok(());
-        };
+    let retire = |paths: &mut ExactPaths, member: &LocalPath, expected: &Blake3Hash| {
         let target = paths.join(root, member)?;
         let backup = backup.ok_or_else(|| edited(&target))?;
         let saved = paths.join(backup, member)?;
@@ -105,11 +95,11 @@ pub fn retain_members(root: &Path, plan: &BundlePlan, backup: Option<&Path>) -> 
         Ok(())
     };
     let mut manifest = None;
-    for (member, change) in &plan.files {
+    for (member, hash) in plan.retiring_files() {
         if member.as_str() == IGNORE_FILE {
-            manifest = Some((member, change));
+            manifest = Some((member, hash));
         } else {
-            retire(&mut paths, member, change)?;
+            retire(&mut paths, member, hash)?;
         }
     }
     for member in &plan.remove_directories {
@@ -124,8 +114,8 @@ pub fn retain_members(root: &Path, plan: &BundlePlan, backup: Option<&Path>) -> 
         remove_empty(&target)?;
     }
     // An interrupted retirement still needs the local ignore rules to resume.
-    if let Some((member, change)) = manifest {
-        retire(&mut paths, member, change)?;
+    if let Some((member, hash)) = manifest {
+        retire(&mut paths, member, hash)?;
     }
     Ok(())
 }

@@ -130,31 +130,36 @@ impl Workspace {
             && let Some(track) = prior
             && let Snapshot::Bundle(members) = &track.snapshot
         {
-            let repeat = track.restored_from == Some(job.version.number);
-            if repeat && kind(path)? == Some(EntryKind::Directory) {
-                let local = zip_bundle::collect(path, &path.join(IGNORE_FILE))?;
-                if !local.iter().map(|entry| &entry.path).eq(members.keys()) {
+            if track.restored_from == Some(job.version.number) {
+                if kind(path)? == Some(EntryKind::Directory) {
+                    let local = zip_bundle::collect(path, &path.join(IGNORE_FILE))?;
+                    if !local.iter().map(|entry| &entry.path).eq(members.keys()) {
+                        return Err(Error::CheckoutConflict);
+                    }
+                }
+                let incoming = plan
+                    .members
+                    .iter()
+                    .map(|(path, hash)| (path, hash.as_ref()));
+                let saved = members
+                    .iter()
+                    .map(|(path, file)| (path, file.as_ref().map(|file| &file.blake3)));
+                if incoming.ne(saved) {
                     return Err(Error::CheckoutConflict);
                 }
             }
-            if repeat && !plan.members.keys().eq(members.keys())
-                || plan.files.iter().any(|(member, file)| {
-                    let saved = members
-                        .get(member)
-                        .and_then(Option::as_ref)
-                        .map(|old| &old.blake3);
-                    file.old.is_some() && file.old.as_ref() != saved
-                        || repeat && file.new.as_ref() != saved
-                })
-            {
+            if plan.old_files.iter().any(|(path, hash)| {
+                members
+                    .get(path)
+                    .and_then(Option::as_ref)
+                    .map(|old| &old.blake3)
+                    != Some(hash)
+            }) {
                 return Err(Error::CheckoutConflict);
             }
         }
         let retirement = self.prepare_retirement(&job.install)?;
-        let replacing_members = plan
-            .files
-            .values()
-            .any(|file| file.old.is_some() && file.old != file.new)
+        let replacing_members = plan.retiring_files().next().is_some()
             || (plan.backup_directories && !plan.remove_directories.is_empty());
         if replacing_members && retirement.is_some() {
             return Err(occupied_path(path));
