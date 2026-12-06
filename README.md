@@ -15,15 +15,13 @@
 
 | 平台 | 桌面客户端 `zxs-cli` | 磁盘准备工具 `zxs-prepare` | 服务端 `zxs` |
 | --- | --- | --- | --- |
-| Windows 11 x64 | [MSI 安装包](https://github.com/isarmg/zxs-s/releases/download/v1.0.3/zxs-s-Windows-x64.msi) | [ZIP 免安装包](https://github.com/isarmg/zxs-s/releases/download/v1.0.3/zxs-prepare-1.0.3-x86_64-pc-windows-msvc.zip) | — |
-| macOS 15+ ARM64 | [客户端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.3/zxs-cli-1.0.3-aarch64-apple-darwin.tar.gz) | [准备工具 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.3/zxs-prepare-1.0.3-aarch64-apple-darwin.tar.gz) | — |
-| Linux 6.6+ x86_64 | [客户端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.3/zxs-cli-1.0.3-x86_64-unknown-linux-gnu.tar.gz) | [准备工具 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.3/zxs-prepare-1.0.3-x86_64-unknown-linux-gnu.tar.gz) | [服务端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.3/zxs-server-1.0.3-x86_64-unknown-linux-gnu.tar.gz) |
+| Windows 11 x64 | [MSI 安装包](https://github.com/isarmg/zxs-s/releases/download/v1.0.4/zxs-s-Windows-x64.msi) | [ZIP 免安装包](https://github.com/isarmg/zxs-s/releases/download/v1.0.4/zxs-prepare-1.0.4-x86_64-pc-windows-msvc.zip) | — |
+| macOS 15+ ARM64 | [客户端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.4/zxs-cli-1.0.4-aarch64-apple-darwin.tar.gz) | [准备工具 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.4/zxs-prepare-1.0.4-aarch64-apple-darwin.tar.gz) | — |
+| Linux 6.6+ x86_64 | [客户端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.4/zxs-cli-1.0.4-x86_64-unknown-linux-gnu.tar.gz) | [准备工具 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.4/zxs-prepare-1.0.4-x86_64-unknown-linux-gnu.tar.gz) | [服务端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.4/zxs-server-1.0.4-x86_64-unknown-linux-gnu.tar.gz) |
 
-服务端、桌面客户端与磁盘准备工具的版本均为 **1.0.3**。七个文件均可用发布页的 SHA-256 清单校验。v1.0.3 的建库和离线裁剪使用 Linux 版准备工具。 [v1.0.3 发布页](https://github.com/isarmg/zxs-s/releases/tag/v1.0.3) · [SHA256SUMS](https://github.com/isarmg/zxs-s/releases/download/v1.0.3/SHA256SUMS)
+服务端、桌面客户端与磁盘准备工具的版本均为 **1.0.4**。七个发行包均可用发布页的 SHA-256 清单校验。已有库请先查阅升级说明。 [v1.0.4 发布页](https://github.com/isarmg/zxs-s/releases/tag/v1.0.4) · [SHA256SUMS](https://github.com/isarmg/zxs-s/releases/download/v1.0.4/SHA256SUMS) · [升级说明](https://github.com/isarmg/zxs-s/blob/v1.0.4/docs/manual.md#升级到-v104)
 
 ## 快速开始
-
-以下服务端命令适用于 `main` 分支的共用库根。使用下载页的 v1.0.3 时，请按该版本的建库步骤配置。 [v1.0.3 快速开始](https://github.com/isarmg/zxs-s/blob/v1.0.3/README.md#快速开始)
 
 服务端示例使用程序名。请先将解压后的程序目录加入 `PATH`，或直接指定可执行文件的路径。
 
