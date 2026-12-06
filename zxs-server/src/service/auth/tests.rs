@@ -13,7 +13,6 @@ fn setup(root: &TestDir) -> Result<Arc<State>> {
     let store = root.store()?;
     let config = Config {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
-        recycle_dir: store.paths.recycle.clone(),
         password_hash: password_hash(PASSWORD)?,
     };
     store.save_config(&config)?;

@@ -147,7 +147,7 @@ impl Store {
         let c = &commit.container;
         let disk = self.paths.data_disk(&c.folder)?;
         let path = self.paths.container(c);
-        let stage = self.paths.stage(DiskKind::Data, &disk, tx);
+        let stage = self.paths.stage(&disk, tx);
         let n = commit.version.number;
         if n == VersionNum::FIRST {
             rename_into(&stage, &path)
@@ -169,10 +169,10 @@ impl Store {
             let source_disk = self.paths.data_disk(&from)?;
             let target_disk = self.paths.data_disk(&to)?;
             return moving::publish_then_retire(
-                &self.paths.stage(DiskKind::Data, &target_disk, tx),
+                &self.paths.stage(&target_disk, tx),
                 &self.paths.folder(&to),
                 &self.paths.folder(&from),
-                self.paths.stage(DiskKind::Data, &source_disk, tx),
+                self.paths.stage(&source_disk, tx),
             )
             .map(Some);
         }

@@ -14,7 +14,7 @@ from time import monotonic, sleep, time
 from urllib.parse import unquote, urlencode
 
 from behavior_support import ServerCase
-from smoke import EMPTY_HASH, PASSWORD, PREPARE, SERVER, context_connection, upload_headers
+from smoke import EMPTY_HASH, PASSWORD, PREPARE, RECYCLE_DISKS, SERVER, context_connection, upload_headers
 
 
 class ServerBehavior(ServerCase):
@@ -1292,7 +1292,9 @@ class ServerBehavior(ServerCase):
         t.make_folders("/disk1/Empty/Nested")
         t.stop()
         offline = t.root / "recycle-offline"
-        t.recycle.rename(offline)
+        offline.mkdir()
+        for disk in RECYCLE_DISKS:
+            (t.data / disk).rename(offline / disk)
         t.start()
         t.login_session()
         expected = {"code": "recycle_storage_offline", "message": "no recycle disk is online"}
@@ -1305,7 +1307,8 @@ class ServerBehavior(ServerCase):
         self.assertFalse((t.data / "disk1/Empty").exists())
         self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
         t.stop()
-        offline.rename(t.recycle)
+        for disk in RECYCLE_DISKS:
+            (offline / disk).rename(t.data / disk)
         t.start()
         t.login_session()
         archived, _ = t.http("DELETE", path, 200)
@@ -1319,7 +1322,8 @@ class ServerBehavior(ServerCase):
         tree = t.data / "disk1/Empty"
         backup = tree / "Nested/backup.txt"
         copytree(t.path(kept), backup)
-        t.recycle.rename(t.root / "detached-recycle")
+        for disk in RECYCLE_DISKS:
+            (t.data / disk).rename(t.root / f"detached-{disk}")
 
         request = "/folders?folder=/disk1/Empty/Nested"
         conflict, _ = t.http("DELETE", request, 409)
@@ -1465,7 +1469,7 @@ class ServerBehavior(ServerCase):
         t = self.zxs
         # Put both archives on one disk without depending on shared free-space sampling.
         t.stop()
-        other = t.recycle / "rec1"
+        other = t.data / "rec1"
         hidden = t.root / "other-recycle-disk"
         other.rename(hidden)
         t.start()
@@ -1479,7 +1483,7 @@ class ServerBehavior(ServerCase):
         t.stop()
         hidden.rename(other)
 
-        disk = t.recycle / "rec2"
+        disk = t.data / "rec2"
         trash = disk / ".zxs/staging" / ("c" * 32)
         t.archived(detached).rename(trash)
         offline = disk.rename(t.root / "offline-recycle-disk")
@@ -1872,15 +1876,15 @@ class ServerBehavior(ServerCase):
 
     def test_single_purge_checks_only_the_selected_archive_disk(self):
         t = self.zxs
-        marker = t.recycle / "rec1/.zxs/disk.toml"
+        marker = t.data / "rec1/.zxs/disk.toml"
         original = marker.read_bytes()
-        copyfile(t.recycle / "rec2/.zxs/disk.toml", marker)
+        copyfile(t.data / "rec2/.zxs/disk.toml", marker)
 
         cid = self.create("/disk1", "to-recycle.txt", b"original")["container"]["container_id"]
         entry = t.http("DELETE", f"/containers/{cid}", 200)[0]
         self.assertEqual(entry["recycle_disk"], "rec2")
         url = f"/recycle/{entry['recycle']['recycle_id']}"
-        selected = t.recycle / "rec2/.zxs/disk.toml"
+        selected = t.data / "rec2/.zxs/disk.toml"
         correct = selected.read_bytes()
         selected.write_bytes(original)
         failed, _ = t.http("DELETE", url, 503)
@@ -2042,7 +2046,7 @@ class ServerBehavior(ServerCase):
         renamed = container.rename(container.with_name("note.txt"))
         archive = t.archived(entry)
         other_recycle_disk = "rec2" if entry["recycle_disk"] == "rec1" else "rec1"
-        archive.rename(t.recycle / other_recycle_disk / archive.name)
+        archive.rename(t.data / other_recycle_disk / archive.name)
         duplicate = renamed.with_name("Other.txt")
         copytree(renamed, duplicate)
         with self.assertRaisesRegex(AssertionError, "server did not start"):

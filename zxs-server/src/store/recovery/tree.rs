@@ -55,7 +55,7 @@ impl Store {
             .par_iter()
             .try_fold(Tree::default, |mut tree, disk| {
                 self.require_disk(DiskKind::Data, &disk.name)?;
-                let root = self.paths.disk_root(DiskKind::Data, &disk.name);
+                let root = self.paths.disk_root(&disk.name);
                 self.scan_data_tree(&root, &mut tree)?;
                 Ok::<_, Error>(tree)
             })
@@ -107,7 +107,7 @@ impl Store {
     fn recycle_batches(&self, disk: &DiskName) -> Result<Vec<(DiskName, PathBuf)>> {
         self.require_disk(DiskKind::Recycle, disk)?;
         let mut items = Vec::new();
-        for entry in fs::read_dir(self.paths.disk_root(DiskKind::Recycle, disk))? {
+        for entry in fs::read_dir(self.paths.disk_root(disk))? {
             let entry = entry?;
             let path = entry.path();
             let directory = entry.file_type()?.is_dir();

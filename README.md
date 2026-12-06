@@ -23,14 +23,16 @@
 
 ## 快速开始
 
+以下服务端命令适用于 `main` 分支的共用库根。使用下载页的 v1.0.3 时，请按该版本的建库步骤配置。 [v1.0.3 快速开始](https://github.com/isarmg/zxs-s/blob/v1.0.3/README.md#快速开始)
+
 服务端示例使用程序名。请先将解压后的程序目录加入 `PATH`，或直接指定可执行文件的路径。
 
-1. **启动服务端**。先将数据盘与回收盘挂载到示例中的目录。本机试用可用 `mkdir -p /srv/zxs/data/disk1 /srv/zxs/recycle/rec1` 创建两个空目录。随后准备空盘、设置口令并启动服务。默认监听 `0.0.0.0:7738`。存量盘转换见 [磁盘准备说明][prepare]。
+1. **启动服务端**。先将数据盘和回收盘挂载到同一库根的一级子目录。本机试用可用 `mkdir -p /srv/zxs/data/disk1 /srv/zxs/data/rec1` 创建两个空目录。随后准备空盘、设置口令并启动服务。默认监听 `0.0.0.0:7738`。存量盘转换见 [磁盘准备说明][prepare]。
 
 ```sh
 zxs-prepare init /srv/zxs/data/disk1 --kind data
-zxs-prepare init /srv/zxs/recycle/rec1 --kind recycle
-printf '%s\n' '<口令>' | zxs-prepare init-library --data-dir /srv/zxs/data --recycle-dir /srv/zxs/recycle
+zxs-prepare init /srv/zxs/data/rec1 --kind recycle
+printf '%s\n' '<口令>' | zxs-prepare init-library --data-dir /srv/zxs/data
 zxs serve --data-dir /srv/zxs/data
 ```
 
@@ -43,29 +45,27 @@ zxs serve --data-dir /srv/zxs/data
 
 ### 服务端磁盘
 
-数据根与回收根下的一级子目录分别对应各块独立磁盘：
+`--data-dir` 指向库根。每块磁盘使用不同的一级目录名，服务端按 `.zxs/disk.toml` 中的 `kind` 区分数据盘和回收盘。
 
 ```text
-<数据根>/
+<库根>/
 ├── .zxs/                            # 全局配置与进程排他锁
-└── disk1/                           # 物理数据盘（客户端显示为 /disk1）
-    ├── .zxs/                        # 盘身份标记与本盘暂存区
-    └── 文档/方案.docx/              # 容器目录名 = 真实文件名
-        ├── .zxs                     # 容器元数据（ID、标签、时间）
-        ├── v000001/
-        │   ├── .zxs                 # 版本元数据（时间、大小、BLAKE3）
-        │   └── 方案.docx            # 原件
-        └── v000002/
-            ├── .zxs
-            └── 方案.docx
-
-<回收根>/
+├── disk1/                           # 物理数据盘（客户端显示为 /disk1）
+│   ├── .zxs/                        # 盘身份标记与本盘暂存区
+│   └── 文档/方案.docx/              # 容器目录名 = 真实文件名
+│       ├── .zxs                     # 容器元数据（ID、标签、时间）
+│       ├── v000001/
+│       │   ├── .zxs                 # 版本元数据（时间、大小、BLAKE3）
+│       │   └── 方案.docx            # 原件
+│       └── v000002/
+│           ├── .zxs
+│           └── 方案.docx
 └── rec1/                            # 物理回收盘（多盘按剩余空间自动分配）
     ├── .zxs/                        # 盘身份标记与本盘暂存区
     └── <Unix秒>_<回收ID>/            # 批次清单与含全部版本的原容器
 ```
 
-每块盘使用自己的 `.zxs/staging/` 保存待发布或已退役的数据。版本按实际存在的有效目录编号升序排列，最大编号为最新版。启动时扫描两个根目录的一级子目录，按 `.zxs/disk.toml` 发现在线盘。同步在线盘的文件系统后扫描正式目录建立内存 SQLite 索引，再清理暂存。增减磁盘时先停服，完成挂载变更后重启。
+每块盘使用自己的 `.zxs/staging/` 保存待发布或已退役的数据。版本按实际存在的有效目录编号升序排列，最大编号为最新版。启动时扫描库根的一级子目录并发现在线盘。同步在线盘的文件系统后扫描正式目录建立内存 SQLite 索引，再清理暂存。增减磁盘时先停服，完成挂载变更后重启。已有双根库的调整步骤见[使用手册][manual]。
 
 ### 客户端工作区
 

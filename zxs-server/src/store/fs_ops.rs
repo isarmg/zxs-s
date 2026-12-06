@@ -17,7 +17,6 @@ use crate::domain::{
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub listen: SocketAddr,
-    pub recycle_dir: PathBuf,
     pub password_hash: String,
 }
 
@@ -52,7 +51,7 @@ impl Store {
     pub fn sync_online_disks(&self) -> Result<()> {
         for (kind, disk) in self.paths.disks() {
             self.check_online_disk(kind, disk)?;
-            let root = File::open(self.paths.disk_root(kind, &disk.name))?;
+            let root = File::open(self.paths.disk_root(&disk.name))?;
             rustix::fs::syncfs(&root).map_err(io::Error::from)?;
         }
         Ok(())
@@ -69,13 +68,11 @@ impl Store {
 
     pub fn stage(&self, kind: DiskKind, disk: &DiskName, tx: &TxId) -> Result<StageGuard> {
         self.require_disk(kind, disk)?;
-        StageGuard::create(self.paths.stage(kind, disk, tx))
+        StageGuard::create(self.paths.stage(disk, tx))
     }
 
     pub(super) fn metadata_temp(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
-        self.paths
-            .staging_root(DiskKind::Data, disk)
-            .join(format!("{tx}.tmp"))
+        self.paths.staging_root(disk).join(format!("{tx}.tmp"))
     }
 
     pub fn snapshot(&self, path: &Path) -> Result<Detail> {

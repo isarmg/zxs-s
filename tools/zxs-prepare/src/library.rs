@@ -21,52 +21,36 @@ use crate::{
 const METADATA_LIMIT: usize = 1024 * 1024;
 
 #[derive(Serialize)]
-struct Config<'a> {
+struct Config {
     listen: &'static str,
-    recycle_dir: &'a Path,
     password_hash: String,
 }
 
-pub fn init(data: &Path, recycle: &Path) -> Result<()> {
+pub fn init(root: &Path) -> Result<()> {
     let password_hash = password_hash()?;
-    fs::create_dir_all(data)?;
-    fs::create_dir_all(recycle)?;
-    let data = paths::root(data)?;
-    let recycle = paths::root(recycle)?;
-    if data.starts_with(&recycle) || recycle.starts_with(&data) {
-        return Err(invalid("data and recycle directories must be disjoint"));
-    }
-    let system = data.join(SYSTEM);
+    fs::create_dir_all(root)?;
+    let root = paths::root(root)?;
+    let system = root.join(SYSTEM);
     paths::mkdir(&system)?;
-    paths::sync_dir(&data)?;
+    paths::sync_dir(&root)?;
     let _lock = lock_library(&system)?;
     let target = system.join("config.toml");
     if paths::exists(&target)? {
         return Err(invalid("storage has already been initialized"));
     }
-    let mut ids = BTreeSet::new();
-    let mut locks = Vec::new();
-    validate_disks(&data, DiskKind::Data, &mut ids, &mut locks)?;
-    validate_disks(&recycle, DiskKind::Recycle, &mut ids, &mut locks)?;
+    let _disk_locks = lock_disks(&root)?;
     let config = Config {
         listen: "0.0.0.0:7738",
-        recycle_dir: &recycle,
         password_hash,
     };
-    let text = toml::to_string(&config)?;
-    if text.len() > METADATA_LIMIT {
-        return Err(invalid("library configuration exceeds 1 MiB"));
-    }
-    publish(&system, &target, text.as_bytes())
+    publish(&system, &target, toml::to_string(&config)?.as_bytes())
 }
 
-fn validate_disks(
-    root: &Path,
-    kind: DiskKind,
-    ids: &mut BTreeSet<String>,
-    locks: &mut Vec<File>,
-) -> Result<()> {
-    let prior_locks = locks.len();
+fn lock_disks(root: &Path) -> Result<Vec<File>> {
+    let mut ids = BTreeSet::new();
+    let mut locks = Vec::new();
+    let mut has_data = false;
+    let mut has_recycle = false;
     for entry in paths::entries(root, true)? {
         if entry.kind != EntryKind::Directory {
             continue;
@@ -89,20 +73,21 @@ fn validate_disks(
         let disk = Disk::read(&entry.path)?;
         let (lock, marker) = disk_marker::open(&disk)?;
         let name = paths::name(entry.utf8_name()?)?;
-        if marker.kind != kind {
-            return Err(invalid(format!("incorrect disk purpose for {name}")));
-        }
         if !ids.insert(marker.disk_id) {
             return Err(invalid(format!("duplicate disk {name}")));
         }
+        match marker.kind {
+            DiskKind::Data => has_data = true,
+            DiskKind::Recycle => has_recycle = true,
+        }
         locks.push(lock);
     }
-    if locks.len() == prior_locks {
+    if !has_data || !has_recycle {
         return Err(invalid(
             "prepare at least one data disk and one recycle disk with zxs-prepare",
         ));
     }
-    Ok(())
+    Ok(locks)
 }
 
 fn lock_library(system: &Path) -> Result<File> {

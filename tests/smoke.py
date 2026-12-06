@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 import tomllib
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlencode
 import zipfile
@@ -25,6 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVER = Path(os.environ.get("ZXS_SERVER_BIN", ROOT / "zxs-server/target/debug/zxs"))
 CLIENT = Path(os.environ.get("ZXS_CLIENT_BIN", ROOT / "zxs-client/target/debug/zxs-cli"))
 PREPARE = Path(os.environ.get("ZXS_PREPARE_BIN", ROOT / "tools/zxs-prepare/target/debug/zxs-prepare"))
+DATA_DISKS = ("disk1", "disk2")
+RECYCLE_DISKS = ("rec1", "rec2")
 PASSWORD = "smoke-only-password"
 EMPTY_HASH = "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
 LISTENING = re.compile(rb"zxs-s listening listen=127\.0\.0\.1:(\d+)\r?\n")
@@ -37,17 +39,15 @@ def open_database(path):
 
 
 class Test:
-    def __init__(self, root, recycle):
+    def __init__(self, root):
         self.root = root
         self.data = root / "data"
-        self.recycle = recycle
         self.config = root / "profile"
         self.a, self.b, self.c = (root / n for n in ("one", "two", "three"))
         for workspace in (self.a, self.b, self.c):
             (workspace / "disk1").mkdir(parents=True)
-        for parent, disks in ((self.data, ("disk1", "disk2")), (self.recycle, ("rec1", "rec2"))):
-            for disk in disks:
-                (parent / disk).mkdir(parents=True)
+        for disk in DATA_DISKS + RECYCLE_DISKS:
+            (self.data / disk).mkdir(parents=True)
         self.port = 0
         self.env = dict(os.environ, ZXS_CONFIG_DIR=str(self.config), ZXS_PASSWORD=PASSWORD)
         self.process = None
@@ -66,27 +66,25 @@ class Test:
         return process.stdout
 
     def offline(self, command, *args):
-        roots = ["--data-dir", self.data, "--recycle-dir", self.recycle]
+        root = ["--data-dir", self.data]
         if command != "init":
-            return self.local(SERVER, [*roots, command, *args])
+            return self.local(SERVER, [*root, command, *args])
         self.prepare_default_disks()
-        out = self.local(PREPARE, ["init-library", *roots, *args])
+        out = self.local(PREPARE, ["init-library", *root, *args])
         assert "Storage initialized" in out
         config = self.data / ".zxs/config.toml"
         fresh = tomllib.loads(config.read_text())
-        assert set(fresh) == {"listen", "recycle_dir", "password_hash"}
+        assert set(fresh) == {"listen", "password_hash"}
         assert fresh["listen"] == "0.0.0.0:7738"
-        assert fresh["recycle_dir"] == str(self.recycle.resolve())
         assert stat.S_IMODE(config.stat().st_mode) == 0o600
         assert 'kind = "data"' in (self.data / "disk1/.zxs/disk.toml").read_text()
-        assert 'kind = "recycle"' in (self.recycle / "rec1/.zxs/disk.toml").read_text()
+        assert 'kind = "recycle"' in (self.data / "rec1/.zxs/disk.toml").read_text()
         return out
 
     def prepare_default_disks(self):
-        for parent, kind, names in ((self.data, "data", ("disk1", "disk2")),
-                                    (self.recycle, "recycle", ("rec1", "rec2"))):
+        for kind, names in (("data", DATA_DISKS), ("recycle", RECYCLE_DISKS)):
             for name in names:
-                self.prepare_disk(parent / name, kind)
+                self.prepare_disk(self.data / name, kind)
 
     def prepare_disk(self, disk, kind):
         return json.loads(self.local(PREPARE, ["init", disk, "--kind", kind]))
@@ -194,7 +192,29 @@ class Test:
 
     def archived(self, entry):
         recycle = entry["recycle"]
-        return self.recycle / entry["recycle_disk"] / f"{recycle['recycled_at']}_{recycle['recycle_id']}"
+        return self.data / entry["recycle_disk"] / f"{recycle['recycled_at']}_{recycle['recycle_id']}"
+
+
+@contextmanager
+def temporary_test(prefix, recycle_parent=None):
+    with ExitStack() as cleanup:
+        test = Test(Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix=prefix))))
+        if recycle_parent is not None:
+            source = Path(cleanup.enter_context(tempfile.TemporaryDirectory(
+                prefix="zxs-recycle-", dir=recycle_parent,
+            )))
+            if source.stat().st_dev == test.data.stat().st_dev:
+                raise ValueError("the cross-filesystem test requires a separate recycle filesystem")
+            for name in RECYCLE_DISKS:
+                (source / name).mkdir()
+                disk = test.data / name
+                subprocess.run(["sudo", "-n", "mount", "--bind", source / name, disk],
+                               check=True, timeout=30)
+                cleanup.callback(subprocess.run, ["sudo", "-n", "umount", disk], check=True, timeout=30)
+                if disk.stat().st_dev != source.stat().st_dev:
+                    raise AssertionError(f"the recycle disk was not mounted on the second filesystem: {disk}")
+        cleanup.callback(test.stop)
+        yield test
 
 
 def upload_headers(params, digest=None):
@@ -976,8 +996,8 @@ def disk_discovery_and_version_history(t):
     config = config_path.read_bytes()
     serve = ["serve", "--data-dir", t.data, "--listen", f"127.0.0.1:{t.port}"]
     t.stop()
-    marker = t.recycle / "rec1/.zxs/disk.toml"
-    hidden = t.recycle / "rec1/.zxs/.not-mounted"
+    marker = t.data / "rec1/.zxs/disk.toml"
+    hidden = marker.with_name(".not-mounted")
     marker.rename(hidden)
     t.start()
     t.login_session()
@@ -994,16 +1014,16 @@ def disk_discovery_and_version_history(t):
     t.local(SERVER, serve, expected=1)
     second_marker.write_text(marker_text)
     (t.data / "disk3/空目录").mkdir(parents=True)
-    (t.recycle / "rec3").mkdir()
+    (t.data / "rec3").mkdir()
     t.local(PREPARE, ["prepare", t.data / "disk3"])
-    t.prepare_disk(t.recycle / "rec3", "recycle")
+    t.prepare_disk(t.data / "rec3", "recycle")
     verify = t.offline("verify")
     assert "Verified " in verify
     assert "Data disks: disk1, disk2, disk3" in verify.splitlines()
     assert "Recycle disks: rec1, rec2, rec3" in verify.splitlines()
     assert config_path.read_bytes() == config
     assert 'kind = "data"' in (t.data / "disk3/.zxs/disk.toml").read_text()
-    assert 'kind = "recycle"' in (t.recycle / "rec3/.zxs/disk.toml").read_text()
+    assert 'kind = "recycle"' in (t.data / "rec3/.zxs/disk.toml").read_text()
 
     disk.unlink()
     assert "Verified" not in t.local(SERVER, ["verify", "--data-dir", t.data], expected=1)
@@ -1052,8 +1072,8 @@ def guarded_local_changes(t):
 
 
 def workspace_server_address_change(root):
-    original = Test(root / "address-change", root / "address-change/recycle")
-    unrelated = Test(root / "unrelated-server", root / "unrelated-server/recycle")
+    original = Test(root / "address-change")
+    unrelated = Test(root / "unrelated-server")
 
     def read_tracks(workspace):
         with open_database(workspace / ".zxs/workspace.sqlite") as db:
@@ -1166,12 +1186,10 @@ def main():
     parser.add_argument("--cross-recycle-only", action="store_true",
                         help="exercise recycle and restore with data and recycle on different filesystems")
     options = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="zxs-smoke-") as root, tempfile.TemporaryDirectory(
-        prefix="zxs-recycle-", dir=os.environ.get("ZXS_SMOKE_RECYCLE_PARENT")
-    ) as recycle:
-        t = Test(Path(root), Path(recycle))
-        if options.cross_recycle_only and t.data.stat().st_dev == t.recycle.stat().st_dev:
-            parser.error("--cross-recycle-only requires ZXS_SMOKE_RECYCLE_PARENT on a different filesystem")
+    recycle_parent = os.environ.get("ZXS_SMOKE_RECYCLE_PARENT")
+    if options.cross_recycle_only and not recycle_parent:
+        parser.error("--cross-recycle-only requires ZXS_SMOKE_RECYCLE_PARENT on a different filesystem")
+    with temporary_test("zxs-smoke-", recycle_parent) as t:
         t.offline("init")
         assert not list((t.data / ".zxs").glob("index.sqlite*"))
         imported = t.root / "seed-client"

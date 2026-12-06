@@ -23,12 +23,11 @@ impl TestDir {
     }
 
     pub fn store(&self) -> Result<Store> {
-        let data = self.0.join("data");
-        let recycle = self.0.join("recycle");
-        prepare_disk(&data.join("disk1"), "data", 1)?;
-        prepare_disk(&recycle.join("rec1"), "recycle", 2)?;
+        let root = self.0.join("data");
+        prepare_disk(&root.join("disk1"), "data", 1)?;
+        prepare_disk(&root.join("rec1"), "recycle", 2)?;
         let mut store = Store {
-            paths: Layout::new(data, recycle),
+            paths: Layout::new(root),
         };
         fs::create_dir(store.paths.system())?;
         store.discover_disks()?;
@@ -36,11 +35,10 @@ impl TestDir {
         Ok(store)
     }
 
-    /// A configuration matching `store`, listening on an ephemeral loopback port.
-    pub fn config(store: &Store) -> Config {
+    /// A configuration listening on an ephemeral loopback port.
+    pub fn config() -> Config {
         Config {
             listen: SocketAddr::from(([127, 0, 0, 1], 0)),
-            recycle_dir: store.paths.recycle.clone(),
             password_hash: String::new(),
         }
     }

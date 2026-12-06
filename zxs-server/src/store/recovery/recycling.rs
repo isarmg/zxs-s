@@ -36,7 +36,7 @@ impl Store {
     pub fn prepare_archive(&self, tx: &TxId, entry: &Recycled, expected: &Detail) -> Result<()> {
         self.require_disk(DiskKind::Data, &expected.container.folder.disk()?)?;
         let source = self.paths.container(&expected.container);
-        let incoming = self.paths.stage(DiskKind::Recycle, &entry.recycle_disk, tx);
+        let incoming = self.paths.stage(&entry.recycle_disk, tx);
         let container = incoming.join(entry.container.name.as_str());
         let copy = || {
             require_container(&source, &entry.container.id)?;
@@ -68,10 +68,10 @@ impl Store {
     ) -> Result<PathBuf> {
         let source_disk = self.paths.data_disk(source)?;
         publish_then_retire(
-            &self.paths.stage(DiskKind::Recycle, &entry.recycle_disk, tx),
+            &self.paths.stage(&entry.recycle_disk, tx),
             &self.paths.recycled_entry(entry),
             &self.paths.folder(source),
-            self.paths.stage(DiskKind::Data, &source_disk, tx),
+            self.paths.stage(&source_disk, tx),
         )
     }
 
@@ -98,7 +98,7 @@ impl Store {
         batch: &Path,
     ) -> Result<(RecycleInfo, FileName, PathBuf)> {
         let damaged = || Error::IncompleteHistory(batch.into());
-        if batch.parent() != Some(self.paths.disk_root(DiskKind::Recycle, disk).as_path())
+        if batch.parent() != Some(self.paths.disk_root(disk).as_path())
             || !fs::symlink_metadata(batch)?.is_dir()
         {
             return Err(damaged());
@@ -180,17 +180,17 @@ impl Store {
         let destination = container.folder.child(&container.name)?;
         let disk = self.paths.data_disk(&destination)?;
         publish_then_retire(
-            &self.paths.stage(DiskKind::Data, &disk, tx),
+            &self.paths.stage(&disk, tx),
             &self.paths.folder(&destination),
             &self.paths.recycled_entry(entry),
-            self.paths.stage(DiskKind::Recycle, &entry.recycle_disk, tx),
+            self.paths.stage(&entry.recycle_disk, tx),
         )
     }
 
     pub(super) fn detach_archive(&self, entry: &Recycled, tx: &TxId) -> Result<PathBuf> {
         retire(
             &self.paths.recycled_entry(entry),
-            self.paths.stage(DiskKind::Recycle, &entry.recycle_disk, tx),
+            self.paths.stage(&entry.recycle_disk, tx),
         )
     }
 }

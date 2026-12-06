@@ -7,7 +7,7 @@ use crate::{
     },
     service::{State, UploadHeaders, UploadIntent, verify},
     store::{
-        Config, DiskKind,
+        DiskKind,
         fs_ops::{atomic_bytes_limited, container_meta, mkdir},
     },
     test_support::{TestDir, prepare_disk},
@@ -59,11 +59,8 @@ fn fixture(store: &Store, c: &Container, last: u32) -> Result<()> {
     }
     atomic_json(&Layout::metadata(&path), &c.metadata())
 }
-fn config(store: &Store) -> Config {
-    TestDir::config(store)
-}
 fn boot(store: &Store) -> Result<State> {
-    State::open(store.clone(), config(store), store.lock()?)
+    State::open(store.clone(), TestDir::config(), store.lock()?)
 }
 fn atomic_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     atomic_bytes_limited(path, &serde_json::to_vec(value)?, METADATA_LIMIT)
@@ -102,7 +99,7 @@ fn upload_will_not_recreate_an_indexed_directory_missing_from_disk() -> Result<(
     ));
     assert!(!physical.exists());
     assert!(
-        fs::read_dir(store.paths.staging_root(DiskKind::Data, &folder.disk()?))?
+        fs::read_dir(store.paths.staging_root(&folder.disk()?))?
             .next()
             .is_none()
     );
@@ -241,9 +238,7 @@ fn restart_rejects_malformed_or_incomplete_versions() -> Result<()> {
             _ => {}
         }
         let old = fs::read(Layout::metadata(&path))?;
-        let unpublished = store
-            .paths
-            .stage(DiskKind::Data, &c.folder.disk()?, &tx(1)?);
+        let unpublished = store.paths.stage(&c.folder.disk()?, &tx(1)?);
         mkdir(&unpublished)?;
         let evidence = unpublished.join("partial");
         fs::write(&evidence, b"unpublished bytes")?;
@@ -266,7 +261,7 @@ fn startup_indexes_remaining_versions_after_interrupted_offline_prune() -> Resul
         fs::remove_dir_all(Layout::version(&path, num(number)?))?;
     }
     let op = tx(20)?;
-    let retired = store.paths.stage(DiskKind::Data, &c.folder.disk()?, &op);
+    let retired = store.paths.stage(&c.folder.disk()?, &op);
     mkdir(&retired)?;
     rename_into(
         &Layout::version(&path, num(1)?),
@@ -329,7 +324,7 @@ fn append_rechecks_the_highest_disk_version_after_staging() -> Result<()> {
 fn cross_disk_move_rejects_a_corrupt_historical_payload_in_the_staged_copy() -> Result<()> {
     let dir = TestDir::create()?;
     let mut store = dir.store()?;
-    prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
+    prepare_disk(&store.paths.root.join("disk2"), "data", 3)?;
     store.discover_disks()?;
     store.prepare()?;
     let source = c(1, "/disk1", "notes.txt")?;
@@ -344,12 +339,7 @@ fn cross_disk_move_rejects_a_corrupt_historical_payload_in_the_staged_copy() -> 
     let op = tx(8)?;
     let mut stage = None;
     let staged = store.copy_for_move(&movement, &op, &mut stage)?.to_owned();
-    assert_eq!(
-        staged,
-        store
-            .paths
-            .stage(DiskKind::Data, &target.folder.disk()?, &op)
-    );
+    assert_eq!(staged, store.paths.stage(&target.folder.disk()?, &op));
     // Alter only the destination after copy and keep its recorded size and permissions.
     let affected = Layout::payload(&staged, version);
     fs::remove_file(&affected)?;
@@ -372,7 +362,7 @@ fn cross_disk_move_rejects_a_corrupt_historical_payload_in_the_staged_copy() -> 
 fn cross_disk_move_publishes_target_before_detaching_and_crash_keeps_both() -> Result<()> {
     let r = TestDir::create()?;
     let mut store = r.store()?;
-    prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
+    prepare_disk(&store.paths.root.join("disk2"), "data", 3)?;
     store.discover_disks()?;
     store.prepare()?;
     let source = c(1, "/disk1/original", "name.txt")?;
@@ -401,9 +391,7 @@ fn cross_disk_move_publishes_target_before_detaching_and_crash_keeps_both() -> R
     fs::remove_dir(destination)?;
 
     // Make the source detach fail *after* target publication using an existing nonempty temporary directory.
-    let retired = store
-        .paths
-        .stage(DiskKind::Data, &source.folder.disk()?, &op);
+    let retired = store.paths.stage(&source.folder.disk()?, &op);
     mkdir(&retired)?;
     fs::write(retired.join("occupied"), b"test")?;
     assert!(store.apply(&op, &change).is_err());
@@ -422,7 +410,7 @@ fn cross_disk_move_publishes_target_before_detaching_and_crash_keeps_both() -> R
 fn restart_indexes_online_disks_and_cleans_staging_after_reconnect() -> Result<()> {
     let root = TestDir::create()?;
     let mut store = root.store()?;
-    let disk2 = store.paths.data.join("disk2");
+    let disk2 = store.paths.root.join("disk2");
     prepare_disk(&disk2, "data", 3)?;
     store.discover_disks()?;
     store.prepare()?;
@@ -430,9 +418,7 @@ fn restart_indexes_online_disks_and_cleans_staging_after_reconnect() -> Result<(
     let unavailable = c(4, "/disk2", "unavailable.txt")?;
     fixture(&store, &available, 1)?;
     fixture(&store, &unavailable, 2)?;
-    let unpublished = store
-        .paths
-        .stage(DiskKind::Data, &unavailable.folder.disk()?, &tx(1)?);
+    let unpublished = store.paths.stage(&unavailable.folder.disk()?, &tx(1)?);
     mkdir(&unpublished)?;
     let evidence = unpublished.join("partial");
     fs::write(&evidence, b"unpublished bytes")?;
@@ -462,7 +448,7 @@ fn restart_indexes_online_disks_and_cleans_staging_after_reconnect() -> Result<(
 fn restart_indexes_a_published_folder_and_preserves_an_independent_commit() -> Result<()> {
     let root = TestDir::create()?;
     let mut store = root.store()?;
-    prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
+    prepare_disk(&store.paths.root.join("disk2"), "data", 3)?;
     store.discover_disks()?;
     let state = boot(&store)?;
     let pending = FolderPath::parse("/disk2/published-before-index")?;
@@ -624,7 +610,7 @@ fn clean_start_rebuilds_and_validates_the_storage() -> Result<()> {
     let c = c(1, "/disk1", "notes.txt")?;
     fixture(&store, &c, 1)?;
     assert_eq!(boot(&store)?.detail(&c.id)?.versions.len(), 1);
-    let bad = store.paths.data.join("disk1/unmanaged");
+    let bad = store.paths.root.join("disk1/unmanaged");
     fs::write(&bad, b"corruption")?;
     assert!(boot(&store).is_err());
     Ok(())
@@ -748,9 +734,7 @@ fn only_explicitly_detached_recycle_items_disappear_after_interrupted_purge() ->
     let op = tx(20)?;
     let change = Change::Purge(first.clone());
     // The archive was detached, but the index update and cleanup did not run.
-    let retired = store
-        .paths
-        .stage(DiskKind::Recycle, &first.recycle_disk, &op);
+    let retired = store.paths.stage(&first.recycle_disk, &op);
     assert_eq!(store.apply(&op, &change)?.as_ref(), Some(&retired));
     assert!(retired.is_dir());
     assert!(!store.paths.recycled_entry(&first).exists());
@@ -800,9 +784,7 @@ fn recycle_publication_preserves_an_existing_empty_batch_and_the_source() -> Res
     let op = tx(12)?;
     let _stage = store.stage(DiskKind::Recycle, &entry.recycle_disk, &op)?;
     store.prepare_archive(&op, &entry, &expected)?;
-    let incoming = store
-        .paths
-        .stage(DiskKind::Recycle, &entry.recycle_disk, &op);
+    let incoming = store.paths.stage(&entry.recycle_disk, &op);
     let batch = store.paths.recycled_entry(&entry);
     mkdir(&batch)?;
     let change = Change::Recycle {

@@ -35,8 +35,45 @@ struct Marker {
 impl Store {
     pub fn discover_disks(&mut self) -> Result<()> {
         let mut ids = HashSet::new();
-        let data = self.discover_group(DiskKind::Data, &mut ids)?;
-        let recycle = self.discover_group(DiskKind::Recycle, &mut ids)?;
+        let mut data = Vec::new();
+        let mut recycle = Vec::new();
+        for child in fs::read_dir(&self.paths.root)? {
+            let child = child?;
+            let raw_name = child.file_name();
+            if raw_name == ".zxs" || !child.file_type()?.is_dir() {
+                continue;
+            }
+            let path = child.path();
+            let marker = path.join(".zxs/disk.toml");
+            let identity = match read_toml::<Marker>(&marker) {
+                Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound => continue,
+                Err(Error::Invalid(_))
+                    if fs::symlink_metadata(path.join(".zxs")).is_ok_and(|meta| meta.is_file()) =>
+                {
+                    continue;
+                }
+                Ok(identity) => identity,
+                Err(error) => return Err(Error::Config(format!("{}: {error}", marker.display()))),
+            };
+            if !ids.insert(identity.disk_id.clone()) {
+                return Err(invalid(format!("duplicate disk ID at {}", path.display())));
+            }
+            let name = DiskName::parse(
+                raw_name
+                    .to_str()
+                    .ok_or_else(|| invalid("disk name must be UTF-8"))?,
+            )?;
+            let disks = match identity.kind {
+                DiskKind::Data => &mut data,
+                DiskKind::Recycle => &mut recycle,
+            };
+            disks.push(OnlineDisk {
+                disk_id: identity.disk_id,
+                name,
+            });
+        }
+        data.sort_by(|a, b| a.name.cmp(&b.name));
+        recycle.sort_by(|a, b| a.name.cmp(&b.name));
         self.paths.data_disks = data;
         self.paths.recycle_disks = recycle;
         Ok(())
@@ -48,7 +85,7 @@ impl Store {
             .iter()
             .map(|disk| {
                 // The offline tool locks the same immutable marker on the volume.
-                let marker = self.paths.disk_marker(DiskKind::Data, &disk.name);
+                let marker = self.paths.disk_marker(&disk.name);
                 let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
                 let file =
                     File::from(open(&marker, flags, Mode::empty()).map_err(io::Error::from)?);
@@ -71,8 +108,8 @@ impl Store {
     }
 
     fn check_disk(&self, kind: DiskKind, disk: &OnlineDisk) -> Result<()> {
-        let physical = self.paths.disk_root(kind, &disk.name);
-        let marker = self.paths.disk_marker(kind, &disk.name);
+        let physical = self.paths.disk_root(&disk.name);
+        let marker = self.paths.disk_marker(&disk.name);
         if !fs::symlink_metadata(&physical)?.is_dir() {
             return Err(invalid("expected a physical disk directory"));
         }
@@ -98,59 +135,13 @@ impl Store {
         })
     }
 
-    fn discover_group(&self, kind: DiskKind, ids: &mut HashSet<DiskId>) -> Result<Vec<OnlineDisk>> {
-        let mut disks = Vec::new();
-        let children = match fs::read_dir(self.paths.root(kind)) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(disks),
-            result => result?,
-        };
-        for child in children {
-            let child = child?;
-            let path = child.path();
-            if path.file_name().is_some_and(|name| name == ".zxs") || !child.file_type()?.is_dir() {
-                continue;
-            }
-            let marker = path.join(".zxs/disk.toml");
-            let marker = match read_toml::<Marker>(&marker) {
-                Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound => continue,
-                Err(Error::Invalid(_))
-                    if fs::symlink_metadata(path.join(".zxs")).is_ok_and(|meta| meta.is_file()) =>
-                {
-                    continue;
-                }
-                Ok(marker) => marker,
-                Err(error) => return Err(Error::Config(format!("{}: {error}", marker.display()))),
-            };
-            if marker.kind != kind {
-                return Err(invalid(format!(
-                    "invalid disk purpose for {}",
-                    path.display()
-                )));
-            }
-            if !ids.insert(marker.disk_id.clone()) {
-                return Err(invalid(format!("duplicate disk ID at {}", path.display())));
-            }
-            let name = DiskName::parse(
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .ok_or_else(|| invalid("disk name must be UTF-8"))?,
-            )?;
-            disks.push(OnlineDisk {
-                disk_id: marker.disk_id,
-                name,
-            });
-        }
-        disks.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(disks)
-    }
-
     pub fn recycle_target(&self, bytes: u64) -> Result<DiskName> {
         let mut best = None;
         for disk in &self.paths.recycle_disks {
             if self.check_online_disk(DiskKind::Recycle, disk).is_err() {
                 continue;
             }
-            let path = self.paths.disk_root(DiskKind::Recycle, &disk.name);
+            let path = self.paths.disk_root(&disk.name);
             let stats = rustix::fs::statvfs(&path).map_err(io::Error::from)?;
             let free = stats.f_bavail.saturating_mul(stats.f_frsize);
             if best.is_none_or(|(_, most)| free >= most) {
@@ -169,19 +160,15 @@ impl Store {
 mod tests {
     use crate::test_support::{TestDir, prepare_disk};
 
-    use super::{DiskKind, Error, File, Result, TryLockError, fs};
+    use super::{Error, File, Result, TryLockError, fs};
 
     #[test]
     fn data_disk_locks_release_on_contention_and_leave_recycle_disks_unlocked() -> Result<()> {
         let root = TestDir::create()?;
         let mut store = root.store()?;
-        prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
+        prepare_disk(&store.paths.root.join("disk2"), "data", 3)?;
         store.discover_disks()?;
-        let marker = |index: usize| {
-            store
-                .paths
-                .disk_marker(DiskKind::Data, &store.paths.data_disks[index].name)
-        };
+        let marker = |index: usize| store.paths.disk_marker(&store.paths.data_disks[index].name);
         let busy = File::open(marker(1))?;
         assert!(busy.try_lock().is_ok());
         assert!(
@@ -202,7 +189,7 @@ mod tests {
         }
         let recycle = &store.paths.recycle_disks[0].name;
         assert!(
-            File::open(store.paths.disk_marker(DiskKind::Recycle, recycle))?
+            File::open(store.paths.disk_marker(recycle))?
                 .try_lock()
                 .is_ok()
         );
@@ -218,7 +205,7 @@ mod tests {
             store.recycle_target(u64::MAX),
             Err(Error::RecycleFull)
         ));
-        fs::rename(&store.paths.recycle, root.0.join("offline"))?;
+        fs::rename(store.paths.root.join("rec1"), root.0.join("offline"))?;
         assert!(matches!(
             store.recycle_target(0),
             Err(Error::RecycleOffline)
@@ -227,11 +214,11 @@ mod tests {
     }
 
     #[test]
-    fn missing_recycle_root_does_not_block_data_disk_discovery() -> Result<()> {
+    fn missing_recycle_disk_does_not_block_data_disk_discovery() -> Result<()> {
         let root = TestDir::create()?;
         let mut store = root.store()?;
-        fs::rename(&store.paths.recycle, root.0.join("offline"))?;
-        prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
+        fs::rename(store.paths.root.join("rec1"), root.0.join("offline"))?;
+        prepare_disk(&store.paths.root.join("disk2"), "data", 3)?;
 
         store.discover_disks()?;
         assert_eq!(store.paths.data_disks[1].name.as_str(), "disk2");

@@ -236,7 +236,7 @@ mod tests {
 
         let root = TestDir::create()?;
         let store = root.store()?;
-        let state = State::open(store.clone(), TestDir::config(&store), store.lock()?)?;
+        let state = State::open(store.clone(), TestDir::config(), store.lock()?)?;
         let upload = |intent| -> Result<_> {
             let upload = state.begin_upload(
                 &intent,
@@ -305,12 +305,12 @@ mod tests {
     fn startup_validates_newly_discovered_content_without_changing_config() -> Result<()> {
         let root = TestDir::create()?;
         let mut store = root.store()?;
-        let config = TestDir::config(&store);
+        let config = TestDir::config();
         store.save_config(&config)?;
         let saved = fs::read(store.paths.config())?;
 
         let added = FolderPath::parse("/disk2/added")?;
-        prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
+        prepare_disk(&store.paths.root.join("disk2"), "data", 3)?;
         let path = store.paths.folder(&added);
         fs::write(&path, b"unexpected file")?;
         store.discover_disks()?;

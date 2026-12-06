@@ -109,22 +109,21 @@ export async function startFixture(t, {
 } = {}) {
   const { root, env, command, background, openUi } = await browserFixture(t);
   const data = join(root, "data");
-  const recycle = join(root, "recycle");
   const mirror = join(root, "mirror");
   const source = join(root, "source");
   const folder = "disk0/资料";
 
-  await Promise.all([join(data, "disk0"), join(recycle, "rec0"), join(mirror, folder), join(source, folder)]
+  await Promise.all([join(data, "disk0"), join(data, "rec0"), join(mirror, folder), join(source, folder)]
     .map(path => mkdir(path, { recursive: true })));
   if (secondDisk) {
     await mkdir(join(data, "disk1"));
     command(prepareBin, ["init", join(data, "disk1"), "--kind", "data"]);
   }
   command(prepareBin, ["init", join(data, "disk0"), "--kind", "data"]);
-  command(prepareBin, ["init", join(recycle, "rec0"), "--kind", "recycle"]);
+  command(prepareBin, ["init", join(data, "rec0"), "--kind", "recycle"]);
   await writeFile(join(source, folder, "原件.txt"), "published content");
   await writeFile(join(mirror, folder, ".zxsignore"), "manually added marker");
-  command(prepareBin, ["init-library", "--data-dir", data, "--recycle-dir", recycle]);
+  command(prepareBin, ["init-library", "--data-dir", data]);
   const launchServer = address => background(serverBin,
     ["serve", "--data-dir", data, "--listen", address], { ...env, NO_COLOR: "1" });
   let server = launchServer("127.0.0.1:0");

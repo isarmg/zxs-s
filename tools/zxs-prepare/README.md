@@ -45,17 +45,17 @@ ext4 磁盘的挂载根有 `lost+found` 时，可在盘内为 zxs-s 创建专用
 
 ```sh
 sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/disk1/zxs /mnt/rec1/zxs
-mkdir -p ./zxs-data/disk1 ./zxs-recycle/rec1
+mkdir -p ./zxs-data/disk1 ./zxs-data/rec1
 ```
 
-创建绑定目标后，确认 `./zxs-data/disk1` 和 `./zxs-recycle/rec1` 均为空目录，再执行 `mount --bind`。
+创建绑定目标后，确认 `./zxs-data/disk1` 和 `./zxs-data/rec1` 均为空目录，再执行 `mount --bind`。
 
 ```sh
 sudo mount --bind /mnt/disk1/zxs ./zxs-data/disk1
-sudo mount --bind /mnt/rec1/zxs ./zxs-recycle/rec1
+sudo mount --bind /mnt/rec1/zxs ./zxs-data/rec1
 ```
 
-空盘绑定完成后，把快速开始中的数据根、回收根分别换成 `./zxs-data` 和 `./zxs-recycle`，从同一工作目录执行其中的初始化和启动命令。重启后先恢复物理盘和对应的绑定挂载，再启动服务。若先准备已有数据的子目录再绑定，使用 `zxs-prepare prepare /mnt/disk1/zxs --mount-name disk1` 按最终目录名校验路径长度。 [快速开始](https://github.com/isarmg/zxs-s#快速开始)
+空盘绑定完成后，把快速开始中的库根换成 `./zxs-data`，从同一工作目录执行其中的初始化和启动命令。重启后先恢复物理盘和对应的绑定挂载，再启动服务。若先准备已有数据的子目录再绑定，使用 `zxs-prepare prepare /mnt/disk1/zxs --mount-name disk1` 按最终目录名校验路径长度。 [快速开始](https://github.com/isarmg/zxs-s#快速开始)
 
 ## 准备已有数据的盘
 
@@ -79,20 +79,20 @@ zxs-prepare prepare /mnt/disk1 --bundle '照片/旅行' --bundle '文档/手册.
 
 ## 接入服务端
 
-把准备好的目录作为数据根或回收根的一级挂载目录。在 Linux 上首次配置服务端时运行 `init-library`，两类磁盘各需至少一块。
+把准备好的磁盘挂载到同一库根的一级子目录，各盘使用不同的目录名。在 Linux 上首次配置服务端时运行 `init-library`，两类磁盘各需至少一块。
 
 ```sh
-zxs-prepare init-library --data-dir /srv/zxs/data --recycle-dir /srv/zxs/recycle
+zxs-prepare init-library --data-dir /srv/zxs/data
 zxs --data-dir /srv/zxs/data serve
 ```
 
-初始化从环境变量 `ZXS_PASSWORD` 读取密码，也可以通过管道提供一行密码。默认监听 `0.0.0.0:7738`。服务端每次启动都读取两个根下的一级盘目录，按 `.zxs/disk.toml` 发现在线盘，在内存中索引正式目录和版本。
+初始化从环境变量 `ZXS_PASSWORD` 读取密码，也可以通过管道提供一行密码。默认监听 `0.0.0.0:7738`。服务端每次启动都扫描库根的一级子目录，按 `.zxs/disk.toml` 的 `kind` 区分在线数据盘和回收盘，在内存中索引正式目录和版本。
 
 增减磁盘时先停服，完成挂载变更后重启。恢复准备时，工具先核对盘根、原件备份及暂存内容。出现清单之外的项目、缺少预期结果或文件被占用时，工具保留现场，并报告冲突。全部结果就位、暂存清空后才写入 `.zxs/disk.toml`，服务端启动时即可发现此盘。Linux 和 macOS 会同时同步文件与目录项。Windows 同步文件，断电后目录项的持久性取决于目标卷。
 
 准备工具按目标文件系统的默认权限创建原件。服务端扫描和离线裁剪按原件类型、长度和版本元数据检查盘上内容。
 
-停服后可用 `zxs --data-dir <数据根> verify` 查看本次发现的磁盘，并核对原件长度与 BLAKE3。
+停服后可用 `zxs --data-dir <库根> verify` 查看本次发现的磁盘，并核对原件长度与 BLAKE3。
 
 ## 离线裁剪历史版本（Linux）
 

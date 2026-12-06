@@ -69,13 +69,11 @@ enum Command {
         #[arg(long, value_enum)]
         kind: disk::DiskKind,
     },
-    /// 用已准备的数据盘和回收盘初始化服务端库。
+    /// 用同一根目录下已准备的数据盘和回收盘初始化服务端库。
     #[cfg(all(feature = "full", target_os = "linux"))]
     InitLibrary {
         #[arg(long)]
         data_dir: PathBuf,
-        #[arg(long)]
-        recycle_dir: PathBuf,
     },
     /// 原地准备已有数据盘。可重复指定要单独打成 ZIP 的相对路径。
     #[cfg(feature = "full")]
@@ -121,11 +119,8 @@ fn run(command: Command) -> Result<()> {
         }
         Command::Init { disk, kind } => serde_json::to_string_pretty(&disk::init(&disk, kind)?)?,
         #[cfg(all(feature = "full", target_os = "linux"))]
-        Command::InitLibrary {
-            data_dir,
-            recycle_dir,
-        } => {
-            library::init(&data_dir, &recycle_dir)?;
+        Command::InitLibrary { data_dir } => {
+            library::init(&data_dir)?;
             "Storage initialized".to_owned()
         }
         #[cfg(feature = "full")]

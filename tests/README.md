@@ -14,7 +14,9 @@
 | 原生桌面历史恢复、跨盘路径、目录包和磁盘准备 | `python3 tests/run.py --suite desktop` |
 | Chromium 中实际点击和文件保存 | `python3 tests/run.py --suite browser` |
 
-可重复传入 `--suite`。Python 需要 3.11 或更新版本。集成与浏览器测试使用 `rust` 生成的调试二进制。外部构建可通过 `ZXS_SERVER_BIN`、`ZXS_CLIENT_BIN` 和 `ZXS_PREPARE_BIN` 指定绝对路径。跨文件系统用例检查回收根与临时工作区分属不同文件系统。
+可重复传入 `--suite`。Python 需要 3.11 或更新版本。集成与浏览器测试使用 `rust` 生成的调试二进制。外部构建可通过 `ZXS_SERVER_BIN`、`ZXS_CLIENT_BIN` 和 `ZXS_PREPARE_BIN` 指定绝对路径。
+
+显式传入 `--recycle-parent /dev/shm` 时，跨文件系统用例把另一文件系统中的临时目录绑定挂载到测试库根下的回收盘位置，测试结束后卸载。运行该选项需要在 Linux 上允许非交互式执行 `sudo -n mount --bind` 和 `sudo -n umount`。默认测试无需挂载权限。
 
 Linux 的同设备 bind mount 检出回归需要临时挂载权限。构建后可在隔离挂载命名空间运行：
 

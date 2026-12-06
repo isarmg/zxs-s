@@ -8,32 +8,24 @@ use super::{DiskKind, OnlineDisk};
 
 #[derive(Clone)]
 pub struct Layout {
-    pub data: PathBuf,
-    pub recycle: PathBuf,
+    pub root: PathBuf,
     pub data_disks: Vec<OnlineDisk>,
     pub recycle_disks: Vec<OnlineDisk>,
 }
 
 impl Layout {
-    pub fn new(data: PathBuf, recycle: PathBuf) -> Self {
+    pub fn new(root: PathBuf) -> Self {
         Self {
-            data,
-            recycle,
+            root,
             data_disks: Vec::new(),
             recycle_disks: Vec::new(),
         }
     }
-    pub fn disk_root(&self, kind: DiskKind, name: &DiskName) -> PathBuf {
-        self.root(kind).join(name.as_str())
+    pub fn disk_root(&self, name: &DiskName) -> PathBuf {
+        self.root.join(name.as_str())
     }
-    pub fn root(&self, kind: DiskKind) -> &Path {
-        match kind {
-            DiskKind::Data => &self.data,
-            DiskKind::Recycle => &self.recycle,
-        }
-    }
-    pub fn disk_marker(&self, kind: DiskKind, name: &DiskName) -> PathBuf {
-        self.disk_root(kind, name).join(".zxs/disk.toml")
+    pub fn disk_marker(&self, name: &DiskName) -> PathBuf {
+        self.disk_root(name).join(".zxs/disk.toml")
     }
     pub fn is_online(&self, kind: DiskKind, name: &DiskName) -> bool {
         self.online_disk(kind, name).is_some()
@@ -53,7 +45,7 @@ impl Layout {
         Err(invalid(format!("unknown data disk: {name}")))
     }
     pub fn system(&self) -> PathBuf {
-        self.data.join(".zxs")
+        self.root.join(".zxs")
     }
     pub fn config(&self) -> PathBuf {
         self.system().join("config.toml")
@@ -74,22 +66,22 @@ impl Layout {
 
     pub fn staging_roots(&self) -> Vec<PathBuf> {
         self.disks()
-            .map(|(kind, disk)| self.staging_root(kind, &disk.name))
+            .map(|(_, disk)| self.staging_root(&disk.name))
             .collect()
     }
 
-    pub(super) fn staging_root(&self, kind: DiskKind, disk: &DiskName) -> PathBuf {
-        self.disk_root(kind, disk).join(".zxs/staging")
+    pub(super) fn staging_root(&self, disk: &DiskName) -> PathBuf {
+        self.disk_root(disk).join(".zxs/staging")
     }
-    pub fn stage(&self, kind: DiskKind, disk: &DiskName, tx: &TxId) -> PathBuf {
-        self.staging_root(kind, disk).join(tx.as_str())
+    pub fn stage(&self, disk: &DiskName, tx: &TxId) -> PathBuf {
+        self.staging_root(disk).join(tx.as_str())
     }
     pub fn folder(&self, folder: &FolderPath) -> PathBuf {
-        self.data.join(folder.as_str().trim_start_matches('/'))
+        self.root.join(folder.as_str().trim_start_matches('/'))
     }
     pub fn folder_at(&self, path: &Path) -> Result<FolderPath> {
         let relative = path
-            .strip_prefix(&self.data)
+            .strip_prefix(&self.root)
             .ok()
             .and_then(Path::to_str)
             .ok_or_else(|| invalid(format!("invalid directory path {}", path.display())))?;
@@ -114,7 +106,7 @@ impl Layout {
     }
     pub fn recycled_entry(&self, entry: &Recycled) -> PathBuf {
         let recycle = &entry.recycle;
-        self.disk_root(DiskKind::Recycle, &entry.recycle_disk)
+        self.disk_root(&entry.recycle_disk)
             .join(format!("{}_{}", recycle.recycled_at, recycle.recycle_id))
     }
     pub fn metadata(directory: &Path) -> PathBuf {

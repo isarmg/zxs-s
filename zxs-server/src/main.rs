@@ -14,7 +14,7 @@ mod test_support;
 use std::{
     io::{self, BufRead, IsTerminal, Read},
     net::SocketAddr,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::ExitCode,
     sync::Arc,
 };
@@ -25,15 +25,14 @@ use zeroize::Zeroizing;
 
 use domain::{Error, METADATA_LIMIT, Result, invalid};
 use service::State;
-use store::{Config, Layout, Store};
+use store::{Layout, Store};
 
 #[derive(Parser)]
 #[command(version, about = "zxs-s LAN file and version storage")]
 struct Args {
+    /// Library root containing the data and recycle disks.
     #[arg(long, global = true, env = "ZXS_DATA_DIR", default_value = "zxs-data")]
     data_dir: PathBuf,
-    #[arg(long, global = true, env = "ZXS_RECYCLE_DIR")]
-    recycle_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -45,7 +44,7 @@ enum Command {
     Online(OnlineCommand),
 }
 
-/// Commands that need the recycle root and every online disk bound.
+/// Commands that discover the currently mounted disks.
 #[derive(Subcommand)]
 enum OnlineCommand {
     Serve {
@@ -74,9 +73,8 @@ fn run(args: &Args) -> Result<()> {
         Command::ResetPassword => None,
         Command::Online(command) => Some(command),
     };
-    // The recycle root is only known from the configuration, so it is bound below.
     let mut store = Store {
-        paths: Layout::new(args.data_dir.canonicalize()?, PathBuf::new()),
+        paths: Layout::new(args.data_dir.canonicalize()?),
     };
     let lock = store.lock()?;
     let mut config = store.config()?;
@@ -87,7 +85,6 @@ fn run(args: &Args) -> Result<()> {
         println!("Password reset");
         return Ok(());
     };
-    bind_recycle(&mut store, &config, args.recycle_dir.as_deref())?;
     store.discover_disks()?;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     rayon::ThreadPoolBuilder::new()
@@ -132,36 +129,6 @@ fn run_online(state: State, listen: Option<SocketAddr>, threads: usize) -> Resul
     // Keep the disk lock while the runtime waits for blocking I/O and staging cleanup.
     drop(runtime);
     result
-}
-
-fn bind_recycle(store: &mut Store, config: &Config, recycle: Option<&Path>) -> Result<()> {
-    let root = mount_root(&config.recycle_dir)?;
-    if let Some(path) = recycle
-        && mount_root(path)? != root
-    {
-        return Err(invalid(
-            "recycle directory differs from the initialized binding",
-        ));
-    }
-    store.paths.recycle = root;
-    disjoint(&store.paths)
-}
-
-fn mount_root(path: &Path) -> std::io::Result<PathBuf> {
-    path.canonicalize().or_else(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            std::path::absolute(path)
-        } else {
-            Err(error)
-        }
-    })
-}
-
-fn disjoint(paths: &Layout) -> Result<()> {
-    if paths.data.starts_with(&paths.recycle) || paths.recycle.starts_with(&paths.data) {
-        return Err(invalid("data and recycle directories must be disjoint"));
-    }
-    Ok(())
 }
 
 fn password() -> Result<Zeroizing<String>> {

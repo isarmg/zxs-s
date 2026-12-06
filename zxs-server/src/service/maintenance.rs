@@ -57,7 +57,7 @@ fn verify_unique<'a, Id: Eq + Hash + Send>(
 mod tests {
     use std::fs;
 
-    use crate::{store::DiskKind, test_support::TestDir};
+    use crate::test_support::TestDir;
 
     use super::{Result, verify};
 
@@ -67,7 +67,7 @@ mod tests {
         let store = root.store()?;
         let disk = &store.paths.data_disks[0].name;
         let tx = crate::service::new_tx_id()?;
-        let stage = store.paths.stage(DiskKind::Data, disk, &tx);
+        let stage = store.paths.stage(disk, &tx);
         fs::create_dir(&stage)?;
         let partial = stage.join("partial");
         fs::write(&partial, b"unfinished upload")?;

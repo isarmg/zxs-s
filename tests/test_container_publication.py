@@ -163,8 +163,8 @@ class ContainerPublication(ServerCase):
         source, name = "/disk1/original", "notes"
         cid, versions = self.history_file(source, name)
         t.stop()
-        (t.recycle / "rec2").rename(t.root / "offline-recycle")
-        archive = t.recycle / "rec1"
+        (t.data / "rec2").rename(t.root / "offline-recycle")
+        archive = t.data / "rec1"
         live = t.data / source.lstrip("/") / name
         with self.crash_after_sync(archive, "DELETE", f"/containers/{cid}?expected_version=2"):
             batch, = archive.glob("[0-9]*_*")

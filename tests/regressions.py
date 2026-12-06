@@ -13,12 +13,15 @@ import time
 import tomllib
 import zipfile
 
-from smoke import CLIENT, PREPARE, SERVER, Test, context_connection, open_database, proxy_requests, upload_headers
+from smoke import (
+    CLIENT, PREPARE, SERVER, Test, context_connection, open_database, proxy_requests, temporary_test,
+    upload_headers,
+)
 from workspace_selection import ui
 
 
 def disk_discovery(t):
-    arguments = ["--data-dir", t.data, "--recycle-dir", t.recycle]
+    arguments = ["--data-dir", t.data]
     init = ["init-library", *arguments]
     config = t.data / ".zxs/config.toml"
     t.local(PREPARE, init, expected=1)
@@ -27,12 +30,12 @@ def disk_discovery(t):
     t.prepare_default_disks()
     marker = t.data / "disk2/.zxs/disk.toml"
     original = marker.read_text()
-    marker.write_text(original.replace('kind = "data"', 'kind = "recycle"'))
+    marker.write_text(original.replace('kind = "data"', 'kind = "unknown"'))
     t.local(PREPARE, init, expected=1)
     assert not config.exists()
     marker.write_text(original)
 
-    recycle_marker = t.recycle / "rec1/.zxs/disk.toml"
+    recycle_marker = t.data / "rec1/.zxs/disk.toml"
     recycle_identity = recycle_marker.read_text()
     recycle_marker.write_text(original.replace('kind = "data"', 'kind = "recycle"'))
     t.local(PREPARE, init, expected=1)
@@ -63,11 +66,11 @@ def disk_discovery(t):
     pending.unlink()
     assert not temporary.exists()
     previous = config.read_bytes()
-    assert set(tomllib.loads(previous.decode())) == {"listen", "recycle_dir", "password_hash"}
+    assert set(tomllib.loads(previous.decode())) == {"listen", "password_hash"}
     permissions = config.stat()
     assert stat.S_IMODE(permissions.st_mode) == 0o600
     assert not (t.data / "disk1/.zxs/staging").exists()
-    assert not (t.recycle / "rec1/.zxs/staging").exists()
+    assert not (t.data / "rec1/.zxs/staging").exists()
     t.local(PREPARE, init, expected=1)
     assert config.read_bytes() == previous and config.stat().st_ino == permissions.st_ino
     t.local(SERVER, [*arguments, "verify"], expected=1)
@@ -640,7 +643,7 @@ def append_during_recycle(t):
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="zxs-regressions-") as root:
-        t = Test(Path(root), Path(root) / "recycle")
+        t = Test(Path(root))
         disk_discovery(t)
         t.start()
         try:
@@ -653,20 +656,14 @@ if __name__ == "__main__":
         finally:
             t.stop()
         transport(t)
-    with TemporaryDirectory(prefix="zxs-integrity-") as root, TemporaryDirectory(
-        prefix="zxs-integrity-recycle-", dir=os.environ.get("ZXS_SMOKE_RECYCLE_PARENT")
-    ) as recycle:
-        t = Test(Path(root), Path(recycle))
+    with temporary_test("zxs-integrity-", os.environ.get("ZXS_SMOKE_RECYCLE_PARENT")) as t:
         t.offline("init")
         t.start()
         t.login_session()
-        try:
-            storage_integrity(t)
-            missing_history(t)
-            append_during_recycle(t)
-            edit_during_upload(t)
-            directory_and_sync(t)
-            scoped_listing(t)
-        finally:
-            t.stop()
+        storage_integrity(t)
+        missing_history(t)
+        append_during_recycle(t)
+        edit_during_upload(t)
+        directory_and_sync(t)
+        scoped_listing(t)
     print("zxs-s data integrity and HTTP regressions passed")

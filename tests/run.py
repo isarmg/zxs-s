@@ -95,7 +95,8 @@ def shard_numbers(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=SUITES, action="append", help="choose layers, repeat for more than one")
-    parser.add_argument("--recycle-parent", type=Path, help="temporary recycle parent on a second filesystem")
+    parser.add_argument("--recycle-parent", type=Path,
+                        help="bind temporary recycle disks from a second filesystem using passwordless sudo")
     parser.add_argument("--integration-shard", type=shard_numbers, metavar="INDEX/COUNT",
                         help="run only one partition of the HTTP and storage unittest cases")
     options = parser.parse_args()

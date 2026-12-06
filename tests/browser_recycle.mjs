@@ -444,6 +444,8 @@ test("the recycle view restores history and confirms single and bulk purge", { t
     await dialog.waitFor({ state: "hidden" });
   };
   await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("disk0").waitFor();
+  assert.equal(await button("rec0").count(), 0);
   await button("disk0").click();
   await button("资料").click();
   await row("原件.txt").getByRole("button", { name: "原件.txt", exact: true }).click();

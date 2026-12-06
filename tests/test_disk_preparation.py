@@ -17,7 +17,7 @@ from workspace_selection import ui
 class DiskPreparation(TestCase):
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory(prefix="zxs-prepare-handoff-")))
-        self.zxs = Test(root, root / "recycle")
+        self.zxs = Test(root)
         self.addCleanup(self.zxs.stop)
         self.zxs.offline("init")
 
@@ -94,7 +94,7 @@ class DiskPreparation(TestCase):
         config = t.data / ".zxs/config.toml"
         original_config = config.read_bytes()
         for invalid, diagnostic in ((valid + b"unexpected_disk_field = true\n", "unexpected_disk_field"),
-                                    (valid.replace(b'kind = "data"', b'kind = "recycle"'), "invalid disk purpose"),
+                                    (valid.replace(b'kind = "data"', b'kind = "unknown"'), "unknown variant"),
                                     (duplicate, "duplicate disk ID")):
             with self.subTest(diagnostic=diagnostic):
                 marker.write_bytes(invalid)
@@ -118,9 +118,13 @@ class DiskPreparation(TestCase):
         (detached / "notes.txt").rename(loose)
         self.assertTrue((loose / ".zxs").is_file())
 
+        recycle = t.data / "disk-recycle"
+        recycle.mkdir()
+        t.prepare_disk(recycle, "recycle")
         verified = t.offline("verify")
         self.assertIn("Verified 1 versions", verified)
         self.assertIn("Data disks: disk1, disk2, ready", verified.splitlines())
+        self.assertIn("Recycle disks: disk-recycle, rec1, rec2", verified.splitlines())
         self.assertEqual((loose / "v000001/notes.txt").read_bytes(), b"detached data")
         t.start()
         t.login_session()
@@ -217,10 +221,9 @@ class DiskPreparation(TestCase):
 
     def test_server_and_verify_can_start_with_no_discovered_disks(self):
         t = self.zxs
-        for parent in (t.data, t.recycle):
-            for disk in list(parent.iterdir()):
-                if disk.name != ".zxs":
-                    disk.rename(t.root / f"detached-{disk.name}")
+        for disk in list(t.data.iterdir()):
+            if disk.name != ".zxs":
+                disk.rename(t.root / f"detached-{disk.name}")
         verify = t.offline("verify")
         self.assertIn("Data disks: (none)", verify.splitlines())
         self.assertIn("Recycle disks: (none)", verify.splitlines())

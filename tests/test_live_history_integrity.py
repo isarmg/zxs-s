@@ -65,7 +65,7 @@ class LiveHistoryIntegrity(ServerCase):
         self.assertIn("Verified 2 versions", t.offline("verify"))
         batch = t.archived(entry)
         other_disk = "rec2" if entry["recycle_disk"] == "rec1" else "rec1"
-        duplicate = t.recycle / other_disk / batch.name
+        duplicate = t.data / other_disk / batch.name
         shutil.copytree(batch, duplicate)
         reject_duplicates(batch, duplicate)
 
