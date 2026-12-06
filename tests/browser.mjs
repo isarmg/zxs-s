@@ -5459,7 +5459,8 @@ async function checkPostSyncRefreshFailure(t, moved) {
     const synced = replyTo("sync", 200);
     const ignored = moved ? replyTo("list", 404) : replyTo("detail", 502);
     await button("同步此目录").click();
-    assert.equal((await (await synced).json()).updated, 1);
+    const { updated: updatedCount, current, current_verified: currentVerified } = await (await synced).json();
+    assert.deepEqual([updatedCount, current, currentVerified], [1, 1, false]);
     assert.equal(await readFile(join(mirror, path), "utf8"), updated);
     if (before) {
       assert.equal(await before.response, 200);
@@ -5473,7 +5474,7 @@ async function checkPostSyncRefreshFailure(t, moved) {
       before.release();
     }
     await ignored;
-    await page.locator("#notice").getByText("已同步 1 项到本地工作区。", { exact: true }).waitFor();
+    await page.locator("#notice").getByText("已同步 1 项到本地工作区，1 项版本相同（按大小和修改时间快检，未校验正文）。", { exact: true }).waitFor();
     assert.ok(await dialog.isHidden());
     assert.equal(requests("sync").length, 1);
     if (moved) {
