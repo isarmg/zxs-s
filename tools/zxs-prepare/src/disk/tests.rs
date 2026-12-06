@@ -690,6 +690,48 @@ fn resume_finishes_a_partially_published_disk() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn resume_rejects_linked_preparation_metadata() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new()?;
+    let disk = Disk::read(&fixture.0)?;
+    let lock = disk.lock()?;
+    let record = Pending {
+        kind: DiskKind::Recycle,
+        disk_id: identifier(None)?,
+        originals: Vec::new(),
+        published: Vec::new(),
+        containers: 0,
+    };
+    let pending = disk.pending();
+    let copy = disk.work.join("record-copy");
+    paths::write_json(&copy, &record)?;
+    symlink(&copy, &pending)?;
+    drop(lock);
+    assert!(resume(&disk.root).is_err());
+    assert!(!disk.marker().exists());
+    assert_eq!(fs::read_link(&pending)?, copy);
+
+    fs::remove_file(&pending)?;
+    fs::rename(copy, &pending)?;
+    let marker = disk.marker();
+    let copy = disk.work.join("marker-copy");
+    fs::write(
+        &copy,
+        format!("kind = \"recycle\"\ndisk_id = {:?}\n", record.disk_id),
+    )?;
+    symlink(&copy, &marker)?;
+    assert!(resume(&disk.root).is_err());
+    assert!(pending.is_file());
+    assert_eq!(fs::read_link(&marker)?, copy);
+
+    fs::remove_file(marker)?;
+    assert_eq!(resume(&disk.root)?.disk_id, record.disk_id);
+    Ok(())
+}
+
 #[test]
 fn resume_checks_staged_output_before_relocating_sources() -> Result<()> {
     let fixture = Fixture::new()?;

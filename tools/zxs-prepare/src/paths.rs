@@ -2,18 +2,15 @@ use std::{
     borrow::Cow,
     ffi::OsString,
     fs::{self, File, Metadata},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 #[cfg(feature = "full")]
-use std::{
-    collections::BTreeSet,
-    io::{BufReader, Read},
-};
+use std::{collections::BTreeSet, io::BufReader};
 
 use serde::Serialize;
 
-#[cfg(all(feature = "full", unix))]
+#[cfg(unix)]
 use rustix::fs::{Mode, OFlags, open};
 
 use crate::{Result, invalid};
@@ -245,7 +242,6 @@ pub fn write_bytes(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "full")]
 pub fn open_plain(path: &Path) -> Result<File> {
     #[cfg(unix)]
     let file = open(
@@ -272,7 +268,6 @@ pub fn open_plain(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-#[cfg(feature = "full")]
 pub fn read_open_text(reader: impl Read, path: &Path) -> Result<String> {
     const METADATA_LIMIT: u64 = 1024 * 1024;
     let mut text = String::new();

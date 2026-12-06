@@ -42,7 +42,7 @@ impl Disk {
             paths::sync_dir(&self.work)?;
             self.switch_tree(&pending, &backup, &stage)?;
             self.publish_record("disk.tmp", &marker, identity.as_bytes())?;
-        } else if fs::read_to_string(&marker)? != identity {
+        } else if paths::read_open_text(paths::open_plain(&marker)?, &marker)? != identity {
             return Err(invalid("盘身份与准备记录不一致"));
         }
         paths::sync_dir(&self.system)?;

@@ -175,11 +175,12 @@ fn default_mount_name(root: &Path) -> Option<&str> {
 
 pub fn resume(path: &Path) -> Result<Report> {
     let disk = Disk::read(path)?;
-    if !paths::exists(&disk.pending())? {
+    let pending_path = disk.pending();
+    if !paths::exists(&pending_path)? {
         return Err(invalid("此盘没有待完成的准备"));
     }
     let _lock = disk.lock()?;
-    let pending = serde_json::from_reader(BufReader::new(File::open(disk.pending())?))?;
+    let pending = serde_json::from_reader(BufReader::new(paths::open_plain(&pending_path)?))?;
     disk.finish(pending)
 }
 

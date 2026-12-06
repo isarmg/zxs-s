@@ -289,10 +289,15 @@ const pruneDialog = $("prune-confirm");
 const versionSelect = pruneForm.elements.retain_from;
 let inspection;
 let pruneRequest;
-historyForm.addEventListener("input", () => {
+
+function clearHistorySelection() {
   inspection = undefined;
+  pruneRequest = undefined;
   pruneForm.hidden = true;
-});
+  if (pruneDialog.open) pruneDialog.close();
+}
+
+historyForm.addEventListener("input", clearHistorySelection);
 historyForm.addEventListener("submit", event => {
   event.preventDefault();
   const target = {
@@ -301,8 +306,17 @@ historyForm.addEventListener("submit", event => {
   };
   run(async () => {
     notice("");
-    pruneForm.hidden = true;
-    const expected = await api({ action: "version_history", ...target });
+    clearHistorySelection();
+    inspection = target;
+    let expected;
+    try {
+      expected = await api({ action: "version_history", ...target });
+    } catch (error) {
+      if (inspection !== target) return;
+      clearHistorySelection();
+      throw error;
+    }
+    if (inspection !== target) return;
     inspection = { ...target, expected };
     pruneForm.reset();
     const options = document.createDocumentFragment();
@@ -313,7 +327,7 @@ historyForm.addEventListener("submit", event => {
 });
 pruneForm.addEventListener("submit", event => {
   event.preventDefault();
-  if (busy || !inspection || pruneDialog.open) return;
+  if (busy || !inspection?.expected || pruneDialog.open) return;
   const retain_from = Number(versionSelect.value);
   const renumber = pruneForm.elements.renumber.checked;
   const count = inspection.expected.versions.indexOf(retain_from);
@@ -323,13 +337,18 @@ pruneForm.addEventListener("submit", event => {
     + (renumber ? " 编号改变时会生成新的容器 ID。" : "");
   pruneDialog.showModal();
 });
+pruneDialog.addEventListener("cancel", () => { pruneRequest = undefined; });
 pruneDialog.addEventListener("submit", event => {
-  if (event.submitter?.value !== "prune" || !pruneRequest) return;
+  event.preventDefault();
+  if (!pruneDialog.open) return;
+  const request = pruneRequest;
+  pruneRequest = undefined;
+  pruneDialog.close();
+  if (event.submitter?.value !== "prune" || !request) return;
   run(async () => {
-    inspection = undefined;
-    pruneForm.hidden = true;
+    clearHistorySelection();
     notice("正在裁剪历史版本…");
-    const result = await api(pruneRequest);
+    const result = await api(request);
     notice(`已裁剪 ${result.removed.length} 个旧版本，保留 ${result.retained.length} 个。`
       + (result.container_id ? ` 新容器 ID 为 ${result.container_id}。` : "")
       + (result.cleanup_pending ? ` 暂存清理延后，位置为 ${result.cleanup_pending}。` : ""));

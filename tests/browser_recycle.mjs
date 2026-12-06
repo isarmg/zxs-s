@@ -1642,3 +1642,64 @@ test("reading another container starts with renumbering disabled", { timeout: 30
   await renumber.waitFor();
   assert.ok(!(await renumber.isChecked()), "renumbering must be chosen for each container");
 });
+
+test("editing the history path discards its delayed read and open confirmation", { timeout: 30_000 }, async t => {
+  const { root, browser, entrance } = await startPrepareFixture(t);
+  const page = await browser.newPage();
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const requests = [];
+  await page.route("**/api", async route => {
+    const input = route.request().postDataJSON();
+    const { action, container } = input;
+    requests.push(input);
+    if (action === "prune") {
+      return route.fulfill({ json: { removed: [2], retained: [3] } });
+    }
+    if (container === "first.txt") {
+      started.resolve();
+      await release.promise;
+    }
+    await route.fulfill({ json: { container_id: container, versions: [2, 3] } });
+  });
+  await page.goto(entrance.href);
+  const panel = page.locator("#prune-panel");
+  await panel.getByText("离线裁剪历史版本", { exact: true }).click();
+  await panel.getByLabel("数据盘目录").fill(root);
+  const container = panel.getByLabel("盘内容器路径");
+  const editPath = value => container.evaluate((input, value) => {
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }, value);
+  const read = panel.getByRole("button", { name: "读取版本" });
+  await container.fill("first.txt");
+  await read.click();
+  try {
+    await started.promise;
+    await editPath("second.txt");
+  } finally {
+    release.resolve();
+  }
+  await page.waitForFunction(() => !document.getElementById("prune-panel").inert);
+  assert.ok(await page.locator("#prune-form").isHidden());
+
+  await read.click();
+  await panel.getByRole("button", { name: "核对裁剪" }).click();
+  const dialog = page.getByRole("dialog", { name: "确认裁剪历史版本" });
+  await dialog.getByText(/second\.txt/).waitFor();
+  await editPath("third.txt");
+  assert.equal(await page.locator("#prune-confirm").evaluate(dialog => dialog.open), false);
+  assert.ok(await page.locator("#prune-form").isHidden());
+
+  await read.click();
+  await panel.getByLabel("首个保留版本").selectOption("3");
+  await panel.getByRole("button", { name: "核对裁剪" }).click();
+  await dialog.getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByRole("status").getByText("已裁剪 1 个旧版本，保留 1 个。").waitFor();
+  assert.deepEqual(requests.map(({ action, container }) => [action, container]), [
+    ["version_history", "first.txt"],
+    ["version_history", "second.txt"],
+    ["version_history", "third.txt"],
+    ["prune", "third.txt"],
+  ]);
+  assert.deepEqual(requests.at(-1).expected, { container_id: "third.txt", versions: [2, 3] });
+});
