@@ -193,7 +193,7 @@
 | 表名 | 关键列与索引 | 职责 |
 | :--- | :--- | :--- |
 | `folders` | `path`（PK，原始 UTF-8 字节序）、`parent_key`；索引 `(parent_key, path)` | 存全量目录树（含一级数据盘与空目录），支撑子目录按原始字节排序。 |
-| `containers` | `id`（PK）、`folder`、`name`、`path_key`（由 `folder \|\| '/' \|\| name` 生成的虚拟列，带唯一索引）、`data`（标签、最新版本号、`latest_blake3` 及时间戳）；索引 `(folder, name, id)` | 支撑路径占用检查、单目录与跨全盘稳定分页及丢包认领，路径按原始 UTF-8 字节比较。 |
+| `containers` | `id`（PK）、`folder`、`name`、`path_key`（由 `folder \|\| '/' \|\| name` 生成的虚拟列，带唯一索引）、`data`（标签、最新版本号、`latest_blake3` 及时间戳），另有索引 `(folder, name)` | 支撑路径占用检查、按文件名分页列出单目录、按完整逻辑路径分页列出子树或全库，以及丢包认领。名称与路径均按原始 UTF-8 字节比较。 |
 | `versions` | 主键 `(id, version)`，`WITHOUT ROWID`，容器版本明细（`size`、`blake3` 等） | 支撑详情查询、原件打开校验与回收空间估算。 |
 | `tags` | 主键 `(id, tag)`，`WITHOUT ROWID`，反向索引 `(tag, id)` | 支撑全盘按标签筛选。 |
 | `recycle_bin` | `id`、`recycled_at`、`recycle_disk`、归档容器摘要 | 支撑跨在线回收盘统一倒序分页，还原与清理免扫描直达目标盘。回收记录的身份与盘名统一由列读取。 |
@@ -225,7 +225,7 @@
 ### 3.5 启动恢复与索引重建
 
 - 启动在进程间排他文件锁下发现在线盘，以各在线数据盘的 `.zxs/disk.toml` 作为盘锁，再同步所有在线数据盘与回收盘的文件系统。客户端根目录显示本次发现的数据盘。挂载变更在停服时完成，下次启动重新发现。
-- 从在线盘的正式容器和回收目录建立内存索引，版本按实际目录编号升序读取。缺少整个版本目录视为该版不存在。最高编号的目录被移走后，后续追加可能复用该编号。同步或扫描失败时保留暂存并报错。索引建立成功后清理在线盘各自的暂存。
+- 从在线盘的正式容器和回收目录建立内存索引，版本按实际目录编号升序读取。缺少整个版本目录视为该版不存在。最高编号的目录被移走后，后续追加可能复用该编号。同步或扫描失败时保留暂存并报错。索引建立成功后，逐盘创建或确认 `.zxs/staging/`，并清理其中的暂存内容。
 - 离线裁剪中断时，以剩余的正式版本为准，后续裁剪由用户再次发起。离线 `verify` 会核验现存原件的 BLAKE3，并报告数据盘和回收盘的版本目录中额外的条目。独立备份可用于核对整版或整容器丢失，以及原件与元数据同时被替换的情况。
 
 ---
@@ -237,6 +237,7 @@
 * **统一请求头鉴权**：除 `POST /sessions` 外，全接口（含 `/payload` 原件读取）统一且仅校验 `Authorization: Bearer <session_token>`，**彻底禁止 URL `?token=` 传参**。
 * **流式上传请求头**。控制参数经 `Zxs-Params: <Base64URL-no-pad(UTF-8 JSON)>` 传递，编码后最多 120 KiB，超过上限返回 `400 invalid_request`。HTTP 层可对过大的请求头提前返回 `431`。正文为 `application/octet-stream`，必带 `Content-Length: <u64>`，可选 `Zxs-Blake3: <64-hex>`（可编辑散文件先算摘要随头发送由服务端发布前强校验；私有暂存目录包可单遍流传并核对回执；均支持 `0` 字节空文件）。客户端读不到已声明长度的正文时中止上传并报告错误。
 * 容器列表和回收站列表接受正整数 `limit`。`limit=0` 返回 `400 invalid_request`，默认 100，最大 256。
+* 容器列表以完整逻辑路径作为续页位置。翻页时沿用同一查询条件，将 `next_cursor` 原样作为 `cursor` 传入。游标无效或超出目录查询范围时返回 `400 invalid_request`。升级后从容器列表第一页重新查询。
 
 ### 9 组接口总表
 
@@ -247,7 +248,7 @@
 | **3** | `POST /containers/{id}/versions` | 必填 `Zxs-Params: { expected_version, expected_path }`，流式发布 `latest_version + 1`。缺少任一字段返 `400`。完整原路径或预期版本不匹配返 `409`。 |
 | **4** | `PATCH /containers/{id}/tags` | JSON 必填 `add` 和 `remove`，同一标签不可同时出现在两组。按集合处理重复项，并在容器锁内增删。无实际变化时返回原摘要。 |
 | **5** | `POST /containers/{id}/move` | JSON 必填完整源路径 `from` 和目标路径 `to`，均含文件名。原路径不匹配返 `409`。同盘改名保留容器 ID 和更新时间，跨盘返回新容器 ID（盘满返 `507`）。 |
-| **6** | `GET /containers`<br>`GET /containers/{id}` | • 列表分页：`?folder=&recursive=&tag=&q=&cursor=&limit=` 按 `(folder, name, id)` 升序返 `{ containers, next_cursor }`（`folder` 默认精确筛选，`/` 返空；配 `recursive=true` 含子树；省略则跨全盘检索；名称查询按原始拼写区分大小写；摘要必含 `latest_blake3`，大小见版本元数据；翻页改名重复 ID 时前端以新项替换旧行）。<br>• 批量核对：`?ids=<id1>,<id2>`（单独使用，最多 100 个，缺项省略，返回顺序未指定）。<br>• 详情：返回容器与升序 `versions`（含各版 `size` 与 `blake3`）。 |
+| **6** | `GET /containers`<br>`GET /containers/{id}` | • 列表分页使用 `?folder=&recursive=&tag=&q=&cursor=&limit=`，返回 `{ containers, next_cursor }`。`folder` 默认精确匹配，按文件名升序排列，`/` 返回空列表。加 `recursive=true` 列出所选目录及其子树中的容器，省略 `folder` 则跨全盘检索，这两类列表按含文件名的完整逻辑路径升序排列。排序均使用原始 UTF-8 字节序（`BINARY`）。名称查询区分大小写，摘要含 `latest_blake3`，大小见版本元数据。翻页改名重复 ID 时前端以新项替换旧行。<br>• 批量核对使用 `?ids=<id1>,<id2>`（单独使用，最多 100 个，缺项省略，返回顺序未指定）。<br>• 详情返回容器与升序 `versions`（含各版 `size` 与 `blake3`）。 |
 | **7** | `GET` / `HEAD` `/containers/{id}/versions/{v}/payload` | 在定位与打开原件期间保护容器及其路径，只接受末级为普通文件且长度与索引相符的原件。`GET` 返回完整原件，每块最多读取 2 MiB（小响应走独立通道）。若传输通道满，先关闭文件句柄，取得名额后重新按 ID 和版本打开。版本已不可用时返回 `404`。`HEAD` 返回相同的响应头，正文为空。`Range` 和 `If-Range` 均忽略。成功响应为 `200`，携带完整长度、强 `ETag: "<blake3>"`、`application/octet-stream` 和 `nosniff`。 |
 | **8** | `DELETE /containers/{id}`<br>`GET /recycle`<br>`POST /recycle/{recycle_id}/restore`<br>`DELETE /recycle/{recycle_id}` | • 回收按最大剩余空间选在线回收盘。支持 `expected_version`、`expected_path` 查询参数，变更返 `409`。无在线盘或盘满返 `507`。<br>• 列表跨在线回收盘按 `(recycled_at DESC, recycle_id DESC)` 分页（省略源目录）。<br>• 还原必填 `folder`，可选 `name`（默认回收项名），成功返回新容器 ID，冲突返 `409`。<br>• 清理指定的单条回收记录，成功返回 `{"purged":1}`。 |
 | **9** | `GET /folders?folder=<path>[&recursive=true]`<br>`POST /folders`<br>`PATCH /folders`<br>`DELETE /folders?folder=<path>` | • 查询在线一级数据盘、直接子目录或递归子目录（含空目录）。<br>• 在已有父目录内创建一级目录返 `201`，精确同名的目录已存在返 `200`。<br>• 同盘移动 `{from,to}`，禁止移入自身，后代路径最长 1024 字节。<br>• 删除空目录。 |

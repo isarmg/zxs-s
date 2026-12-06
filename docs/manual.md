@@ -66,7 +66,7 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs/data reset-pa
 
 - **导入现有文件**：把待导入目录放入客户端工作区对应的数据盘目录，在客户端选择「提交当前目录」。服务端没有本机导入命令。
 - **监听地址**：`zxs serve --listen <IP:端口>` 覆盖配置中的监听地址。
-- **启动与接盘**。启动和 `verify` 都扫描库根的一级子目录，按 `.zxs/disk.toml` 发现在线盘并读取 `kind` 分类。缺少标记的目录跳过。标记无效或盘 ID 重复时报告错误。启动时锁定在线数据盘，同步在线盘的文件系统，再扫描正式目录建立内存 SQLite 索引。扫描成功后清理在线盘暂存。客户端根目录显示本次发现的数据盘。增减磁盘时先停服，完成挂载变更后重启。
+- **启动与接盘**。启动和 `verify` 都扫描库根的一级子目录，按 `.zxs/disk.toml` 发现在线盘并读取 `kind` 分类。缺少标记的目录跳过。标记无效或盘 ID 重复时报告错误。启动时锁定在线数据盘，同步在线盘的文件系统，再扫描正式目录建立内存 SQLite 索引。索引建立后，逐盘创建或确认 `.zxs/staging/`，并清理其中的暂存内容。客户端根目录显示本次发现的数据盘。增减磁盘时先停服，完成挂载变更后重启。
 - **配置**。`<DATA_DIR>/.zxs/config.toml` 保存 `listen` 和 `password_hash`。
 - **移动与回收**。同盘改名保留容器 ID 和更新时间。跨盘移动、回收和还原先回读校验目标，再发布并同步，随后移走源。每块盘使用自己的 `.zxs/staging/` 存放待发布与退役内容。归档批次名为 `<Unix秒>_<回收ID>`，其中的 `.zxs` 记录回收时的容器目录名。还原和彻底删除核对归档摘要及目录内容，发现分歧时保留归档。跨盘目标和还原后的容器分配新 ID。若断电时源和目标都在正式目录，重启后两边都可查询。
 - **异常恢复与核验**。恢复按正式目录中的实际版本重建。若裁剪中断，已经移出正式目录的版本纳入暂存清理，仍在正式位置的版本可以继续访问。文件系统同步或正式目录扫描失败时保留暂存并报告错误。`verify` 以 `Data disks:` 和 `Recycle disks:` 列出发现的盘名，无盘显示 `(none)`。它核对各版本原件的 BLAKE3，报告版本目录里多出的条目，核验成功后输出 `Verified N versions`。核对整版或整容器丢失时可对照独立备份。
@@ -144,7 +144,7 @@ zxs-prepare prune /mnt/disk1 资料/初稿.txt --renumber
 
 流式上传请求体为 `application/octet-stream`，必带 `Content-Length`（支持 `0` 字节空文件）与 `Zxs-Params`（无填充 Base64URL 编码的 UTF-8 JSON），可选附带 `Zxs-Blake3` 声明正文哈希，支持 `Expect: 100-continue` 预检。`Zxs-Params` 编码后最多 120 KiB，超过上限返回 `400 invalid_request`。请求头过大时，HTTP 层可在路由前直接返回 `431`。经反向代理部署时，上传能接受的参数还取决于代理对单个请求头和全部请求头的大小限制。桌面客户端发送完正文后，最多等 5 分钟接收发布回执的响应头。上传成功但响应丢失时，客户端重试核对远端最新 `latest_blake3`，内容一致直接认领。
 
-容器列表和回收站列表的默认页长是 100 条。`limit=0` 返回 `400 invalid_request`，超过 256 时按 256 条返回。响应中的 `next_cursor` 非空时，将它作为下一次请求的 `cursor` 即可继续翻页。
+容器列表和回收站列表的默认页长是 100 条。`limit=0` 返回 `400 invalid_request`，超过 256 时按 256 条返回。翻页时沿用同一查询条件，将 `next_cursor` 原样传入下一次请求的 `cursor`。使用旧容器游标返回 `400 invalid_request`，升级后从容器列表第一页重新查询。
 
 | 方法与路径 | 请求参数与响应摘要 |
 | --- | --- |
@@ -154,7 +154,7 @@ zxs-prepare prune /mnt/disk1 资料/初稿.txt --renumber
 | `POST /containers/{id}/versions` | 追加新版。`Zxs-Params` 须带 `expected_version` 与 `expected_path`（已确认的完整原路径，含文件名）。任一字段缺失返回 `400`。路径或版本已变化返回 `409`。成功返回 `201` 和 `{container, version}`。 |
 | `PATCH /containers/{id}/tags` | JSON 必填 `add`、`remove` 两个数组。服务端在容器锁内增删标签。重复项按集合处理，同一标签出现在两组时返回 `400`。成功返回容器摘要。 |
 | `POST /containers/{id}/move` | JSON 必填 `from`、`to` 两条完整路径，均含文件名。原路径发生变化返回 `409`。成功返回容器摘要，同盘保留原 ID，跨盘返回新 ID。 |
-| `GET /containers` | 支持 `folder`、`recursive`、`tag`、`q`、`cursor`、`limit` 分页查询（已发布摘要必含 `latest_blake3`）。也可单独传逗号分隔的 `ids` 查询最多 100 项，返回匹配的摘要，顺序未指定。普通最新版检出用 `?ids=<id>` 取得单个摘要，按 `latest_version` 下载并核对 `latest_blake3`。 |
+| `GET /containers` | 支持 `folder`、`recursive`、`tag`、`q`、`cursor`、`limit`。直接目录按文件名升序排列，递归和全库列表按包含文件名的完整逻辑路径升序排列，两者均按原始 UTF-8 字节比较（`BINARY`）。已发布摘要包含 `latest_blake3`。也可单独传逗号分隔的 `ids` 查询最多 100 项，返回匹配的摘要，顺序未指定。普通最新版检出用 `?ids=<id>` 取得单个摘要，按 `latest_version` 下载并核对 `latest_blake3`。 |
 | `GET /containers/{id}` | 返回 `container` 与升序排列的 `versions` 列表（含每版 `size` 与 `blake3`）。查看历史、指定版本检出和恢复中断检出使用此接口选取并核对版本。 |
 | `GET` \| `HEAD /containers/{id}/versions/{version}/payload` | 校验原件路径末级为普通文件且长度与索引一致。`GET` 返回 `200` 和完整原件，`HEAD` 返回相同的响应头，正文为空。排队下载在取得传输名额后重新打开原件，版本已不可用时返回 `404`。两种方法都忽略 `Range` 和 `If-Range`。响应使用 `application/octet-stream`，并携带完整长度和强 BLAKE3 `ETag`。 |
 | `DELETE /containers/{id}` | 将单个容器移入回收站。可传 `expected_version` 和 `expected_path`（完整原路径）作为查询参数。不匹配时返回 `409`。成功返回 `{recycle, recycle_disk, container}`。 |

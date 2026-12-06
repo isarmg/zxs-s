@@ -4,23 +4,15 @@ use serde::{
     de::{DeserializeOwned, Error as _},
 };
 
-use super::{Container, ContainerId, FileName, FolderPath, RecycleId, Recycled, Result};
+use super::{Container, FolderPath, RecycleId, Recycled, Result};
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContainerCursor {
-    pub folder: FolderPath,
-    pub name: FileName,
-    pub id: ContainerId,
-}
+#[serde(transparent)]
+pub struct ContainerCursor(pub FolderPath);
 
 impl ContainerCursor {
     pub fn encode(container: &Container) -> Result<String> {
-        encode(&Self {
-            folder: container.folder.clone(),
-            name: container.name.clone(),
-            id: container.id.clone(),
-        })
+        encode(&Self(container.folder.child(&container.name)?))
     }
 }
 
@@ -68,22 +60,16 @@ mod tests {
     use crate::domain::{Filter, RecycleFilter};
 
     #[test]
-    fn filters_keep_optional_cursors_and_strict_record_shapes() -> Result<()> {
+    fn filters_keep_optional_cursors_and_validate_their_shapes() -> Result<()> {
         let id = "2026040900112233445566778899aabb";
-        let live = encode(&json!({
-            "folder": "/disk/notes",
-            "name": "list.txt",
-            "id": id,
-        }))?;
+        let live = encode(&"/disk/notes/list.txt")?;
         let list: Filter = serde_json::from_value(json!({"cursor": live, "limit": 7}))?;
         assert_eq!(list.limit, Some(7));
         assert!(!list.recursive);
         let cursor = list
             .cursor
             .ok_or_else(|| crate::domain::invalid("missing cursor"))?;
-        assert_eq!(cursor.folder.as_str(), "/disk/notes");
-        assert_eq!(cursor.name.as_str(), "list.txt");
-        assert_eq!(cursor.id.as_str(), id);
+        assert_eq!(cursor.0.as_str(), "/disk/notes/list.txt");
 
         let recycle = encode(&json!({"at": 12345, "id": id}))?;
         let page: RecycleFilter = serde_json::from_value(json!({"cursor": recycle}))?;
@@ -97,6 +83,9 @@ mod tests {
         let empty: RecycleFilter = serde_json::from_value(json!({"cursor": null}))?;
         assert!(absent.cursor.is_none() && empty.cursor.is_none());
         assert!(serde_json::from_value::<RecycleFilter>(json!({"cursor": live})).is_err());
+        assert!(serde_json::from_value::<Filter>(json!({"cursor": recycle})).is_err());
+        let invalid_path = encode(&"/disk/../list.txt")?;
+        assert!(serde_json::from_value::<Filter>(json!({"cursor": invalid_path})).is_err());
         let unknown = encode(&json!({"at": 12345, "id": id, "note": "extra"}))?;
         let error = serde_json::from_value::<RecycleFilter>(json!({"cursor": unknown}))
             .err()

@@ -50,7 +50,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn prepare_publication(&self, tx: &TxId, change: &Change) -> Result<()> {
+    pub fn prepare_publication(&self, tx: &TxId, change: &Change<'_>) -> Result<()> {
         use DiskKind::{Data, Recycle};
 
         match change {
@@ -91,10 +91,21 @@ impl Store {
         }
     }
 
-    pub fn clean_stages(&self) -> Result<()> {
+    pub fn reset_staging(&self) -> Result<()> {
         use rayon::prelude::*;
-        let staging_roots = self.paths.staging_roots();
-        staging_roots.into_par_iter().try_for_each(|root| {
+        let roots = self.paths.staging_roots();
+        roots.into_par_iter().try_for_each(|root| {
+            match fs::symlink_metadata(&root) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => {
+                    return Err(invalid(format!(
+                        "not a staging directory: {}",
+                        root.display()
+                    )));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return mkdir_new(&root),
+                Err(error) => return Err(error.into()),
+            }
             entries(&root)?.iter().try_for_each(|path| {
                 if path.extension().is_some_and(|v| v == "tmp") {
                     remove_file(path)
@@ -105,7 +116,7 @@ impl Store {
         })
     }
 
-    pub fn apply(&self, tx: &TxId, change: &Change) -> Result<Option<PathBuf>> {
+    pub fn apply(&self, tx: &TxId, change: &Change<'_>) -> Result<Option<PathBuf>> {
         Ok(match change {
             Change::Publish { commit } => {
                 self.publish(commit, tx)?;

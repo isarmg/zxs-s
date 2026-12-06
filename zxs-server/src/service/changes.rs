@@ -180,22 +180,21 @@ impl State {
             .store
             .stage(DiskKind::Recycle, &entry.recycle_disk, &tx_id)?;
         let prepared = self.store.prepare_archive(&tx_id, &entry, &history);
-        let recycle_id = entry.recycle.recycle_id.clone();
         let keys = [
             Resource::Container(id),
             Resource::Path(&path),
-            Resource::Archive(&recycle_id),
+            Resource::Archive(&entry.recycle.recycle_id),
         ];
         self.publish(&keys, || {
             self.check_snapshot(container, "container changed during recycle preparation")?;
             prepared?;
             let change = Change::Recycle {
-                source: path.clone(),
-                entry: entry.clone(),
+                source: &path,
+                entry: &entry,
             };
-            let cleanup = self.transact(&tx_id, &change)?;
-            Ok((entry, cleanup))
-        })
+            Ok(((), self.transact(&tx_id, &change)?))
+        })?;
+        Ok(entry)
     }
 
     pub fn restore(&self, recycle_id: &RecycleId, restore: Restore) -> Result<Container> {
@@ -218,22 +217,17 @@ impl State {
             self.require_vacant_container(&path)?;
         }
         let disk = self.store.paths.data_disk(&container.folder)?;
-        let (_stage, versions) = self
+        let mut stage = None;
+        let prepared = self
             .store
             .stage(DiskKind::Data, &disk, &tx_id)
-            .and_then(|stage| {
-                let versions = self
-                    .store
-                    .prepare_restore(&entry, &stage.path, &container)?;
-                Ok((stage, versions))
-            })
-            .or_else(|error| {
-                let _guard = self.lock_resources(&[Resource::Archive(recycle_id)])?;
-                self.db.require_recycle(recycle_id)?;
-                Err(error)
-            })?;
+            .and_then(|guard| {
+                self.store
+                    .prepare_restore(&entry, &stage.insert(guard).path, &container)
+            });
         self.publish(&keys, || {
             self.db.require_recycle(recycle_id)?;
+            let versions = prepared?;
             self.require_vacant_container(&path)?;
             let detail = Detail {
                 container: container.clone(),

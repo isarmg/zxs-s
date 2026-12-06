@@ -13,11 +13,10 @@ impl State {
         let tx_id = new_tx_id()?;
         let created = self.publish(&[Resource::Path(&folder)], || {
             self.require_parent(&folder.parent().ok_or(Error::Recovery)?)?;
-            if self.db.has_folder(&folder)? {
+            if self.db.folder_slot(&folder)? {
                 self.store.require_folder_on_disk(&folder)?;
                 return Ok((false, None));
             }
-            self.db.check_new_folder(&folder)?;
             self.store.require_vacant_target(&folder)?;
             let change = Change::CreateFolder {
                 folder: folder.clone(),

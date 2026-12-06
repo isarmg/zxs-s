@@ -227,9 +227,9 @@ pub struct Session {
     pub token: SessionToken,
 }
 
-pub enum Change {
+pub enum Change<'a> {
     Publish {
-        commit: Box<Commit>,
+        commit: &'a Commit,
     },
     UpdateTags(Container),
     MoveContainer {
@@ -238,8 +238,8 @@ pub enum Change {
         staged: bool,
     },
     Recycle {
-        source: FolderPath,
-        entry: Recycled,
+        source: &'a FolderPath,
+        entry: &'a Recycled,
     },
     Restore {
         detail: Detail,

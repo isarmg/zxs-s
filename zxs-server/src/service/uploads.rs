@@ -143,9 +143,7 @@ impl State {
             container.latest_version = upload.next;
             container.latest_blake3 = version.blake3.clone();
             let commit = Commit { container, version };
-            let change = Change::Publish {
-                commit: Box::new(commit.clone()),
-            };
+            let change = Change::Publish { commit: &commit };
             let cleanup = self.transact(&upload.tx_id, &change)?;
             Ok((commit, cleanup))
         })

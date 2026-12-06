@@ -1,4 +1,4 @@
-use rusqlite::{named_params, params};
+use rusqlite::params;
 
 use super::{
     Db, FIND_PAYLOAD, FIND_RECYCLED, LIST_DESCENDANTS, LIST_FOLDERS, LIST_RECYCLED,
@@ -55,32 +55,39 @@ impl Db {
             return Err(invalid("recursive container listing requires a folder"));
         }
         let folder = filter.folder.as_ref().map_or("/", FolderPath::as_str);
-        let (first, end) = if filter.recursive || filter.folder.is_none() {
-            paths::descendants(folder)
+        let direct = filter.folder.is_some() && !filter.recursive;
+        let cursor = filter.cursor.as_ref().map(|cursor| cursor.0.as_str());
+        let outside = || invalid("cursor does not belong to this directory");
+        let range;
+        let (first, second) = if direct {
+            let name = if let Some(path) = cursor {
+                let (parent, name) = path.rsplit_once('/').ok_or_else(outside)?;
+                if parent != folder.trim_end_matches('/') || name.is_empty() {
+                    return Err(outside());
+                }
+                name
+            } else {
+                ""
+            };
+            (folder, name)
         } else {
-            (folder.to_owned(), folder.to_owned())
+            range = paths::descendants(folder);
+            let (start, end) = (range.0.as_str(), range.1.as_str());
+            if cursor.is_some_and(|path| path <= start || path >= end) {
+                return Err(outside());
+            }
+            (cursor.unwrap_or(start), end)
         };
-        let cursor = filter.cursor.as_ref();
-        let cursor_folder = cursor.map_or(folder, |cursor| cursor.folder.as_str());
-        if cursor_folder != folder
-            && (cursor_folder < first.as_str() || cursor_folder >= end.as_str())
-        {
-            return Err(invalid("cursor does not belong to this directory"));
-        }
         let (limit, read_limit) = page_limits(filter.limit)?;
-        let parameters = named_params![
-            ":cursor_folder": cursor_folder,
-            ":cursor_name": cursor.map_or("", |c| c.name.as_str()),
-            ":cursor_id": cursor.map_or("", |c| c.id.as_str()),
-            ":folder": folder,
-            ":tag": filter.tag.as_ref().map(TagName::as_str),
-            ":keyword": filter.q.as_deref(),
-            ":page_limit": read_limit,
-            ":desc_start": first,
-            ":desc_end": end,
+        let parameters = params![
+            first,
+            second,
+            filter.tag.as_ref().map(TagName::as_str),
+            filter.q.as_deref(),
+            read_limit,
         ];
         let read = self.lock()?;
-        let sql = container_listing(&read, filter, limit)?;
+        let sql = container_listing(&read, filter, limit, direct)?;
         let (containers, more) = rows::many(&read, sql, parameters, limit, rows::container_row)?;
         let next_cursor = containers
             .last()
@@ -167,14 +174,6 @@ impl Db {
             entries,
             next_cursor,
         })
-    }
-
-    pub fn check_new_folder(&self, folder: &FolderPath) -> Result<()> {
-        paths::folder_target(&*self.lock()?, folder, None)
-    }
-
-    pub fn has_folder(&self, folder: &FolderPath) -> Result<bool> {
-        paths::folder_exists(&*self.lock()?, folder)
     }
 }
 

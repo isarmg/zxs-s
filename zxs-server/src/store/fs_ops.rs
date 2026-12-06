@@ -41,13 +41,6 @@ impl Store {
         }
     }
 
-    pub fn prepare(&self) -> Result<()> {
-        for path in self.paths.staging_roots() {
-            mkdir(&path)?;
-        }
-        Ok(())
-    }
-
     pub fn sync_online_disks(&self) -> Result<()> {
         for (kind, disk) in self.paths.disks() {
             self.check_online_disk(kind, disk)?;
@@ -255,19 +248,6 @@ fn write_metadata(path: &Path, value: &[u8], limit: usize) -> Result<()> {
     file.write_all(value)?;
     file.sync_all()?;
     Ok(())
-}
-
-pub fn mkdir(path: &Path) -> Result<()> {
-    if path.is_dir() {
-        return Ok(());
-    }
-    let parent = parent(path)?;
-    mkdir(parent)?;
-    match fs::create_dir(path) {
-        Ok(()) => sync(parent),
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
-        Err(err) => Err(err.into()),
-    }
 }
 
 pub(super) fn mkdir_new(path: &Path) -> Result<()> {

@@ -216,9 +216,8 @@ fn new_container_id() -> Result<ContainerId> {
 
 fn load_index(store: &Store) -> Result<Db> {
     store.sync_online_disks()?;
-    store.prepare()?;
     let db = maintenance::rebuild(store)?;
-    store.clean_stages()?;
+    store.reset_staging()?;
     Ok(db)
 }
 
@@ -291,12 +290,12 @@ mod tests {
         let store = root.store()?;
         let folder = FolderPath::parse("/disk1/example")?;
         let previous = load_index(&store)?;
-        assert!(!previous.has_folder(&folder)?);
+        assert!(!previous.folder_slot(&folder)?);
 
         fs::create_dir(store.paths.folder(&folder))?;
         let current = load_index(&store)?;
-        assert!(current.has_folder(&folder)?);
-        assert!(!previous.has_folder(&folder)?);
+        assert!(current.folder_slot(&folder)?);
+        assert!(!previous.folder_slot(&folder)?);
         assert!(!store.paths.system().join("index.sqlite").exists());
         Ok(())
     }
@@ -313,14 +312,37 @@ mod tests {
         prepare_disk(&store.paths.root.join("disk2"), "data", 3)?;
         let path = store.paths.folder(&added);
         fs::write(&path, b"unexpected file")?;
+        let residue = store.paths.root.join("disk1/.zxs/staging/previous.tmp");
+        let new_staging = store.paths.root.join("disk2/.zxs/staging");
+        fs::write(&residue, b"unpublished")?;
         store.discover_disks()?;
         assert!(load_index(&store).is_err());
+        assert!(residue.is_file());
+        assert!(!new_staging.exists());
         assert_eq!(fs::read(store.paths.config())?, saved);
 
         fs::remove_file(&path)?;
         fs::create_dir(&path)?;
-        assert!(load_index(&store)?.has_folder(&added)?);
+        assert!(load_index(&store)?.folder_slot(&added)?);
+        assert!(!residue.exists());
+        assert!(new_staging.is_dir());
         assert_eq!(fs::read(store.paths.config())?, saved);
+        Ok(())
+    }
+
+    #[test]
+    fn startup_rejects_a_linked_staging_directory() -> Result<()> {
+        let root = TestDir::create()?;
+        let store = root.store()?;
+        let staging = store.paths.root.join("disk1/.zxs/staging");
+        let outside = root.0.join("outside");
+        fs::create_dir(&outside)?;
+        let unrelated = outside.join("unrelated.tmp");
+        fs::write(&unrelated, b"outside storage")?;
+        fs::remove_dir(&staging)?;
+        std::os::unix::fs::symlink(&outside, &staging)?;
+        assert!(load_index(&store).is_err());
+        assert_eq!(fs::read(&unrelated)?, b"outside storage");
         Ok(())
     }
 }

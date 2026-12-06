@@ -31,7 +31,7 @@ impl TestDir {
         };
         fs::create_dir(store.paths.system())?;
         store.discover_disks()?;
-        store.prepare()?;
+        store.reset_staging()?;
         Ok(store)
     }
 

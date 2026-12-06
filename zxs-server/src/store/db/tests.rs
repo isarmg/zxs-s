@@ -1,8 +1,8 @@
-use rusqlite::{Connection, StatementStatus, named_params};
+use rusqlite::{Connection, StatementStatus, params};
 
 use crate::domain::{
-    Blake3Hash, Change, Container, ContainerId, DiskName, Error, FileName, Filter, FolderPath,
-    RecycleId, RecycleInfo, Recycled, Result, TagName, VersionNum,
+    Blake3Hash, Change, Container, ContainerCursor, ContainerId, DiskName, Error, FileName, Filter,
+    FolderPath, RecycleId, RecycleInfo, Recycled, Result, TagName, VersionNum,
 };
 
 use super::{
@@ -220,7 +220,7 @@ fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<
     let expected = "the path is occupied by a container: /disk/Work/Report.txt";
     assert!(matches!(super::paths::container_slot(&tx, &alias),
         Err(Error::TargetOccupied(message)) if message == expected));
-    assert!(matches!(super::paths::folder_target(&tx, &alias, None),
+    assert!(matches!(super::paths::folder_slot(&tx, &alias),
         Err(Error::TargetOccupied(message)) if message == expected));
     assert!(matches!(super::paths::require_parent(&tx, &alias),
         Err(Error::TargetOccupied(message)) if message == expected));
@@ -252,9 +252,9 @@ fn path_checks_distinguish_folders_containers_and_the_rename_source() -> Result<
         super::paths::require_folder(&tx, &renamed),
         Err(Error::Missing(_))
     ));
-    super::paths::folder_target(&tx, &renamed, None)?;
+    assert!(!super::paths::folder_slot(&tx, &renamed)?);
     super::paths::container_slot(&tx, &renamed)?;
-    super::paths::folder_target(&tx, &renamed, Some(&folder))?;
+    assert!(super::paths::folder_slot(&tx, &folder)?);
     Ok(())
 }
 
@@ -277,15 +277,15 @@ fn recycling_requires_the_exact_source_and_preserves_neighboring_entries() -> Re
         recycle_disk: DiskName::parse("rec")?,
     };
     let wrong = Change::Recycle {
-        source: container.folder.child(&neighbor.name)?,
-        entry: entry.clone(),
+        source: &container.folder.child(&neighbor.name)?,
+        entry: &entry,
     };
     assert!(matches!(apply_change(&tx, &wrong), Err(Error::Recovery)));
     apply_change(
         &tx,
         &Change::Recycle {
-            source: container.folder.child(&container.name)?,
-            entry,
+            source: &container.folder.child(&container.name)?,
+            entry: &entry,
         },
     )?;
     assert!(super::rows::container(&tx, &container.id)?.is_none());
@@ -357,66 +357,80 @@ fn id_lookup_omits_missing_and_repeated_ids_without_sorting() -> Result<()> {
 #[test]
 fn late_container_pages_seek_to_the_cursor() -> Result<()> {
     let connection = listing_fixture()?;
-    let mut listing = connection.prepare(LIST_CONTAINERS)?;
-    for (folder, first, end, cursor_folder, cursor_name) in [
-        ("/disk", "/disk", "/disk", "/disk", "009980"),
-        ("/disk", "/disk/", "/disk0", "/disk/009", "019980"),
-        ("/", "/", "0", "/disk/009", "019980"),
+    for (sql, first, second, expected) in [
+        (LIST_CONTAINERS.0, "/disk", "009980", "009981"),
+        (LIST_CONTAINERS.1, "/disk/009/019980", "/disk0", "019981"),
+        (LIST_CONTAINERS.1, "/disk/009/019980", "0", "019981"),
     ] {
+        let mut listing = connection.prepare(sql)?;
         let names = listing
             .query_map(
-                named_params![
-                    ":cursor_folder": cursor_folder,
-                    ":cursor_name": cursor_name,
-                    ":cursor_id": cursor_name,
-                    ":folder": folder,
-                    ":tag": None::<String>,
-                    ":keyword": None::<String>,
-                    ":page_limit": 11,
-                    ":desc_start": first,
-                    ":desc_end": end,
-                ],
+                params![first, second, None::<String>, None::<String>, 11],
                 |row| row.get::<_, String>(1),
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         assert_eq!(names.len(), 11);
+        assert_eq!(names[0], expected);
         let steps = listing.reset_status(StatementStatus::VmStep);
         assert!(
             steps < 1_000,
-            "listing {folder} after {cursor_name} took {steps} SQLite instructions"
+            "listing range ({first}, {second}) took {steps} SQLite instructions"
         );
     }
     Ok(())
 }
 
 #[test]
-fn recursive_pages_seek_past_siblings_between_parent_and_children() -> Result<()> {
+fn recursive_pages_use_complete_path_order_and_skip_sibling_prefixes() -> Result<()> {
     let connection = listing_fixture()?;
     connection.execute_batch(
         "UPDATE containers SET folder='/disk-old' WHERE folder='/disk';
-         INSERT INTO containers(id,folder,name,data) VALUES ('parent','/disk','z','{}')",
+         INSERT INTO containers(id,folder,name,data) VALUES
+             ('before','/disk','!','{}'), ('after','/disk','z','{}'),
+             ('sibling','/disk0','next','{}')",
     )?;
-    let mut listing = connection.prepare(LIST_CONTAINERS)?;
-    for (cursor, expected) in [("", ["z", "010000"]), ("z", ["010000", "010001"])] {
+    let mut listing = connection.prepare(LIST_CONTAINERS.1)?;
+    for (cursor, expected) in [
+        ("/disk/", ["!", "010000"]),
+        ("/disk/!", ["010000", "010001"]),
+        ("/disk/009/019998", ["019999", "z"]),
+    ] {
         let names = listing
             .query_map(
-                named_params![
-                    ":cursor_folder": "/disk",
-                    ":cursor_name": cursor,
-                    ":cursor_id": "parent",
-                    ":folder": "/disk",
-                    ":tag": None::<String>,
-                    ":keyword": None::<String>,
-                    ":page_limit": 2,
-                    ":desc_start": "/disk/",
-                    ":desc_end": "/disk0",
-                ],
+                params![cursor, "/disk0", None::<String>, None::<String>, 2],
                 |row| row.get::<_, String>(1),
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         assert_eq!(names, expected);
         assert_eq!(listing.reset_status(StatementStatus::Sort), 0);
         assert!(listing.reset_status(StatementStatus::VmStep) < 1_000);
+    }
+    Ok(())
+}
+
+#[test]
+fn cursor_must_match_the_listing_scope() -> Result<()> {
+    let db = Db::new()?;
+    for (folder, recursive, cursor, allowed) in [
+        ("/disk", false, "/disk/file.txt", true),
+        ("/disk", false, "/disk/child/file.txt", false),
+        ("/disk", true, "/disk/child/file.txt", true),
+        ("/disk", true, "/disk-old/file.txt", false),
+        ("/disk", true, "/disk0/file.txt", false),
+        ("/", true, "/disk/file.txt", true),
+    ] {
+        let filter = Filter {
+            folder: Some(FolderPath::parse(folder)?),
+            recursive,
+            cursor: Some(ContainerCursor(FolderPath::parse(cursor)?)),
+            ..Filter::default()
+        };
+        let page = db.containers(&filter);
+        if allowed {
+            assert_eq!(page?.containers, []);
+        } else {
+            assert!(matches!(page, Err(Error::Invalid(_))));
+        }
     }
     Ok(())
 }
@@ -430,43 +444,35 @@ fn tagged_pages_use_the_tag_index_for_sparse_filters() -> Result<()> {
          INSERT INTO tags SELECT id,'over-budget' FROM containers WHERE name >= '019899';
          INSERT INTO tags SELECT id,'common' FROM containers WHERE substr(name,6,1) < '5'",
     )?;
-    for (tag, scope, cursor, expected) in [
-        ("absent", None, "", 0),
-        ("rare", None, "", 20),
-        ("album", None, "", 90),
-        ("common", None, "", 101),
-        ("rare", Some("/disk"), "", 0),
-        ("rare", Some("/disk/009"), "019997", 2),
+    for (tag, scope, recursive, first, second, expected) in [
+        ("absent", None, false, "/", "0", 0),
+        ("rare", None, false, "/", "0", 20),
+        ("album", None, false, "/", "0", 90),
+        ("common", None, false, "/", "0", 101),
+        ("rare", Some("/disk"), true, "/disk/", "/disk0", 20),
+        ("rare", Some("/disk"), false, "/disk", "", 0),
+        ("rare", Some("/disk/009"), false, "/disk/009", "019997", 2),
     ] {
         let filter = Filter {
             tag: Some(TagName::parse(tag)?),
             folder: scope.map(FolderPath::parse).transpose()?,
+            recursive,
             ..Filter::default()
         };
-        let folder = scope.unwrap_or("/");
-        let mut listing = connection.prepare(container_listing(&connection, &filter, 100)?)?;
+        let direct = scope.is_some() && !recursive;
+        let mut listing =
+            connection.prepare(container_listing(&connection, &filter, 100, direct)?)?;
         let names = listing
-            .query_map(
-                named_params![
-                    ":cursor_folder": folder,
-                    ":cursor_name": cursor,
-                    ":cursor_id": cursor,
-                    ":folder": folder,
-                    ":tag": tag,
-                    ":keyword": None::<String>,
-                    ":page_limit": 101,
-                    ":desc_start": folder,
-                    ":desc_end": scope.unwrap_or("0"),
-                ],
-                |row| row.get::<_, String>(1),
-            )?
+            .query_map(params![first, second, tag, None::<String>, 101], |row| {
+                row.get::<_, String>(1)
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         assert_eq!(names.len(), expected);
         if tag == "album" {
             let expected_names: Vec<_> = (19_910..20_000).map(|n| format!("{n:06}")).collect();
             assert_eq!(names, expected_names);
         }
-        if !cursor.is_empty() {
+        if second == "019997" {
             assert_eq!(names, ["019998", "019999"]);
         }
         let steps = listing.get_status(StatementStatus::VmStep);
@@ -486,7 +492,11 @@ fn tagged_pages_use_the_tag_index_for_sparse_filters() -> Result<()> {
             folder: folder.map(FolderPath::parse).transpose()?,
             ..Filter::default()
         };
-        assert_eq!(container_listing(&connection, &filter, limit)?, expected);
+        let direct = folder.is_some();
+        assert_eq!(
+            container_listing(&connection, &filter, limit, direct)?,
+            if direct { expected.0 } else { expected.1 }
+        );
     }
     Ok(())
 }
@@ -497,8 +507,8 @@ fn each_index_has_an_independent_memory_database() -> Result<()> {
     let fresh = Db::new()?;
     let folder = FolderPath::parse("/disk")?;
     indexed.write(|tx| super::put_folder(tx, &folder))?;
-    assert!(indexed.has_folder(&folder)?);
-    assert!(!fresh.has_folder(&folder)?);
+    assert!(indexed.folder_slot(&folder)?);
+    assert!(!fresh.folder_slot(&folder)?);
     Ok(())
 }
 

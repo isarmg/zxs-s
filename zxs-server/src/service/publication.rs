@@ -22,7 +22,7 @@ impl State {
         Ok(value)
     }
 
-    pub(super) fn transact(&self, tx_id: &TxId, change: &Change) -> Result<Option<PathBuf>> {
+    pub(super) fn transact(&self, tx_id: &TxId, change: &Change<'_>) -> Result<Option<PathBuf>> {
         self.store.prepare_publication(tx_id, change)?;
         let enter_recovery = |stage: &str, error: &Error| {
             if !self.needs_recovery.swap(true, Ordering::AcqRel) {

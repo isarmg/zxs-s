@@ -23,7 +23,7 @@ CREATE TABLE containers(
     path_key TEXT GENERATED ALWAYS AS (folder||'/'||name) VIRTUAL NOT NULL UNIQUE,
     data TEXT NOT NULL
 ) STRICT;
-CREATE INDEX by_folder ON containers(folder,name,id);
+CREATE INDEX by_folder ON containers(folder,name);
 CREATE TABLE versions(
     id TEXT NOT NULL REFERENCES containers(id) ON UPDATE CASCADE ON DELETE CASCADE,
     version INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(id,version)
@@ -46,24 +46,35 @@ const LIST_RECYCLED: &str = "SELECT id,recycled_at,recycle_disk,data FROM recycl
     WHERE (recycled_at,id)<(?1,?2) ORDER BY recycled_at DESC,id DESC LIMIT ?3";
 macro_rules! container_listing_sql {
     ($from:literal, $tag:literal) => {
+        (
+            container_listing_sql!($from, $tag, "c.folder=?1 AND c.name>?2", "c.name"),
+            container_listing_sql!($from, $tag, "c.path_key>?1 AND c.path_key<?2", "c.path_key"),
+        )
+    };
+    ($from:literal, $tag:literal, $scope:literal, $order:literal) => {
         concat!(
-            "WITH hits AS NOT MATERIALIZED (SELECT c.folder,c.name,c.data,c.id FROM ",
-            $from, " WHERE ", $tag, " AND (:keyword IS NULL OR instr(c.name,:keyword)>0))",
-            " SELECT * FROM hits WHERE folder=:folder AND :cursor_folder=:folder AND (name,id)>(:cursor_name,:cursor_id)",
-            " UNION ALL SELECT * FROM hits WHERE (folder,name,id)>(max(:cursor_folder,:desc_start),:cursor_name,:cursor_id)",
-            " AND folder<:desc_end AND folder<>:folder ORDER BY folder,name,id LIMIT :page_limit"
+            "SELECT c.folder,c.name,c.data,c.id FROM ",
+            $from,
+            " WHERE ",
+            $scope,
+            " AND ",
+            $tag,
+            " AND (?4 IS NULL OR instr(c.name,?4)>0)",
+            " ORDER BY ",
+            $order,
+            " LIMIT ?5"
         )
     };
 }
-// Seek independently to the direct folder and to its descendants, skipping adjacent siblings.
-const LIST_CONTAINERS: &str = container_listing_sql!(
+// Each scope seeks directly into its own index, even if a direct folder has many descendants.
+const LIST_CONTAINERS: (&str, &str) = container_listing_sql!(
     "containers AS c",
-    "(:tag IS NULL OR EXISTS(SELECT 1 FROM tags WHERE id=c.id AND tag=:tag))"
+    "(?3 IS NULL OR EXISTS(SELECT 1 FROM tags WHERE id=c.id AND tag=?3))"
 );
 // Keep sparse tag matches in the outer loop even for a directory with many unrelated files.
-const LIST_TAGGED_CONTAINERS: &str = container_listing_sql!(
+const LIST_TAGGED_CONTAINERS: (&str, &str) = container_listing_sql!(
     "tags AS t CROSS JOIN containers AS c ON c.id=t.id",
-    "t.tag=:tag"
+    "t.tag=?3"
 );
 const LIST_FOLDERS: &str = "SELECT path FROM folders WHERE parent_key=?1 ORDER BY path";
 const LIST_DESCENDANTS: &str = "SELECT path FROM folders WHERE path>?1 AND path<?2 ORDER BY path";
@@ -77,19 +88,25 @@ const LONGEST_PATH: &str = "SELECT max(n) FROM (
     UNION ALL SELECT max(length(CAST(path_key AS BLOB))) FROM containers
         WHERE path_key>=?2 AND path_key<?3)";
 
-fn container_listing(read: &Connection, filter: &Filter, limit: usize) -> Result<&'static str> {
+fn container_listing(
+    read: &Connection,
+    filter: &Filter,
+    limit: usize,
+    direct: bool,
+) -> Result<&'static str> {
     // Let global tag searches sort a full page of hits, but keep the probe bounded.
     let max_candidates = filter.folder.as_ref().map_or(limit.clamp(64, 100), |_| 64);
-    if let Some(tag) = &filter.tag
+    let (folder, subtree) = if let Some(tag) = &filter.tag
         && !read
             .prepare_cached("SELECT EXISTS(SELECT 1 FROM tags WHERE tag=?1 LIMIT 1 OFFSET ?2)")?
             .query_row(params![tag.as_str(), max_candidates], |row| {
                 row.get::<_, bool>(0)
-            })?
-    {
-        return Ok(LIST_TAGGED_CONTAINERS);
-    }
-    Ok(LIST_CONTAINERS)
+            })? {
+        LIST_TAGGED_CONTAINERS
+    } else {
+        LIST_CONTAINERS
+    };
+    Ok(if direct { folder } else { subtree })
 }
 
 pub struct Db {
@@ -239,7 +256,7 @@ fn move_container(tx: &Transaction<'_>, previous: &Container, container: &Contai
     )
 }
 
-pub fn apply_change(tx: &Transaction<'_>, change: &Change) -> Result<()> {
+pub fn apply_change(tx: &Transaction<'_>, change: &Change<'_>) -> Result<()> {
     match change {
         Change::Publish { commit } => put_commit(tx, commit),
         Change::UpdateTags(container) => update_tags(tx, container),

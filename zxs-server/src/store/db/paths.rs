@@ -23,6 +23,10 @@ impl Db {
         container_slot(&*self.lock()?, path)
     }
 
+    pub fn folder_slot(&self, path: &FolderPath) -> Result<bool> {
+        folder_slot(&*self.lock()?, path)
+    }
+
     pub fn check_move_folder(&self, from: &FolderPath, to: &FolderPath) -> Result<()> {
         let from_key = from.as_str();
         let to_key = to.as_str();
@@ -34,7 +38,9 @@ impl Db {
         }
         let conn = self.lock()?;
         require_folder(&conn, from)?;
-        folder_target(&conn, to, Some(from))?;
+        if folder_slot(&conn, to)? {
+            return Err(conflict("folder already exists as", to));
+        }
         let (old_len, new_len) = (from.as_str().len(), to.as_str().len());
         if new_len > old_len {
             let longest: usize = conn
@@ -69,34 +75,24 @@ pub(super) fn descendants(key: &str) -> (String, String) {
 }
 
 pub(super) fn container_slot(conn: &Connection, path: &FolderPath) -> Result<()> {
-    match occupant(conn, path, None)? {
+    match occupant(conn, path)? {
         Some(true) => Err(conflict("the path is occupied by folder", path)),
         Some(false) => Err(conflict("the path is occupied by a container:", path)),
         None => Ok(()),
     }
 }
 
-pub(super) fn folder_target(
-    conn: &Connection,
-    path: &FolderPath,
-    except: Option<&FolderPath>,
-) -> Result<()> {
-    match occupant(conn, path, except)? {
-        Some(true) => Err(conflict("folder already exists as", path)),
+pub(super) fn folder_slot(conn: &Connection, path: &FolderPath) -> Result<bool> {
+    match occupant(conn, path)? {
         Some(false) => Err(conflict("the path is occupied by a container:", path)),
-        None => Ok(()),
+        found => Ok(found.is_some()),
     }
 }
 
-fn occupant(
-    conn: &Connection,
-    path: &FolderPath,
-    except_folder: Option<&FolderPath>,
-) -> Result<Option<bool>> {
-    let sql = "SELECT 1 FROM folders WHERE path=?1 AND path IS NOT ?2
+fn occupant(conn: &Connection, path: &FolderPath) -> Result<Option<bool>> {
+    let sql = "SELECT 1 FROM folders WHERE path=?1
                UNION ALL SELECT 0 FROM containers WHERE path_key=?1";
-    let parameters = params![path.as_str(), except_folder.map(FolderPath::as_str)];
-    rows::one(conn, sql, parameters, |row| Ok(row.get(0)?))
+    rows::one(conn, sql, [path.as_str()], |row| Ok(row.get(0)?))
 }
 
 pub(super) fn require_folder(conn: &Connection, path: &FolderPath) -> Result<()> {
@@ -128,7 +124,7 @@ pub(super) fn move_folder(tx: &Transaction<'_>, from: &FolderPath, to: &FolderPa
 }
 
 pub(super) fn require_parent(conn: &Connection, parent: &FolderPath) -> Result<()> {
-    match occupant(conn, parent, None)? {
+    match occupant(conn, parent)? {
         Some(true) => Ok(()),
         Some(false) => Err(conflict("the path is occupied by a container:", parent)),
         None => Err(Error::Missing("folder not found")),

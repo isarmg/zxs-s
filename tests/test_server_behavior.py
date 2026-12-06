@@ -150,15 +150,17 @@ class ServerBehavior(ServerCase):
         t.http("POST", "/sessions", 201, {"password": t.env["ZXS_PASSWORD"]}, authenticated=False)
 
     def test_recursive_listing_paginates_only_the_requested_subtree(self):
-        parent = self.create("/disk1/chosen", "a.txt")["container"]
-        child = self.create("/disk1/chosen/sub", "b.txt")["container"]
+        parent = self.create("/disk1/chosen", "z.txt")["container"]
+        child = self.create("/disk1/chosen/sub", "a.txt")["container"]
         sibling = self.create("/disk1/chosen.next", "c.txt")["container"]
         filters = {"folder": "/disk1/chosen", "recursive": "true", "limit": 1}
         first = self.listing(**filters)
-        self.assertEqual(first["containers"], [parent])
+        self.assertEqual(first["containers"], [child])
         second = self.listing(**filters, cursor=first["next_cursor"])
-        self.assertEqual(second, {"containers": [child], "next_cursor": None})
+        self.assertEqual(second, {"containers": [parent], "next_cursor": None})
         self.assertEqual(self.listing(folder="/disk1/chosen")["containers"], [parent])
+        self.zxs.http("GET", "/containers?" + urlencode({"folder": "/disk1/chosen",
+                                                        "cursor": first["next_cursor"]}), 400)
         self.assertIn(sibling, self.listing()["containers"])
 
     def test_full_and_empty_payload_contract(self):
