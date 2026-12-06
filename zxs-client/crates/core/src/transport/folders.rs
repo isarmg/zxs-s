@@ -1,18 +1,40 @@
 use std::collections::BTreeSet;
 
 use super::{
-    Error, Folder, FolderPath, Method, PathMove, Remote, Result, decode, folder_url, invalid,
+    ConflictReason, Error, Folder, FolderPath, Method, PathMove, Remote, Result, decode,
+    folder_url, invalid,
 };
 
 /// Directory information observed during one operation. A parent that disappears
 /// after being observed must fail the pending write, even during a multi-file commit.
 #[derive(Default)]
 pub(crate) struct KnownFolders {
-    pub(crate) existing: BTreeSet<FolderPath>,
-    pub(crate) listed: Option<FolderPath>,
+    existing: BTreeSet<FolderPath>,
+    listed_subtree: Option<FolderPath>,
 }
 
 impl KnownFolders {
+    pub(crate) fn load_subtree(remote: &Remote, scope: &FolderPath) -> Result<Self> {
+        let mut known = Self::default();
+        match remote.folders(scope, true) {
+            Ok(folders) => {
+                known.remember(scope.clone());
+                known
+                    .existing
+                    .extend(folders.into_iter().map(|entry| entry.folder));
+            }
+            Err(Error::Remote { status: 404, .. }) => {}
+            Err(error) if error.conflict_reason() == Some(ConflictReason::TargetOccupied) => {}
+            Err(error) => return Err(error),
+        }
+        known.listed_subtree = Some(scope.clone());
+        Ok(known)
+    }
+
+    pub(crate) fn contains(&self, folder: &FolderPath) -> bool {
+        self.existing.contains(folder)
+    }
+
     pub(crate) fn remember(&mut self, folder: FolderPath) {
         for parent in std::iter::successors(Some(folder), FolderPath::parent) {
             if !self.existing.insert(parent) {
@@ -26,10 +48,11 @@ impl KnownFolders {
         folder.disk()?;
         let mut missing = Vec::new();
         for path in std::iter::successors(Some(folder.clone()), FolderPath::parent) {
-            if self.existing.contains(&path) || !path.is_subfolder() {
+            if self.contains(&path) || !path.is_subfolder() {
                 break;
             }
-            if !self.listed.as_ref().is_some_and(|scope| path.within(scope)) {
+            let listed = self.listed_subtree.as_ref();
+            if !listed.is_some_and(|scope| path.within(scope)) {
                 match remote.folders(&path, false) {
                     Ok(_) => {
                         self.remember(path);

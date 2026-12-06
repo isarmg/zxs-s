@@ -87,8 +87,7 @@ pub fn pack(
     {
         let size = member.stamp.as_ref().map_or(0, |stamp| stamp.size);
         if size > SMALL || bytes + size > WINDOW || batch.len() >= 512 {
-            write_batch(&batch, &mut writer, &mut snapshots)?;
-            batch.clear();
+            flush_batch(&mut batch, &mut writer, &mut snapshots)?;
             bytes = 0;
         }
         if size > SMALL {
@@ -99,13 +98,13 @@ pub fn pack(
             bytes += size;
         }
     }
-    write_batch(&batch, &mut writer, &mut snapshots)?;
+    flush_batch(&mut batch, &mut writer, &mut snapshots)?;
     writer.finish()?.sync_all()?;
     Ok(snapshots)
 }
 
-fn write_batch(
-    members: &[&ScannedMember],
+fn flush_batch(
+    members: &mut Vec<&ScannedMember>,
     writer: &mut ZipWriter<File>,
     snapshots: &mut BundleSnapshot,
 ) -> Result<()> {
@@ -128,7 +127,7 @@ fn write_batch(
             })
             .collect::<Result<Vec<_>>>()
     })?;
-    for (member, (mini, snapshot)) in members.iter().zip(chunks) {
+    for (member, (mini, snapshot)) in members.drain(..).zip(chunks) {
         writer.merge_archive(ZipArchive::new(mini)?)?;
         snapshots.insert(member.path.clone(), snapshot);
     }

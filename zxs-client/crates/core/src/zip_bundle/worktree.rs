@@ -19,7 +19,7 @@ pub fn finish_bundle(
     plan: &BundlePlan,
     install: Option<(&TempDir, Option<&Path>)>,
 ) -> Result<Snapshot> {
-    let source = if let Some((stage, backup)) = install {
+    let staged = if let Some((stage, backup)) = install {
         retain_members(root, plan, backup)?;
         fs::create_dir_all(root)?;
         sync_parent(root)?;
@@ -33,40 +33,38 @@ pub fn finish_bundle(
     let mut paths = ExactPaths::default();
     let mut directories = BTreeSet::new();
     for (member, entry) in &plan.members {
-        let target = if source.is_some() {
-            paths.join(root, member)?
+        let target = if let Some((expanded, slot)) = &staged {
+            let target = paths.join(root, member)?;
+            if let Some(next) = entry {
+                match kind(&target)? {
+                    None => {
+                        let file = expanded.join(member.as_str());
+                        publish_staged_file(&file, &target, slot, next)?;
+                        paths.remember(&target);
+                    }
+                    Some(EntryKind::File) if digest::file(&target)? == *next => {}
+                    Some(_) => return Err(edited(&target)),
+                }
+            } else {
+                fs::create_dir_all(&target)?;
+                paths.remember(&target);
+                // A retry may already see this directory after an earlier sync failed.
+                directories.insert(parent(Path::new(member.as_str()))?);
+            }
+            target
         } else {
-            root.join(member.as_str())
+            let target = root.join(member.as_str());
+            if entry.is_none() {
+                sync_directory(&target)?;
+            }
+            target
         };
         let file = match entry {
-            None => {
-                if source.is_some() {
-                    fs::create_dir_all(&target)?;
-                    paths.remember(&target);
-                    // A retry may already see this directory after an earlier sync failed.
-                    directories.insert(parent(Path::new(member.as_str()))?);
-                } else {
-                    sync_directory(&target)?;
-                }
-                None
-            }
-            Some(next) => {
-                if let Some((staged, slot)) = &source {
-                    match kind(&target)? {
-                        None => {
-                            let file = staged.join(member.as_str());
-                            publish_staged_file(&file, &target, slot, next)?;
-                            paths.remember(&target);
-                        }
-                        Some(EntryKind::File) if digest::file(&target)? == *next => {}
-                        Some(_) => return Err(edited(&target)),
-                    }
-                }
-                Some(FileSnapshot {
-                    stamp: stamp(&target)?,
-                    blake3: next.clone(),
-                })
-            }
+            Some(hash) => Some(FileSnapshot {
+                stamp: stamp(&target)?,
+                blake3: hash.clone(),
+            }),
+            None => None,
         };
         members.insert(member.clone(), file);
     }

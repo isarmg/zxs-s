@@ -3,12 +3,12 @@ use std::{collections::BTreeMap, path::Path};
 use serde::Serialize;
 
 use super::{
-    CommitOutcome, CommitRequest, ConflictChoice, EntryKind, Error, FolderPath, LocalPath, Remote,
-    Result, Workspace, invalid, kind,
+    CommitOutcome, CommitRequest, ConflictChoice, EntryKind, Error, LocalPath, Remote, Result,
+    Workspace, invalid, kind,
 };
 use crate::domain::{Container, ContainerId, FileState, InterruptedCheckout, Status, Track};
 use crate::service::browse::{DirectoryScan, ScanPurpose};
-use crate::transport::KnownFolders;
+use crate::transport::{CONTAINER_LOOKUP_LIMIT, KnownFolders};
 
 #[derive(Default, Serialize)]
 pub struct DirectoryCommitReport {
@@ -43,23 +43,22 @@ impl SummaryBatch {
         track: &Track,
     ) -> Result<Container> {
         let id = &track.container_id;
-        if entries[index].container_id.as_ref() == Some(id) {
-            if index >= self.end {
-                let end = (index + 100).min(entries.len());
-                self.rows = remote.lookup_containers(
-                    entries[index..end]
-                        .iter()
-                        .filter_map(|entry| entry.container_id.as_ref()),
-                )?;
-                self.end = end;
-            }
-            if let Some(container) = self.rows.remove(id) {
-                let path = container.folder.child(&container.name)?;
-                if (!track.mirrored || track.path.as_str() == &path.as_str()[1..])
-                    && super::conflict::revision_error(track, &container).is_none()
-                {
-                    return Ok(container);
-                }
+        let scanned_id_matches = entries[index].container_id.as_ref() == Some(id);
+        if scanned_id_matches && index >= self.end {
+            let end = (index + CONTAINER_LOOKUP_LIMIT).min(entries.len());
+            self.rows = remote.lookup_containers(
+                entries[index..end]
+                    .iter()
+                    .filter_map(|entry| entry.container_id.as_ref()),
+            )?;
+            self.end = end;
+        }
+        if scanned_id_matches && let Some(container) = self.rows.remove(id) {
+            let path = container.folder.child(&container.name)?;
+            if (!track.mirrored || track.path.as_str() == &path.as_str()[1..])
+                && super::conflict::revision_error(track, &container).is_none()
+            {
+                return Ok(container);
             }
         }
         // Resolve a missing or conflicting preflight observation at the time this file is handled.
@@ -98,11 +97,11 @@ impl Workspace {
         } = self.scan_directory(&directory, ScanPurpose::Commit)?;
         let mut known = KnownFolders::default();
         if !empty_directories.is_empty() {
-            known = directory_snapshot(remote, &folder)?;
+            known = KnownFolders::load_subtree(remote, &folder)?;
             empty_directories.retain(|path| {
                 !path
                     .remote_folder()
-                    .is_ok_and(|folder| known.existing.contains(&folder))
+                    .is_ok_and(|folder| known.contains(&folder))
             });
         }
         status
@@ -202,21 +201,4 @@ impl Workspace {
         self.require_outside_bundle(Some(path))?;
         known.ensure(remote, &path.remote_folder()?)
     }
-}
-
-fn directory_snapshot(remote: &Remote, scope: &FolderPath) -> Result<KnownFolders> {
-    let mut known = KnownFolders::default();
-    match remote.folders(scope, true) {
-        Ok(folders) => {
-            known.remember(scope.clone());
-            known
-                .existing
-                .extend(folders.into_iter().map(|entry| entry.folder));
-        }
-        Err(Error::Remote { status: 404, .. }) => {}
-        Err(error) if error.conflict_reason() == Some(crate::ConflictReason::TargetOccupied) => {}
-        Err(error) => return Err(error),
-    }
-    known.listed = Some(scope.clone());
-    Ok(known)
 }

@@ -29,6 +29,8 @@ pub(crate) use payload::DownloadVersion;
 pub use progress::{TransferDirection, TransferObserver, TransferProgress};
 pub use writes::UploadFile;
 
+pub(crate) const CONTAINER_LOOKUP_LIMIT: usize = 100;
+
 #[derive(Clone)]
 pub struct Remote {
     agent: Agent,
@@ -87,9 +89,8 @@ impl Remote {
     /// # Errors
     /// Returns an error if the parent does not exist or its direct children cannot be read.
     pub fn folders(&self, parent: &FolderPath, recursive: bool) -> Result<Vec<Folder>> {
-        Ok(self
-            .get::<FolderPage>(&folder_url(parent, recursive))?
-            .folders)
+        self.get::<FolderPage>(&folder_url(parent, recursive))
+            .map(|page| page.folders)
     }
 
     /// Reads the current metadata for known IDs in batches. Missing IDs are omitted.
@@ -100,10 +101,9 @@ impl Remote {
         &self,
         ids: impl Iterator<Item = &'a ContainerId>,
     ) -> Result<BTreeMap<ContainerId, Container>> {
-        const MAX_IDS: usize = 100;
         let ids: Vec<_> = ids.map(ContainerId::as_str).collect();
         let mut containers = BTreeMap::new();
-        for chunk in ids.chunks(MAX_IDS) {
+        for chunk in ids.chunks(CONTAINER_LOOKUP_LIMIT) {
             let query = query(&[("ids", Some(&chunk.join(",")))]);
             let page: ContainerPage = self.get(&format!("/containers{query}"))?;
             if page.next_cursor.is_some()
