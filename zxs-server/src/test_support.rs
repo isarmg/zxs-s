@@ -7,7 +7,7 @@ use std::{
 
 use crate::{
     domain::Result,
-    store::{Config, DiskKind, Layout, Store},
+    store::{Config, Layout, Store},
 };
 
 pub struct TestDir(pub PathBuf);
@@ -31,8 +31,7 @@ impl TestDir {
             paths: Layout::new(data, recycle),
         };
         fs::create_dir(store.paths.system())?;
-        store.paths.data_disks = store.register_disks(DiskKind::Data, &[])?;
-        store.paths.recycle_disks = store.register_disks(DiskKind::Recycle, &[])?;
+        store.discover_disks()?;
         store.prepare()?;
         Ok(store)
     }
@@ -43,8 +42,6 @@ impl TestDir {
             listen: SocketAddr::from(([127, 0, 0, 1], 0)),
             recycle_dir: store.paths.recycle.clone(),
             password_hash: String::new(),
-            data_disks: store.paths.data_disks.clone(),
-            recycle_disks: store.paths.recycle_disks.clone(),
         }
     }
 }

@@ -52,7 +52,6 @@ enum OnlineCommand {
         #[arg(long)]
         listen: Option<SocketAddr>,
     },
-    SyncDisks,
     Verify,
 }
 
@@ -89,6 +88,7 @@ fn run(args: &Args) -> Result<()> {
         return Ok(());
     };
     bind_recycle(&mut store, &config, args.recycle_dir.as_deref())?;
+    store.discover_disks()?;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
@@ -96,19 +96,25 @@ fn run(args: &Args) -> Result<()> {
         .map_err(|error| Error::Config(error.to_string()))?;
     match command {
         OnlineCommand::Serve { listen } => {
-            store.bind_online(&config)?;
             return run_online(State::open(store, config, lock)?, *listen, threads);
         }
-        OnlineCommand::SyncDisks => {
-            if service::sync_disks(store, config, lock)? {
-                println!("Disk registrations updated");
-            } else {
-                println!("No new disks to register");
-            }
-        }
         OnlineCommand::Verify => {
-            store.bind_online(&config)?;
-            println!("Verified {} versions", service::verify(&store)?);
+            let count = service::verify(&store)?;
+            for (label, disks) in [
+                ("Data disks", &store.paths.data_disks),
+                ("Recycle disks", &store.paths.recycle_disks),
+            ] {
+                let names = disks
+                    .iter()
+                    .map(|disk| disk.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!(
+                    "{label}: {}",
+                    if names.is_empty() { "(none)" } else { &names }
+                );
+            }
+            println!("Verified {count} versions");
         }
     }
     Ok(())

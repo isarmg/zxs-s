@@ -87,7 +87,7 @@ fn execute_remote(root: &Path, remote: &Remote, command: Command) -> Result<()> 
 
         Command::Refresh => {
             let workspace = Workspace::open(root)?;
-            let report = workspace.refresh(remote, false)?;
+            let report = workspace.refresh(remote, false, false)?;
             warn_sync_issues(&report);
             emit_status(&workspace)?;
             sync_outcome(&report)

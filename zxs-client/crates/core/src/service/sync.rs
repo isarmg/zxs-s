@@ -39,6 +39,7 @@ pub struct SyncReport {
     pub tree: Option<TreeReport>,
     #[serde(flatten, serialize_with = "counts")]
     outcomes: BTreeMap<ContainerId, SyncResult>,
+    current_verified: bool,
     inventory_incomplete: bool,
     pub password_rejected: bool,
     pub issues: Vec<SyncIssue>,
@@ -79,15 +80,24 @@ impl Workspace {
     ///
     /// # Errors
     /// Returns an error if tracking records or server metadata cannot be read.
-    pub fn refresh(&self, remote: &Remote, include_bundle_warnings: bool) -> Result<SyncReport> {
+    pub fn refresh(
+        &self,
+        remote: &Remote,
+        include_bundle_warnings: bool,
+        current_verified: bool,
+    ) -> Result<SyncReport> {
+        let mut report = SyncReport {
+            current_verified,
+            ..SyncReport::default()
+        };
         let tracks = self.db.all_tracks()?;
         let mut containers =
             remote.lookup_containers(tracks.iter().map(|track| &track.container_id))?;
-        let mut report = SyncReport::default();
         let mut pending = BTreeMap::new();
         let update = |container: &Container, track: Track, report: &mut SyncReport| {
             let path = track.path.as_str().into();
-            let result = self.sync_container(remote, container, Some(track));
+            let result =
+                self.sync_container(remote, container, Some(track), report.current_verified);
             report.record_sync(&container.container_id, path, result);
         };
         for track in tracks {
@@ -120,8 +130,16 @@ impl Workspace {
     ///
     /// # Errors
     /// Returns an error if the initial remote listing or the local inventory cannot be read.
-    pub fn sync_directory(&self, remote: &Remote, folder: &FolderPath) -> Result<SyncReport> {
-        let mut report = SyncReport::default();
+    pub fn sync_directory(
+        &self,
+        remote: &Remote,
+        folder: &FolderPath,
+        current_verified: bool,
+    ) -> Result<SyncReport> {
+        let mut report = SyncReport {
+            current_verified,
+            ..SyncReport::default()
+        };
         let children = remote.folders(folder, true)?;
         require_scope(folder, children.iter().map(|child| &child.folder))?;
         let selected = (folder.as_str() != "/").then_some(folder);
@@ -309,7 +327,7 @@ impl Workspace {
                 }
                 Ok(SyncResult::Skipped)
             } else {
-                self.sync_container(remote, entry, track)
+                self.sync_container(remote, entry, track, report.current_verified)
             }
         });
         report.record_sync(id, path, result);
@@ -350,6 +368,7 @@ impl Workspace {
         remote: &Remote,
         container: &Container,
         mut track: Option<Track>,
+        verify_current: bool,
     ) -> Result<SyncResult> {
         self.check_sync(remote, container, track.as_mut())?;
         if let Some(track) = &mut track {
@@ -359,7 +378,7 @@ impl Workspace {
                 self.relocate(track, target)?;
                 return Ok(SyncResult::Updated);
             }
-            let state = local_state(&self.layout, track)?;
+            let state = local_state(&self.layout, track, current && verify_current)?;
             if moved.is_some() {
                 require_move_clean(&state)?;
             } else if !matches!(state, FileState::Clean) {

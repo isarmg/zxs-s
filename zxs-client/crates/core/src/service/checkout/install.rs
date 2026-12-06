@@ -127,17 +127,28 @@ impl Workspace {
             }
         }
         if job.install.choice != Checkout::Backup
-            && let Some(Snapshot::Bundle(members)) = prior.map(|track| &track.snapshot)
-            && plan.files.iter().any(|(member, file)| {
-                file.old.is_some()
-                    && members
+            && let Some(track) = prior
+            && let Snapshot::Bundle(members) = &track.snapshot
+        {
+            let repeat = track.restored_from == Some(job.version.number);
+            if repeat && kind(path)? == Some(EntryKind::Directory) {
+                let local = zip_bundle::collect(path, &path.join(IGNORE_FILE))?;
+                if !local.iter().map(|entry| &entry.path).eq(members.keys()) {
+                    return Err(Error::CheckoutConflict);
+                }
+            }
+            if repeat && !plan.members.keys().eq(members.keys())
+                || plan.files.iter().any(|(member, file)| {
+                    let saved = members
                         .get(member)
                         .and_then(Option::as_ref)
-                        .map(|old| &old.blake3)
-                        != file.old.as_ref()
-            })
-        {
-            return Err(Error::CheckoutConflict);
+                        .map(|old| &old.blake3);
+                    file.old.is_some() && file.old.as_ref() != saved
+                        || repeat && file.new.as_ref() != saved
+                })
+            {
+                return Err(Error::CheckoutConflict);
+            }
         }
         let retirement = self.prepare_retirement(&job.install)?;
         let replacing_members = plan
@@ -208,11 +219,7 @@ impl Workspace {
             .and_then(|track| track.snapshot.file_hash())
             .cloned();
         if let Some(track) = previous {
-            let state = if expected_file.is_some() {
-                inspect::local_state(&self.layout, track)?
-            } else {
-                inspect::verified_state(&self.layout, track)?
-            };
+            let state = inspect::local_state(&self.layout, track, expected_file.is_none())?;
             if !matches!(state, FileState::Clean) {
                 return Err(Error::CheckoutConflict);
             }

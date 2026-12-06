@@ -167,14 +167,18 @@ enum Resolution {
 pub(crate) struct SyncArgs {
     #[arg(long, help = "Also check out all files in this server directory")]
     folder: Option<FolderPath>,
+    /// Verify local contents with BLAKE3 before reporting a tracked item current.
+    #[arg(long)]
+    #[serde(default)]
+    verify: bool,
 }
 
 impl SyncArgs {
     pub fn run(&self, root: &Path, remote: &Remote) -> Result<SyncReport> {
         let workspace = Workspace::open(root)?;
         match &self.folder {
-            Some(folder) => workspace.sync_directory(remote, folder),
-            None => workspace.refresh(remote, true),
+            Some(folder) => workspace.sync_directory(remote, folder, self.verify),
+            None => workspace.refresh(remote, true, self.verify),
         }
     }
 }

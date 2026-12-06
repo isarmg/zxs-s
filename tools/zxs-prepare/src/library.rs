@@ -21,18 +21,10 @@ use crate::{
 const METADATA_LIMIT: usize = 1024 * 1024;
 
 #[derive(Serialize)]
-struct Registration {
-    name: String,
-    disk_id: String,
-}
-
-#[derive(Serialize)]
 struct Config<'a> {
     listen: &'static str,
     recycle_dir: &'a Path,
     password_hash: String,
-    data_disks: Vec<Registration>,
-    recycle_disks: Vec<Registration>,
 }
 
 pub fn init(data: &Path, recycle: &Path) -> Result<()> {
@@ -52,20 +44,15 @@ pub fn init(data: &Path, recycle: &Path) -> Result<()> {
     if paths::exists(&target)? {
         return Err(invalid("storage has already been initialized"));
     }
+    let mut ids = BTreeSet::new();
     let mut locks = Vec::new();
+    validate_disks(&data, DiskKind::Data, &mut ids, &mut locks)?;
+    validate_disks(&recycle, DiskKind::Recycle, &mut ids, &mut locks)?;
     let config = Config {
         listen: "0.0.0.0:7738",
         recycle_dir: &recycle,
         password_hash,
-        data_disks: registrations(&data, DiskKind::Data, &mut locks)?,
-        recycle_disks: registrations(&recycle, DiskKind::Recycle, &mut locks)?,
     };
-    let mut ids = BTreeSet::new();
-    for disk in config.data_disks.iter().chain(&config.recycle_disks) {
-        if !ids.insert(&disk.disk_id) {
-            return Err(invalid(format!("duplicate disk {}", disk.name)));
-        }
-    }
     let text = toml::to_string(&config)?;
     if text.len() > METADATA_LIMIT {
         return Err(invalid("library configuration exceeds 1 MiB"));
@@ -73,8 +60,13 @@ pub fn init(data: &Path, recycle: &Path) -> Result<()> {
     publish(&system, &target, text.as_bytes())
 }
 
-fn registrations(root: &Path, kind: DiskKind, locks: &mut Vec<File>) -> Result<Vec<Registration>> {
-    let mut disks = Vec::new();
+fn validate_disks(
+    root: &Path,
+    kind: DiskKind,
+    ids: &mut BTreeSet<String>,
+    locks: &mut Vec<File>,
+) -> Result<()> {
+    let prior_locks = locks.len();
     for entry in paths::entries(root, true)? {
         if entry.kind != EntryKind::Directory {
             continue;
@@ -96,22 +88,21 @@ fn registrations(root: &Path, kind: DiskKind, locks: &mut Vec<File>) -> Result<V
         }
         let disk = Disk::read(&entry.path)?;
         let (lock, marker) = disk_marker::open(&disk)?;
-        let name = paths::name(entry.utf8_name()?)?.to_owned();
+        let name = paths::name(entry.utf8_name()?)?;
         if marker.kind != kind {
             return Err(invalid(format!("incorrect disk purpose for {name}")));
         }
-        disks.push(Registration {
-            name,
-            disk_id: marker.disk_id,
-        });
+        if !ids.insert(marker.disk_id) {
+            return Err(invalid(format!("duplicate disk {name}")));
+        }
         locks.push(lock);
     }
-    if disks.is_empty() {
+    if locks.len() == prior_locks {
         return Err(invalid(
             "prepare at least one data disk and one recycle disk with zxs-prepare",
         ));
     }
-    Ok(disks)
+    Ok(())
 }
 
 fn lock_library(system: &Path) -> Result<File> {

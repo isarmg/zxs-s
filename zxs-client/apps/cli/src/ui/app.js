@@ -229,6 +229,7 @@ async function syncLocal() {
   if (origin.target !== getTarget()) return;
   const counts = [];
   if (result.updated) counts.push("已同步 " + result.updated + " 项到本地工作区");
+  if (result.current) counts.push(result.current + " 项版本相同" + (result.current_verified ? "（已校验本地正文）" : "（按大小和修改时间快检，未校验正文）"));
   if (result.local_changes) counts.push("已保留 " + result.local_changes + " 项本地修改");
   if (result.remote_missing.length) counts.push(result.remote_missing.length + " 项远端不可用");
   if (result.issues.length) {

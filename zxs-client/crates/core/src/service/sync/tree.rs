@@ -16,6 +16,12 @@ pub struct TreeReport {
     pub remaining_files: usize,
     pub remaining_folders: usize,
     pub failure: Option<SyncIssue>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub unattempted_moves: BTreeMap<FolderPath, FolderPath>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub rejected_moves: BTreeMap<FolderPath, FolderPath>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncertain_move: Option<PathMove>,
 }
 
 #[derive(Serialize)]
@@ -53,14 +59,11 @@ impl TreeConflicts {
         directory: &FolderPath,
         skip_on: &[ConflictReason],
     ) -> Result<Option<T>> {
-        let error = match result {
-            Ok(receipt) => return Ok(Some(receipt)),
-            Err(error) => error,
+        let Err(error) = result else {
+            return result.map(Some);
         };
-        if !error
-            .conflict_reason()
-            .is_some_and(|reason| skip_on.contains(&reason))
-        {
+        let reason = error.conflict_reason();
+        if !reason.is_some_and(|reason| skip_on.contains(&reason)) {
             return Err(error);
         }
         let parents = std::iter::successors(Some(directory.clone()), FolderPath::parent);
@@ -70,49 +73,6 @@ impl TreeConflicts {
             reason: error.to_string(),
         });
         Ok(None)
-    }
-
-    fn clean_directories(
-        &mut self,
-        remote: &Remote,
-        folders: BTreeSet<FolderPath>,
-        tree: &mut TreeReport,
-        active: &mut FolderPath,
-    ) -> Result<()> {
-        for path in folders.into_iter().rev() {
-            if self.keep.contains(&path) {
-                continue;
-            }
-            active.clone_from(&path);
-            let deletion = remote.delete_empty(&path);
-            if let Some(removed) =
-                self.confirmed(deletion, &path, &path, &[ConflictReason::FolderNotEmpty])?
-            {
-                tree.removed_folders.push(removed.folder);
-                tree.remaining_folders -= 1;
-            }
-        }
-        Ok(())
-    }
-
-    fn finish(
-        self,
-        stopped: Result<()>,
-        active: &FolderPath,
-        report: &mut SyncReport,
-    ) -> Option<SyncIssue> {
-        let mut issues = self.issues.into_iter();
-        let failure = if let Err(error) = stopped {
-            report.password_rejected |= error.status() == 401;
-            Some(SyncIssue {
-                path: active.as_str().into(),
-                reason: error.to_string(),
-            })
-        } else {
-            issues.next()
-        };
-        report.issues.extend(issues);
-        failure
     }
 }
 
@@ -192,24 +152,6 @@ impl Remote {
         Ok(missing)
     }
 
-    fn target_folders(
-        &self,
-        source: &FolderPath,
-        target: &FolderPath,
-        inventory: &Inventory,
-    ) -> Result<Vec<FolderPath>> {
-        let missing = self.missing_target(target)?;
-        // The destination root itself is created alongside its descendants.
-        let mut folders: Vec<_> = missing.into_iter().skip(1).rev().collect();
-        for path in &inventory.folders {
-            folders.push(rebase(path, source, target)?);
-        }
-        for path in inventory.files.keys() {
-            rebase(path, source, target)?;
-        }
-        Ok(folders)
-    }
-
     /// Recycles the inventoried files sequentially, or deletes a single empty directory.
     /// # Errors
     /// Returns an error if the target is invalid or its inventory cannot be read.
@@ -228,28 +170,56 @@ impl Remote {
 
     fn move_listed(
         &self,
-        path: &FolderPath,
+        change: PathMove,
         item: &Container,
-        destination: FolderPath,
         workspace: Option<&Workspace>,
         report: &mut SyncReport,
+        tree: &mut TreeReport,
     ) -> Result<FileReceipt> {
-        let change = PathMove {
-            from: path.clone(),
-            to: destination,
-        };
         let id = &item.container_id;
-        let moved = self.move_file_existing(id, &change)?;
+        let moved = match self.move_file_existing(id, &change) {
+            Ok(container) => container,
+            Err(
+                error @ (Error::RemoteConflict { .. }
+                | Error::PasswordRejected(_)
+                | Error::Remote { .. }),
+            ) if [400, 401, 403, 404, 409, 413, 422].contains(&error.status()) => {
+                tree.rejected_moves.insert(change.from, change.to);
+                return Err(error);
+            }
+            Err(error) => {
+                let parent = change
+                    .to
+                    .parent()
+                    .ok_or_else(|| invalid("缺少目标上级目录"))?;
+                let source = self.observed_id(&item.folder, &item.name);
+                let target = self.observed_id(&parent, &item.name);
+                let message = format!(
+                    "{error}。移动回执未确认（原 ID {id}）。只读复核：{}：{source}，{}：{target}。请核对后再操作。",
+                    change.from, change.to
+                );
+                tree.uncertain_move = Some(change);
+                return Err(invalid(message));
+            }
+        };
         if let Some(workspace) = workspace {
             match workspace.db.track_for_container(id) {
                 Ok(Some(track)) => {
                     workspace.follow_track(self, &moved, track, report);
                 }
                 Ok(None) => {}
-                Err(error) => report.issue(path.as_str().into(), &error),
+                Err(error) => report.issue(change.from.to_string(), &error),
             }
         }
         Ok(FileReceipt::NewContainerId(moved.container_id))
+    }
+
+    fn observed_id(&self, folder: &FolderPath, name: &FileName) -> String {
+        match self.find_name(folder, name) {
+            Ok(Some(entry)) => entry.container_id.to_string(),
+            Ok(None) => "未查到文件".into(),
+            Err(error) => format!("查询失败：{error}"),
+        }
     }
 
     fn recycle_listed(&self, path: &FolderPath, item: &Container) -> Result<FileReceipt> {
@@ -266,13 +236,9 @@ impl Remote {
         target: Option<&FolderPath>,
         workspace: Option<&Workspace>,
     ) -> Result<(Folder, SyncReport)> {
-        use ConflictReason::{PathChanged, TargetOccupied, VersionChanged};
+        use ConflictReason::{FolderNotEmpty, PathChanged, TargetOccupied, VersionChanged};
 
         let inventory = self.tree_inventory(source)?;
-        let create_folders = target
-            .map(|target| self.target_folders(source, target, &inventory))
-            .transpose()?
-            .unwrap_or_default();
         let mut report = SyncReport::default();
         let mut conflicts = TreeConflicts::default();
         let mut tree = TreeReport {
@@ -280,6 +246,18 @@ impl Remote {
             remaining_folders: inventory.folders.len(),
             ..TreeReport::default()
         };
+        let mut create_folders = Vec::new();
+        if let Some(target) = target {
+            // The destination root itself is created alongside its descendants.
+            create_folders.extend(self.missing_target(target)?.into_iter().skip(1).rev());
+            for path in &inventory.folders {
+                create_folders.push(rebase(path, source, target)?);
+            }
+            for path in inventory.files.keys() {
+                tree.unattempted_moves
+                    .insert(path.clone(), rebase(path, source, target)?);
+            }
+        }
         let mut active = source.clone();
         let result: Result<()> = (|| {
             for path in create_folders {
@@ -295,13 +273,14 @@ impl Remote {
             }
             for (path, item) in inventory.files {
                 active.clone_from(&path);
-                let receipt = match target {
-                    Some(target) => {
-                        let destination =
-                            rebase(&item.folder, source, target)?.child(&item.name)?;
-                        self.move_listed(&path, &item, destination, workspace, &mut report)
-                    }
-                    None => self.recycle_listed(&path, &item),
+                let receipt = if let Some(to) = tree.unattempted_moves.remove(&path) {
+                    let change = PathMove {
+                        from: path.clone(),
+                        to,
+                    };
+                    self.move_listed(change, &item, workspace, &mut report, &mut tree)
+                } else {
+                    self.recycle_listed(&path, &item)
                 };
                 let skip_on = [PathChanged, VersionChanged, TargetOccupied];
                 if let Some(receipt) =
@@ -315,9 +294,29 @@ impl Remote {
                     tree.remaining_files -= 1;
                 }
             }
-            conflicts.clean_directories(self, inventory.folders, &mut tree, &mut active)
+            for path in inventory.folders.into_iter().rev() {
+                if conflicts.keep.contains(&path) {
+                    continue;
+                }
+                active.clone_from(&path);
+                let result = self.delete_empty(&path);
+                if let Some(removed) =
+                    conflicts.confirmed(result, &path, &path, &[FolderNotEmpty])?
+                {
+                    tree.removed_folders.push(removed.folder);
+                    tree.remaining_folders -= 1;
+                }
+            }
+            Ok(())
         })();
-        tree.failure = conflicts.finish(result, &active, &mut report);
+        let mut issues = conflicts.issues.into_iter();
+        tree.failure = if let Err(error) = result {
+            report.issue(active.to_string(), &error);
+            report.issues.pop()
+        } else {
+            issues.next()
+        };
+        report.issues.extend(issues);
         report.tree = Some(tree);
         let folder = target.unwrap_or(source).clone();
         Ok((Folder { folder }, report))

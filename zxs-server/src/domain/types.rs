@@ -104,7 +104,7 @@ impl FolderPath {
         self.0[1..]
             .contains('/')
             .then_some(())
-            .ok_or_else(|| invalid("disk roots are managed by init and sync-disks"))
+            .ok_or_else(|| invalid("disk roots cannot be modified through the API"))
     }
 }
 

@@ -113,10 +113,13 @@ impl Workspace {
             && request.choice != Checkout::Backup
             && let Some(track) = &prior
         {
-            let state = local_state(&self.layout, track)?;
-            let same_restoration = track.restored_from == Some(version.number)
-                && track.snapshot.file_hash() == Some(&version.blake3);
-            if matches!(state, FileState::Modified) && !same_restoration {
+            let state = local_state(&self.layout, track, false)?;
+            let repeat = track.restored_from == Some(version.number)
+                && track
+                    .snapshot
+                    .file_hash()
+                    .is_none_or(|hash| hash == &version.blake3);
+            if matches!(state, FileState::Modified) && !repeat {
                 return Err(Error::CheckoutConflict);
             }
             // A missing file can be explicitly restored. Preserve a deletion made during transfer.

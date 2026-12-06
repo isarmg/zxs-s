@@ -324,6 +324,9 @@ function showPathUpdate(result, isOpen, verb) {
   else {
     const title = failure ? "目录操作未完成" : "服务器已保存，本地镜像有待处理项";
     const details = [...(failure ? [failure] : []), ...issues].map(issue => issue.path + " — " + issue.reason);
+    for (const [label, moves] of [["服务端已拒绝", tree?.rejected_moves], ["尚未尝试", tree?.unattempted_moves]]) {
+      for (const [from, to] of Object.entries(moves ?? {})) details.push(`${label}：${from} → ${to}`);
+    }
     if (tree) details.unshift(message);
     if (isOpen()) dialog(title, details.map(text => create("p", text)), { dismiss: "关闭" });
     else show(tree ? details.join(" ") : title + "。", failure ? "partial" : "success");

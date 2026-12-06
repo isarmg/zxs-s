@@ -526,6 +526,37 @@ class WorkspaceBehavior(ServerCase):
         self.assertFalse(destination["bundle"])
         self.assertEqual((t.b / alias).read_bytes(), stream.getvalue())
 
+    def test_repeating_historical_bundle_checkout_preserves_edits(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        original = bundle_bytes("*.local\n", {"note.txt": b"first"})
+        cid = self.create("/disk1", "project.zip", original)["container"]["container_id"]
+        self.append(cid, 1, bundle_bytes("*.local\n", {"note.txt": b"later"}))
+        restored = self.checkout(cid, t.b, "--version", 1)
+        project = t.b / restored["local"]
+        (project / "private.local").write_bytes(b"private")
+        member = project / "note.txt"
+        stamp = member.stat()
+        os.utime(member, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
+        again = self.checkout(cid, t.b, "--version", 1)
+        self.assertEqual((again["restored_from"], again["backup"]), (1, None))
+        self.assertEqual((project / "private.local").read_bytes(), b"private")
+        aside = member.rename(t.root / "saved-note")
+        self.assertIn("本地内容需要先提交或备份", self.failure(t.b, "checkout", cid, "--version", 1))
+        self.assertFalse(member.exists())
+        aside.rename(member)
+        extra = project / "new.txt"
+        extra.write_bytes(b"extra")
+        self.assertIn("本地内容需要先提交或备份", self.failure(t.b, "checkout", cid, "--version", 1))
+        self.assertEqual(extra.read_bytes(), b"extra")
+        extra.unlink()
+        stamp = member.stat()
+        member.write_bytes(b"draft")
+        os.utime(member, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        self.assertIn("本地内容需要先提交或备份", self.failure(t.b, "checkout", cid, "--version", 1))
+        self.assertEqual(member.read_bytes(), b"draft")
+        self.assertEqual(self.detail(cid)["container"]["latest_version"], 2)
+
     def test_historical_bundle_uses_its_committed_name_for_type_detection(self):
         t = self.zxs
         bundled = bundle_bytes("", {"note.txt": "historical bundle member"})

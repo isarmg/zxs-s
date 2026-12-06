@@ -4,14 +4,14 @@ use crate::domain::{
     Container, DiskName, FileName, FolderPath, Recycled, Result, TxId, Version, VersionNum, invalid,
 };
 
-use super::{DiskKind, RegisteredDisk};
+use super::{DiskKind, OnlineDisk};
 
 #[derive(Clone)]
 pub struct Layout {
     pub data: PathBuf,
     pub recycle: PathBuf,
-    pub data_disks: Vec<RegisteredDisk>,
-    pub recycle_disks: Vec<RegisteredDisk>,
+    pub data_disks: Vec<OnlineDisk>,
+    pub recycle_disks: Vec<OnlineDisk>,
 }
 
 impl Layout {
@@ -38,7 +38,7 @@ impl Layout {
     pub fn is_online(&self, kind: DiskKind, name: &DiskName) -> bool {
         self.online_disk(kind, name).is_some()
     }
-    pub(super) fn online_disk(&self, kind: DiskKind, name: &DiskName) -> Option<&RegisteredDisk> {
+    pub(super) fn online_disk(&self, kind: DiskKind, name: &DiskName) -> Option<&OnlineDisk> {
         let disks = match kind {
             DiskKind::Data => &self.data_disks,
             DiskKind::Recycle => &self.recycle_disks,
@@ -61,7 +61,7 @@ impl Layout {
     pub fn lock(&self) -> PathBuf {
         self.system().join(".lock")
     }
-    pub fn disks(&self) -> impl Iterator<Item = (DiskKind, &RegisteredDisk)> {
+    pub fn disks(&self) -> impl Iterator<Item = (DiskKind, &OnlineDisk)> {
         self.data_disks
             .iter()
             .map(|disk| (DiskKind::Data, disk))

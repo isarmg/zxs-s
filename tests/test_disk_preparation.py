@@ -21,7 +21,7 @@ class DiskPreparation(TestCase):
         self.addCleanup(self.zxs.stop)
         self.zxs.offline("init")
 
-    def test_sync_waits_for_preparation_to_publish_the_disk_identity(self):
+    def test_startup_waits_for_preparation_to_publish_the_disk_identity(self):
         t = self.zxs
         disk = t.data / "projects"
         (disk / "Album").mkdir(parents=True)
@@ -47,7 +47,14 @@ class DiskPreparation(TestCase):
             "originals": ["Album", "notes.txt"], "published": ["Album.zip", "notes.txt"],
             "containers": 2,
         }))
-        self.assertIn("No new disks", t.offline("sync-disks"))
+        verify = t.offline("verify")
+        self.assertIn("Verified 0 versions", verify)
+        self.assertIn("Data disks: disk1, disk2", verify.splitlines())
+        t.start()
+        t.login_session()
+        self.assertEqual(t.http("GET", "/folders?folder=/", 200)[0]["folders"],
+                         [{"folder": "/disk1"}, {"folder": "/disk2"}])
+        t.stop()
         self.assertFalse(marker.exists())
         self.assertTrue(pending.is_file())
         self.assertEqual((system / "originals/notes.txt").read_bytes(), b"text")
@@ -55,9 +62,10 @@ class DiskPreparation(TestCase):
         resumed = json.loads(t.local(PREPARE, ["resume", disk]))
         self.assertEqual(resumed["disk_id"], report["disk_id"])
         marker.chmod(0o444)
-        self.assertIn("Disk registrations updated", t.offline("sync-disks"))
         self.assertEqual(marker.read_bytes(), identity)
-        self.assertIn("Verified 2 versions", t.offline("verify"))
+        verify = t.offline("verify")
+        self.assertIn("Verified 2 versions", verify)
+        self.assertIn("Data disks: disk1, disk2, projects", verify.splitlines())
         t.start()
         t.login_session()
         entries = t.http("GET", "/containers?folder=/projects", 200)[0]["containers"]
@@ -70,7 +78,7 @@ class DiskPreparation(TestCase):
             self.assertEqual(archive.read(".zxsignore"), manifest.encode("utf-8"))
             self.assertEqual(archive.read("photo.jpg"), b"photo")
 
-    def test_sync_disks_skips_a_detached_container_but_rejects_corrupt_disk_identity(self):
+    def test_discovery_skips_unprepared_folders_and_rejects_bad_markers(self):
         t = self.zxs
         ready = t.data / "ready"
         ready.mkdir()
@@ -80,15 +88,26 @@ class DiskPreparation(TestCase):
         broken = t.data / "broken"
         broken.mkdir()
         t.prepare_disk(broken, "data")
-        with (broken / ".zxs/disk.toml").open("ab") as marker:
-            marker.write(b"unexpected_disk_field = true\n")
+        marker = broken / ".zxs/disk.toml"
+        valid = marker.read_bytes()
+        duplicate = (t.data / "disk1/.zxs/disk.toml").read_bytes()
         config = t.data / ".zxs/config.toml"
         original_config = config.read_bytes()
-        failed = run([SERVER, "--data-dir", t.data, "sync-disks"], env=t.env,
-                     capture_output=True, text=True, timeout=60)
-        self.assertEqual(failed.returncode, 1, failed.stdout)
-        self.assertIn("unexpected_disk_field", failed.stderr)
-        self.assertEqual(config.read_bytes(), original_config)
+        for invalid, diagnostic in ((valid + b"unexpected_disk_field = true\n", "unexpected_disk_field"),
+                                    (valid.replace(b'kind = "data"', b'kind = "recycle"'), "invalid disk purpose"),
+                                    (duplicate, "duplicate disk ID")):
+            with self.subTest(diagnostic=diagnostic):
+                marker.write_bytes(invalid)
+                failed = run([SERVER, "--data-dir", t.data, "verify"], env=t.env,
+                             capture_output=True, text=True, timeout=60)
+                self.assertEqual(failed.returncode, 1, failed.stdout)
+                self.assertRegex(failed.stderr, diagnostic)
+                try:
+                    with self.assertRaisesRegex(AssertionError, diagnostic):
+                        t.start()
+                finally:
+                    t.stop()
+                self.assertEqual(config.read_bytes(), original_config)
         broken.rename(t.root / "broken")
 
         detached = t.root / "detached"
@@ -99,8 +118,9 @@ class DiskPreparation(TestCase):
         (detached / "notes.txt").rename(loose)
         self.assertTrue((loose / ".zxs").is_file())
 
-        self.assertIn("Disk registrations updated", t.offline("sync-disks"))
-        self.assertIn("Verified 1 versions", t.offline("verify"))
+        verified = t.offline("verify")
+        self.assertIn("Verified 1 versions", verified)
+        self.assertIn("Data disks: disk1, disk2, ready", verified.splitlines())
         self.assertEqual((loose / "v000001/notes.txt").read_bytes(), b"detached data")
         t.start()
         t.login_session()
@@ -111,48 +131,62 @@ class DiskPreparation(TestCase):
         payload = t.http("GET", f"/containers/{entries[0]['container_id']}/versions/1/payload", 200)[0]
         self.assertEqual(payload, b"ready data")
 
-    def test_sync_disks_uses_one_final_inventory_when_a_disk_leaves_and_another_arrives(self):
+    def test_restart_discovers_a_replacement_at_the_same_mount_name(self):
         t = self.zxs
         t.start()
         t.login_session()
         saved, _ = t.http("POST", "/containers", 201, b"kept",
                           upload_headers({"folder": "/disk1", "name": "kept.txt"}))
+        replaced, _ = t.http("POST", "/containers", 201, b"old disk",
+                             upload_headers({"folder": "/disk2", "name": "before.txt"}))
         t.stop()
         cfg = t.data / ".zxs/config.toml"
         previous_config = cfg.read_bytes()
         index = t.data / ".zxs/index.sqlite"
         self.assertFalse(index.exists())
-        (t.data / "disk2").rename(t.root / "detached")
-        ready = t.data / "ready"
+        ready = t.data / "disk2"
+        detached = ready.rename(t.root / "detached")
+        old_disk_id = (detached / ".zxs/disk.toml").read_bytes()
         ready.mkdir()
         (ready / "incoming.txt").write_bytes(b"incoming")
         t.local(PREPARE, ["prepare", ready])
+        self.assertNotEqual((ready / ".zxs/disk.toml").read_bytes(), old_disk_id)
         version = ready / "incoming.txt/v000001"
         hidden = version.rename(t.root / "missing-version")
-        t.local(SERVER, ["--data-dir", t.data, "sync-disks"], expected=1)
-        self.assertEqual(cfg.read_bytes(), previous_config)
-        self.assertFalse(index.exists())
-        hidden.rename(version)
+        try:
+            t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
+            with self.assertRaisesRegex(AssertionError, "server did not start"):
+                t.start()
+            self.assertEqual(cfg.read_bytes(), previous_config)
+            self.assertFalse(index.exists())
+        finally:
+            t.stop()
+            hidden.rename(version)
 
         if tracing_available():
-            trace = t.root / "sync-disks.trace"
+            trace = t.root / "verify.trace"
             result = t.local("strace", ["-f", "-s", "1024", "-e", "trace=openat", "-o", trace,
-                                        SERVER, "--data-dir", t.data, "sync-disks"])
+                                        SERVER, "--data-dir", t.data, "verify"])
             metadata = t.path(saved["container"]) / "v000001/.zxs"
             self.assertEqual(trace.read_text().count(f'"{metadata}"'), 1)
         else:
-            result = t.offline("sync-disks")
-        self.assertIn("Disk registrations updated", result)
+            result = t.offline("verify")
+        self.assertIn("Verified 2 versions", result)
+        self.assertIn("Data disks: disk1, disk2", result.splitlines())
         t.start()
         t.login_session()
         folders = t.http("GET", "/folders?folder=/", 200)[0]["folders"]
-        self.assertEqual({row["folder"] for row in folders}, {"/disk1", "/ready"})
+        self.assertEqual({row["folder"] for row in folders}, {"/disk1", "/disk2"})
         self.assertEqual(t.http("GET", "/containers?folder=/disk1", 200)[0]["containers"], [saved["container"]])
-        incoming, = t.http("GET", "/containers?folder=/ready", 200)[0]["containers"]
+        incoming, = t.http("GET", "/containers?folder=/disk2", 200)[0]["containers"]
+        old_id = replaced["container"]["container_id"]
+        t.http("GET", f"/containers/{old_id}", 404)
+        self.assertEqual((detached / "before.txt/v000001/before.txt").read_bytes(), b"old disk")
         self.assertEqual(t.http("GET", f"/containers/{incoming['container_id']}/versions/1/payload", 200)[0],
                          b"incoming")
+        self.assertEqual(cfg.read_bytes(), previous_config)
 
-    def test_sync_disks_registers_a_new_disk_and_cleans_only_online_staging(self):
+    def test_startup_discovers_new_disks_and_cleans_only_online_staging(self):
         t = self.zxs
         added = t.data / "incoming"
         added.mkdir()
@@ -164,7 +198,7 @@ class DiskPreparation(TestCase):
         (pending / "unpublished.txt").write_bytes(b"unfinished")
         detached = disk.rename(t.root / "detached")
 
-        self.assertIn("Disk registrations updated", t.offline("sync-disks"))
+        self.assertIn("Data disks: disk1, incoming", t.offline("verify").splitlines())
         self.assertEqual((detached / staged / "unpublished.txt").read_bytes(), b"unfinished")
         t.start()
         t.login_session()
@@ -173,12 +207,28 @@ class DiskPreparation(TestCase):
 
         t.stop()
         detached.rename(disk)
-        self.assertIn("No new disks to register", t.offline("sync-disks"))
-        self.assertFalse(pending.exists())
+        self.assertIn("Data disks: disk1, disk2, incoming", t.offline("verify").splitlines())
+        self.assertTrue(pending.exists())
         t.start()
         t.login_session()
+        self.assertFalse(pending.exists())
         folders = t.http("GET", "/folders?folder=/", 200)[0]["folders"]
         self.assertEqual({row["folder"] for row in folders}, {"/disk1", "/disk2", "/incoming"})
+
+    def test_server_and_verify_can_start_with_no_discovered_disks(self):
+        t = self.zxs
+        for parent in (t.data, t.recycle):
+            for disk in list(parent.iterdir()):
+                if disk.name != ".zxs":
+                    disk.rename(t.root / f"detached-{disk.name}")
+        verify = t.offline("verify")
+        self.assertIn("Data disks: (none)", verify.splitlines())
+        self.assertIn("Recycle disks: (none)", verify.splitlines())
+        self.assertIn("Verified 0 versions", verify)
+        t.start()
+        t.login_session()
+        self.assertEqual(t.http("GET", "/folders?folder=/", 200)[0]["folders"], [])
+        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
 
     def test_manifest_named_directory_can_be_searched_and_committed_from_its_parent(self):
         t = self.zxs
@@ -189,7 +239,6 @@ class DiskPreparation(TestCase):
         source.mkdir(parents=True)
         (source / "original.txt").write_bytes(b"original")
         t.local(PREPARE, ["prepare", disk])
-        t.offline("sync-disks")
         t.start()
         t.login_session()
         t.cli(t.a, "login", t.endpoint)
@@ -431,7 +480,6 @@ class DiskPreparation(TestCase):
         prefix = f"/{mount}/{parent}/"
         (t.data / mount).mkdir()
         t.prepare_disk(t.data / mount, "data")
-        t.offline("sync-disks")
         t.start()
         t.login_session()
         t.cli(t.a, "login", t.endpoint)

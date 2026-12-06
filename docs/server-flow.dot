@@ -5,7 +5,7 @@ digraph zxs_server {
           fontname="Noto Sans CJK SC", fontsize=12, margin=".18,.11"];
     edge [color="#50677a", arrowsize=.7, fontname="Noto Sans CJK SC", fontsize=10];
     boot [shape=oval, label="启动服务"];
-    bind [label="取得库根进程排他锁\n核对已登记盘身份，跳过离线盘\n锁定在线数据盘的身份文件"];
+    bind [label="取得库根进程排他锁\n扫描两个根目录的一级子目录\n按 .zxs/disk.toml 发现在线盘\n核对盘类型和 ID，锁定在线数据盘"];
     recovery [fillcolor="#fff1df", label="同步所有在线盘的文件系统\n扫描正式容器和回收目录\n按版本编号升序建立内存 SQLite 索引"];
     ready [shape=diamond, label="同步和扫描成功？"];
     blocked [shape=oval, label="报告错误并保留暂存"];
@@ -33,6 +33,7 @@ digraph zxs_server {
     ok [shape=oval, label="返回操作回执"];
 
     boot -> bind -> recovery -> ready;
+    bind -> blocked [label="盘标记异常"];
     ready -> blocked [label="否"];
     ready -> clean [label="是"];
     clean -> start -> session;

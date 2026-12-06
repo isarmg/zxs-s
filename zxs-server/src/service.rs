@@ -51,17 +51,6 @@ pub struct State {
     _disk_lock: File,
 }
 
-pub fn sync_disks(mut store: Store, mut config: Config, _lock: File) -> Result<bool> {
-    let added = store.extend_registrations(&mut config)?;
-    store.bind_online(&config)?;
-    let _data_disk_locks = store.lock_data_disks()?;
-    load_index(&store)?;
-    if added {
-        store.save_config(&config)?;
-    }
-    Ok(added)
-}
-
 impl State {
     pub fn open(store: Store, config: Config, lock: File) -> Result<Self> {
         let data_disk_locks = store.lock_data_disks()?;
@@ -239,7 +228,7 @@ mod tests {
 
     use crate::test_support::{TestDir, prepare_disk};
 
-    use super::{Error, FolderPath, Result, load_index, sync_disks};
+    use super::{Error, FolderPath, Result, load_index};
 
     #[test]
     fn history_preparation_preserves_path_version_and_missing_errors() -> Result<()> {
@@ -313,26 +302,25 @@ mod tests {
     }
 
     #[test]
-    fn syncing_disks_validates_new_content_before_saving_registrations() -> Result<()> {
+    fn startup_validates_newly_discovered_content_without_changing_config() -> Result<()> {
         let root = TestDir::create()?;
         let mut store = root.store()?;
         let config = TestDir::config(&store);
         store.save_config(&config)?;
+        let saved = fs::read(store.paths.config())?;
 
         let added = FolderPath::parse("/disk2/added")?;
         prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
         let path = store.paths.folder(&added);
         fs::write(&path, b"unexpected file")?;
-        assert!(sync_disks(store.clone(), config.clone(), store.lock()?).is_err());
-        assert_eq!(store.config()?.data_disks, config.data_disks);
+        store.discover_disks()?;
+        assert!(load_index(&store).is_err());
+        assert_eq!(fs::read(store.paths.config())?, saved);
 
         fs::remove_file(&path)?;
         fs::create_dir(&path)?;
-        assert!(sync_disks(store.clone(), config, store.lock()?)?);
-        let saved = store.config()?;
-        assert_eq!(saved.data_disks[1].name.as_str(), "disk2");
-        store.bind_online(&saved)?;
         assert!(load_index(&store)?.has_folder(&added)?);
+        assert_eq!(fs::read(store.paths.config())?, saved);
         Ok(())
     }
 }

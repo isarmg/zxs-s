@@ -575,7 +575,7 @@ fn ignored_bundle_files_do_not_prevent_moving_the_directory() -> Result<()> {
     fs::write(&member, b"changed")?;
     file.set_modified(modified)?;
     assert!(matches!(
-        super::inspect::local_state(&workspace.layout, &track)?,
+        super::inspect::local_state(&workspace.layout, &track, false)?,
         FileState::Clean
     ));
     assert!(workspace.relocate(&mut track, &target).is_err());

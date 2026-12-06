@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import tomllib
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlencode
@@ -72,9 +73,10 @@ class Test:
         out = self.local(PREPARE, ["init-library", *roots, *args])
         assert "Storage initialized" in out
         config = self.data / ".zxs/config.toml"
-        fresh = config.read_text()
-        assert 'listen = "0.0.0.0:7738"' in fresh
-        assert "layout =" not in fresh
+        fresh = tomllib.loads(config.read_text())
+        assert set(fresh) == {"listen", "recycle_dir", "password_hash"}
+        assert fresh["listen"] == "0.0.0.0:7738"
+        assert fresh["recycle_dir"] == str(self.recycle.resolve())
         assert stat.S_IMODE(config.stat().st_mode) == 0o600
         assert 'kind = "data"' in (self.data / "disk1/.zxs/disk.toml").read_text()
         assert 'kind = "recycle"' in (self.recycle / "rec1/.zxs/disk.toml").read_text()
@@ -963,7 +965,7 @@ def concurrent_uploads(t):
     assert [version["version"] for version in detail["versions"]] == [1, 2]
 
 
-def disk_registration_and_version_history(t):
+def disk_discovery_and_version_history(t):
     source = t.a / "allocation.txt"
     source.write_text("published once")
     result = t.cli(t.a, "commit", source, "--folder", "/disk1")["data"]
@@ -971,6 +973,7 @@ def disk_registration_and_version_history(t):
     disk = t.path(result["container"]) / ".zxs"
     saved = json.loads(disk.read_bytes())
     config_path = t.data / ".zxs/config.toml"
+    config = config_path.read_bytes()
     serve = ["serve", "--data-dir", t.data, "--listen", f"127.0.0.1:{t.port}"]
     t.stop()
     marker = t.recycle / "rec1/.zxs/disk.toml"
@@ -980,7 +983,9 @@ def disk_registration_and_version_history(t):
     t.login_session()
     assert t.http("GET", f"/containers/{cid}", 200)[0]["container"]["latest_version"] == 1
     t.stop()
-    assert "Verified" in t.offline("verify")
+    verify = t.offline("verify")
+    assert "Verified " in verify
+    assert "Recycle disks: rec2" in verify.splitlines()
     hidden.rename(marker)
 
     second_marker = t.data / "disk2/.zxs/disk.toml"
@@ -992,8 +997,11 @@ def disk_registration_and_version_history(t):
     (t.recycle / "rec3").mkdir()
     t.local(PREPARE, ["prepare", t.data / "disk3"])
     t.prepare_disk(t.recycle / "rec3", "recycle")
-    assert "Disk registrations updated" in t.offline("sync-disks")
-    assert "layout =" not in config_path.read_text()
+    verify = t.offline("verify")
+    assert "Verified " in verify
+    assert "Data disks: disk1, disk2, disk3" in verify.splitlines()
+    assert "Recycle disks: rec1, rec2, rec3" in verify.splitlines()
+    assert config_path.read_bytes() == config
     assert 'kind = "data"' in (t.data / "disk3/.zxs/disk.toml").read_text()
     assert 'kind = "recycle"' in (t.recycle / "rec3/.zxs/disk.toml").read_text()
 
@@ -1199,7 +1207,7 @@ def main():
             folder_lifecycle(t)
             workspace_lifecycle(t)
             concurrent_uploads(t)
-            disk_registration_and_version_history(t)
+            disk_discovery_and_version_history(t)
             guarded_local_changes(t)
             requested_page_sizes_and_tags(t)
             passwords_follow_the_metadata_contract(t)

@@ -14,7 +14,7 @@ impl Remote {
         {
             return Ok(());
         }
-        Err(invalid(format!("服务器没有登记数据盘 {disk}")))
+        Err(invalid(format!("服务器未发现在线数据盘 {disk}")))
     }
 
     fn container_pages(&self, filter: Filter) -> impl Iterator<Item = Result<Vec<Container>>> {

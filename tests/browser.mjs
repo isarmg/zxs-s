@@ -3857,7 +3857,7 @@ test("a rejected workspace sync reconnects without blocking local search", { tim
   await row("资料").click();
   const sessions = requests("session").length;
   await button("同步已追踪").click();
-  await page.getByText("没有需要同步的项目。", { exact: true }).waitFor();
+  await page.getByText("1 项版本相同（按大小和修改时间快检，未校验正文）。", { exact: true }).waitFor();
   assert.equal(requests("session").length, sessions);
 
   const password = "different-fixture-password";
@@ -4227,7 +4227,7 @@ test("a partial workspace sync reports completed files and leaves local search a
   assert.equal(requests("sync").length, 1);
   await reconnectForSync(page, endpoint, password);
   await button("同步已追踪").click();
-  await page.getByText("已同步 1 项到本地工作区。", { exact: true }).waitFor();
+  await page.getByText("已同步 1 项到本地工作区，1 项版本相同（按大小和修改时间快检，未校验正文）。", { exact: true }).waitFor();
   assert.equal(requests("sync").length, 2);
   assert.equal(downloads, 3);
   for (const name of names) assert.equal(await readFile(join(mirror, folder, name), "utf8"), "v2 " + name);
@@ -5407,7 +5407,7 @@ async function checkDirectorySyncPageFailure(t, changePassword) {
   await button("文件").click();
   await openScope();
   await button("同步此目录").click();
-  await page.getByText("已同步 1 项到本地工作区。", { exact: true }).waitFor();
+  await page.getByText("已同步 1 项到本地工作区，1 项版本相同（按大小和修改时间快检，未校验正文）。", { exact: true }).waitFor();
   assert.equal(payloads.length, 2);
   assert.notEqual(payloads[0], payloads[1]);
   assert.equal(await readFile(join(mirror, path), "utf8"), "first page contents");

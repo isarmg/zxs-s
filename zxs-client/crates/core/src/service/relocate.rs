@@ -1,6 +1,4 @@
-use super::{
-    Container, Error, FileState, LocalPath, Result, Track, Workspace, inspect::verified_state,
-};
+use super::{Container, Error, FileState, LocalPath, Result, Track, Workspace, local_state};
 use crate::store::layout::{kind, move_new, preflight_creation};
 
 impl Workspace {
@@ -27,7 +25,7 @@ impl Workspace {
             )));
         }
         preflight_creation(&destination)?;
-        require_move_clean(&verified_state(&self.layout, track)?)?;
+        require_move_clean(&local_state(&self.layout, track, true)?)?;
         let source = self.layout.path(&track.path)?;
         move_new(&source, &destination)?;
         let old = std::mem::replace(&mut track.path, target.clone());

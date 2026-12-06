@@ -330,7 +330,7 @@ fn cross_disk_move_rejects_a_corrupt_historical_payload_in_the_staged_copy() -> 
     let dir = TestDir::create()?;
     let mut store = dir.store()?;
     prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
-    store.paths.data_disks = store.register_disks(DiskKind::Data, &[])?;
+    store.discover_disks()?;
     store.prepare()?;
     let source = c(1, "/disk1", "notes.txt")?;
     let target = c(2, "/disk2", "notes.txt")?;
@@ -373,7 +373,7 @@ fn cross_disk_move_publishes_target_before_detaching_and_crash_keeps_both() -> R
     let r = TestDir::create()?;
     let mut store = r.store()?;
     prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
-    store.paths.data_disks = store.register_disks(DiskKind::Data, &[])?;
+    store.discover_disks()?;
     store.prepare()?;
     let source = c(1, "/disk1/original", "name.txt")?;
     let target = c(2, "/disk2/archive", "copy.txt")?;
@@ -424,9 +424,8 @@ fn restart_indexes_online_disks_and_cleans_staging_after_reconnect() -> Result<(
     let mut store = root.store()?;
     let disk2 = store.paths.data.join("disk2");
     prepare_disk(&disk2, "data", 3)?;
-    store.paths.data_disks = store.register_disks(DiskKind::Data, &[])?;
+    store.discover_disks()?;
     store.prepare()?;
-    let cfg = config(&store);
     let available = c(3, "/disk1", "available.txt")?;
     let unavailable = c(4, "/disk2", "unavailable.txt")?;
     fixture(&store, &available, 1)?;
@@ -439,7 +438,7 @@ fn restart_indexes_online_disks_and_cleans_staging_after_reconnect() -> Result<(
     fs::write(&evidence, b"unpublished bytes")?;
     let disconnected = root.0.join("disconnected");
     fs::rename(&disk2, &disconnected)?;
-    store.bind_online(&cfg)?;
+    store.discover_disks()?;
     let state = boot(&store)?;
     assert_eq!(state.detail(&available.id)?.versions.len(), 1);
     assert!(matches!(
@@ -451,7 +450,7 @@ fn restart_indexes_online_disks_and_cleans_staging_after_reconnect() -> Result<(
     drop(state);
 
     fs::rename(disconnected, disk2)?;
-    store.bind_online(&cfg)?;
+    store.discover_disks()?;
     let state = boot(&store)?;
     assert_eq!(state.detail(&available.id)?.versions.len(), 1);
     assert_eq!(state.detail(&unavailable.id)?.versions.len(), 2);
@@ -464,7 +463,7 @@ fn restart_indexes_a_published_folder_and_preserves_an_independent_commit() -> R
     let root = TestDir::create()?;
     let mut store = root.store()?;
     prepare_disk(&store.paths.data.join("disk2"), "data", 3)?;
-    store.paths.data_disks = store.register_disks(DiskKind::Data, &[])?;
+    store.discover_disks()?;
     let state = boot(&store)?;
     let pending = FolderPath::parse("/disk2/published-before-index")?;
     let change = Change::CreateFolder {

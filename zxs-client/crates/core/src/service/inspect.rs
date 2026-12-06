@@ -85,12 +85,12 @@ pub(super) fn status(
     Ok((statuses, links, warnings))
 }
 
-pub(super) fn local_state(layout: &Layout, track: &Track) -> Result<FileState> {
-    inspect_track(layout, track, false, false).map(|(state, _)| state)
-}
-
-pub(super) fn verified_state(layout: &Layout, track: &Track) -> Result<FileState> {
-    inspect_track(layout, track, false, true).map(|(state, _)| state)
+pub(super) fn local_state(
+    layout: &Layout,
+    track: &Track,
+    verify_contents: bool,
+) -> Result<FileState> {
+    inspect_track(layout, track, false, verify_contents).map(|(state, _)| state)
 }
 
 fn inspect_track(

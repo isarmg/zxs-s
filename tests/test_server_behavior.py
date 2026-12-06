@@ -18,7 +18,7 @@ from smoke import EMPTY_HASH, PASSWORD, PREPARE, SERVER, context_connection, upl
 
 
 class ServerBehavior(ServerCase):
-    def test_cross_disk_container_move_distinguishes_registered_names_that_differ_only_in_case(self):
+    def test_cross_disk_container_move_distinguishes_discovered_names_that_differ_only_in_case(self):
         t = self.zxs
         other = t.data / "DISK1"
         if other.exists():
@@ -26,7 +26,6 @@ class ServerBehavior(ServerCase):
         t.stop()
         other.mkdir()
         t.prepare_disk(other, "data")
-        t.offline("sync-disks")
         t.start()
         t.login_session()
         old = self.create("/disk1/folder", "original.txt", b"body")["container"]["container_id"]
@@ -1620,9 +1619,7 @@ class ServerBehavior(ServerCase):
         first = self.create("/disk1/docs", "retained.txt", b"version one")
         cid = first["container"]["container_id"]
         last = self.append(cid, 1, b"version two")["version"]
-        for command in ("verify", "sync-disks"):
-            with self.subTest(command=command):
-                t.local(SERVER, ["--data-dir", t.data, command], expected=1)
+        t.local(SERVER, ["--data-dir", t.data, "verify"], expected=1)
 
         blocked = subprocess.run(
             [PREPARE, *t.prune_args(disk, relative, 2)],

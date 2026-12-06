@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::{DiskKind, Layout, RegisteredDisk};
+use super::{DiskKind, Layout};
 use crate::domain::{
     Container, ContainerMeta, Detail, DiskName, Error, METADATA_LIMIT, Result, TxId, Version,
     VersionNum, invalid,
@@ -19,8 +19,6 @@ pub struct Config {
     pub listen: SocketAddr,
     pub recycle_dir: PathBuf,
     pub password_hash: String,
-    pub data_disks: Vec<RegisteredDisk>,
-    pub recycle_disks: Vec<RegisteredDisk>,
 }
 
 #[derive(Clone)]

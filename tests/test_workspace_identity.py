@@ -11,6 +11,33 @@ from workspace_selection import ui
 
 
 class WorkspaceIdentity(ServerCase):
+    def test_sync_distinguishes_quick_checks_from_verified_local_contents(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        disk = t.b / "disk1"
+        bundle = disk / "project.zip"
+        bundle.mkdir()
+        (bundle / ".zxsignore").write_text("")
+        member = bundle / "notes.txt"
+        plain = disk / "draft.txt"
+        clean = disk / "untouched.txt"
+        for file in (member, plain, clean):
+            file.write_bytes(b"first")
+        for path in (bundle, plain, clean):
+            t.cli(t.b, "commit", path)
+        for file in (member, plain):
+            stamp = file.stat()
+            file.write_bytes(b"other")
+            os.utime(file, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+        for scope in ((), ("--folder", "/disk1")):
+            for flags, counts in (((), (False, 3, 0)), (("--verify",), (True, 1, 2))):
+                with self.subTest(scope=scope, flags=flags):
+                    report = t.cli(t.b, "sync", *scope, *flags)
+                    self.assertEqual((report["current_verified"], report["current"], report["local_changes"]), counts)
+                    self.assertEqual((report["updated"], report["issues"]), (0, []))
+        self.assertEqual((member.read_bytes(), plain.read_bytes()), (b"other", b"other"))
+
     def test_local_case_rename_keeps_old_and_new_local_paths_independent(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

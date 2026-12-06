@@ -1,4 +1,4 @@
-"""Regressions for workspace data integrity, disk registration and HTTP origins."""
+"""Regressions for workspace data integrity, disk discovery and HTTP origins."""
 
 import json
 import os
@@ -17,7 +17,7 @@ from smoke import CLIENT, PREPARE, SERVER, Test, context_connection, open_databa
 from workspace_selection import ui
 
 
-def registration(t):
+def disk_discovery(t):
     arguments = ["--data-dir", t.data, "--recycle-dir", t.recycle]
     init = ["init-library", *arguments]
     config = t.data / ".zxs/config.toml"
@@ -31,6 +31,13 @@ def registration(t):
     t.local(PREPARE, init, expected=1)
     assert not config.exists()
     marker.write_text(original)
+
+    recycle_marker = t.recycle / "rec1/.zxs/disk.toml"
+    recycle_identity = recycle_marker.read_text()
+    recycle_marker.write_text(original.replace('kind = "data"', 'kind = "recycle"'))
+    t.local(PREPARE, init, expected=1)
+    assert not config.exists()
+    recycle_marker.write_text(recycle_identity)
 
     pending = marker.parent / "prepare/pending.json"
     pending.parent.mkdir(exist_ok=True)
@@ -56,6 +63,7 @@ def registration(t):
     pending.unlink()
     assert not temporary.exists()
     previous = config.read_bytes()
+    assert set(tomllib.loads(previous.decode())) == {"listen", "recycle_dir", "password_hash"}
     permissions = config.stat()
     assert stat.S_IMODE(permissions.st_mode) == 0o600
     assert not (t.data / "disk1/.zxs/staging").exists()
@@ -74,13 +82,15 @@ def registration(t):
     assert unexpected.read_bytes() == b"storage has an unexpected entry"
     unexpected.unlink()
     assert not list((t.data / ".zxs").glob("index.sqlite*"))
-    bad = t.data / "disk3"
-    bad.mkdir()
-    (bad / unexpected.name).touch()
-    assert "No new disks" in t.offline("sync-disks")
-    assert not (bad / ".zxs").exists()
+    unprepared = t.data / "disk3"
+    unprepared.mkdir()
+    loose = unprepared / unexpected.name
+    loose.write_bytes(b"unprepared disk")
+    verify = t.offline("verify")
+    assert "Verified 0 versions" in verify
+    assert "Data disks: disk1, disk2" in verify.splitlines()
+    assert not (unprepared / ".zxs").exists()
     assert config.read_bytes() == previous
-    bad.rename(t.root / bad.name)
     t.start()
     try:
         t.login_session()
@@ -95,23 +105,27 @@ def registration(t):
         archived = t.http("DELETE", f"/containers/{expired['container_id']}", 200)[0]
     finally:
         t.stop()
-    previous = config.read_bytes()
-    assert "No new disks" in t.offline("sync-disks")
+    assert "Verified 2 versions" in t.offline("verify")
     assert config.read_bytes() == previous
     assert not list((t.data / ".zxs").glob("index.sqlite*"))
+    assert loose.read_bytes() == b"unprepared disk"
 
-    (t.data / "disk3").mkdir()
-    t.prepare_disk(t.data / "disk3", "data")
+    loose.unlink()
+    t.prepare_disk(unprepared, "data")
     hidden = t.root / "hidden"
     for path in (t.path(live) / "v000001/live.txt",
                  t.archived(archived) / "archived.txt/v000001/archived.txt"):
         path.rename(hidden)
-        t.local(SERVER, [*arguments, "sync-disks"], expected=1)
-        assert config.read_bytes() == previous
-        assert not list((t.data / ".zxs").glob("index.sqlite*"))
-        hidden.rename(path)
-    assert "Disk registrations updated" in t.offline("sync-disks")
-    assert "Verified 2 versions" in t.offline("verify")
+        try:
+            t.local(SERVER, [*arguments, "verify"], expected=1)
+            assert config.read_bytes() == previous
+            assert not list((t.data / ".zxs").glob("index.sqlite*"))
+        finally:
+            hidden.rename(path)
+    verified = t.offline("verify")
+    assert "Verified 2 versions" in verified
+    assert "Data disks: disk1, disk2, disk3" in verified.splitlines()
+    assert config.read_bytes() == previous
 
 
 def ignored_and_recycled(t):
@@ -627,7 +641,7 @@ def append_during_recycle(t):
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="zxs-regressions-") as root:
         t = Test(Path(root), Path(root) / "recycle")
-        registration(t)
+        disk_discovery(t)
         t.start()
         try:
             t.cli(t.a, "login", t.endpoint)

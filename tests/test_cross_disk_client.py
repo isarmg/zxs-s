@@ -308,6 +308,50 @@ class CrossDiskClient(ServerCase):
                     for item in tree["files"]:
                         self.assertEqual(archived[item["recycle_id"]], item["container_id"])
 
+    def test_tree_move_keeps_lost_receipt_uncertain_after_read_only_path_checks(self):
+        t = self.zxs
+        source, target = "/disk1/Tree", "/disk2/Archive"
+        ids = {name: self.create(source, name, b"same")["container"]["container_id"] for name in "abcd"}
+        attempts, observations, unrelated = [], [], []
+
+        def during_move(request, response, content):
+            path = urlsplit(request.path)
+            if request.command == "GET" and path.path == "/containers" and unrelated:
+                observations.append(parse_qs(path.query))
+            if request.command != "POST" or not path.path.endswith("/move"):
+                return True
+            cid = path.path.split("/")[2]
+            attempts.append((cid, response.status))
+            if cid == ids["a"]:
+                t.http("POST", f"/containers/{ids['b']}/move", 200, {"from": source + "/b", "to": source + "/renamed"})
+            if cid == ids["c"]:
+                saved = json.loads(content)["container_id"]
+                t.http("POST", f"/containers/{saved}/move", 200, {"from": target + "/c", "to": target + "/kept"})
+                unrelated.append(self.create(target, "c", b"same")["container"]["container_id"])
+                return False
+            return True
+
+        with proxy_requests(t.port, during_move) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            local = t.b / t.cli(t.b, "checkout", ids["c"])["local"]
+            tree = t.cli(t.b, "mv-folder", source, target, expected=1)["tree"]
+        self.assertEqual(attempts, [(ids["a"], 200), (ids["b"], 409), (ids["c"], 200)])
+        confirmed, = tree["files"]
+        self.assertEqual((confirmed["path"], confirmed["container_id"]), (source + "/a", ids["a"]))
+        self.assertEqual(self.detail(confirmed["new_container_id"])["container"]["folder"], target)
+        self.assertEqual(tree["rejected_moves"], {source + "/b": target + "/b"})
+        self.assertEqual(tree["unattempted_moves"], {source + "/d": target + "/d"})
+        self.assertEqual(tree["uncertain_move"], {"from": source + "/c", "to": target + "/c"})
+        self.assertEqual([(q["folder"], q["q"]) for q in observations], [([source], ["c"]), ([target], ["c"])])
+        self.assertIn(ids["c"], tree["failure"]["reason"])
+        self.assertIn(unrelated[0], tree["failure"]["reason"])
+        self.assertIn("未查到文件", tree["failure"]["reason"])
+        self.assertEqual(tree["removed_folders"], [])
+        self.assertEqual(local.read_bytes(), b"same")
+        with open_database(t.b / ".zxs/workspace.sqlite") as db:
+            self.assertEqual(db.execute("SELECT json_extract(data, '$.container_id') FROM tracks").fetchall(),
+                             [(ids["c"],)])
+
     def test_recursive_recycle_keeps_an_unlisted_file_and_reports_empty_cleanup_failure(self):
         t = self.zxs
         source = "/disk1/Stage"
