@@ -3,14 +3,14 @@ mod build;
 #[cfg(feature = "full")]
 mod bundle;
 mod disk;
-#[cfg(all(feature = "full", target_os = "linux"))]
+#[cfg(feature = "full")]
 mod disk_marker;
 #[cfg(all(feature = "full", target_os = "linux"))]
 mod library;
 #[cfg(feature = "full")]
 mod metadata;
 mod paths;
-#[cfg(all(feature = "full", target_os = "linux"))]
+#[cfg(feature = "full")]
 mod prune;
 #[cfg(feature = "full")]
 mod web;
@@ -88,7 +88,7 @@ enum Command {
     /// 完成已写入切换记录的磁盘准备。
     Resume { disk: PathBuf },
     /// 服务停止时移除指定容器中早于保留版本的历史。
-    #[cfg(all(feature = "full", target_os = "linux"))]
+    #[cfg(feature = "full")]
     Prune {
         /// 已准备的数据盘根目录。
         disk: PathBuf,
@@ -130,7 +130,7 @@ fn run(command: Command) -> Result<()> {
             bundle,
         } => serde_json::to_string_pretty(&disk::prepare(&disk, mount_name.as_deref(), &bundle)?)?,
         Command::Resume { disk } => serde_json::to_string_pretty(&disk::resume(&disk)?)?,
-        #[cfg(all(feature = "full", target_os = "linux"))]
+        #[cfg(feature = "full")]
         Command::Prune {
             disk,
             container,

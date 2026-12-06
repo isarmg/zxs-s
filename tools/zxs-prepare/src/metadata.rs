@@ -21,7 +21,6 @@ pub struct VersionMeta {
     pub blake3: String,
 }
 
-#[cfg(target_os = "linux")]
 pub fn is_hex(value: &str, length: usize) -> bool {
     value.len() == length
         && value

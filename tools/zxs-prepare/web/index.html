@@ -68,11 +68,11 @@
         <button id="prepare" class="primary" type="button">准备磁盘</button>
       </aside>
     </div>
-    <details id="prune-panel" class="panel location" hidden>
+    <details id="prune-panel" class="panel location">
       <summary>离线裁剪历史版本</summary>
       <p class="muted">如该盘正在使用，请先停止服务端。读取盘上的版本后选择保留范围。</p>
       <form id="history-form" class="prune-form">
-        <label>数据盘目录 <input name="disk" type="text" required placeholder="/mnt/disk1" spellcheck="false"></label>
+        <label>数据盘目录 <input name="disk" type="text" required spellcheck="false"></label>
         <label>盘内容器路径 <input name="container" type="text" required placeholder="文档/文件.txt" spellcheck="false"></label>
         <button type="submit">读取版本</button>
       </form>

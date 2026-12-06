@@ -1,5 +1,6 @@
-"""Check native disk preparation without a Linux server or platform-specific tools."""
+"""Check native disk preparation and history pruning without a server."""
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -9,13 +10,115 @@ import tomllib
 from zipfile import ZipFile
 
 
+@contextmanager
+def hold_marker(marker):
+    if os.name == "nt":
+        import msvcrt
+
+        with marker.open("r+b") as file:
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+            try:
+                yield
+            finally:
+                msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        with marker.open("rb") as file:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+
+
+def prune_history(cli, disk):
+    folder = disk / "档案"
+    folder.mkdir(parents=True)
+    originals = {
+        1: ("日志.txt", b"first draft"),
+        4: ("初稿.txt", b"second draft"),
+        8: ("修订.txt", b"corrected revision"),
+        11: ("成稿.txt", b"final text"),
+    }
+    for name, contents in originals.values():
+        (folder / name).write_bytes(contents)
+    cli("prepare", disk)
+
+    container = folder / originals[1][0]
+    identity = json.loads((container / ".zxs").read_bytes())
+    old_id = identity["container_id"]
+    versions = {}
+    for number, (name, contents) in originals.items():
+        prepared = folder / name / "v000001"
+        version = json.loads((prepared / ".zxs").read_bytes()) | {"version": number}
+        assert version["name_at_commit"] == name and version["size"] == len(contents)
+        assert (prepared / name).read_bytes() == contents
+        versions[number] = version
+        if number != 1:
+            directory = container / f"v{number:06}"
+            directory.mkdir()
+            (directory / name).write_bytes(contents)
+            (directory / ".zxs").write_text(json.dumps(version), encoding="utf-8")
+
+    def check_files(numbering):
+        assert set(path.name for path in container.iterdir()) == {
+            ".zxs", *(f"v{new:06}" for new in numbering.values()),
+        }
+        for old, new in numbering.items():
+            name, contents = originals[old]
+            directory = container / f"v{new:06}"
+            assert (directory / name).read_bytes() == contents
+            assert json.loads((directory / ".zxs").read_bytes()) == versions[old] | {"version": new}
+
+    args = ("prune", disk, str(Path("档案") / originals[1][0]))
+    marker = disk / ".zxs/disk.toml"
+    saved_marker = marker.read_bytes()
+    before = {"container_id": old_id, "versions": [1, 4, 8, 11]}
+    assert cli(*args, "--inspect") == before
+    with hold_marker(marker):
+        assert "其他离线操作" in cli(*args, "--inspect", expected=1)
+        assert "其他离线操作" in cli(*args, "--retain-from", "4", expected=1)
+    cli(*args, "--retain-from", "3", expected=1)
+
+    name, contents = originals[8]
+    payload = container / "v000008" / name
+    try:
+        payload.write_bytes(contents[::-1])
+        assert "BLAKE3" in cli(*args, "--retain-from", "4", expected=1)
+    finally:
+        payload.write_bytes(contents)
+    assert cli(*args, "--inspect") == before
+    check_files({number: number for number in before["versions"]})
+
+    assert cli(*args, "--retain-from", "4") == {"removed": [1], "retained": [4, 8, 11]}
+    assert cli(*args, "--inspect") == {"container_id": old_id, "versions": [4, 8, 11]}
+    check_files({4: 4, 8: 8, 11: 11})
+
+    combined = (*args, "--retain-from", "8", "--renumber")
+    cli(*combined, expected=1)
+    report = cli(*combined, "--expected-id", old_id)
+    new_id = report["container_id"]
+    assert new_id != old_id
+    assert report == {
+        "removed": [4], "retained": [1, 2], "container_id": new_id,
+        "renumbered": [{"old_version": 8, "new_version": 1}, {"old_version": 11, "new_version": 2}],
+    }
+    assert "历史已变化" in cli(*args, "--retain-from", "2", "--renumber", "--expected-id", old_id, expected=1)
+    assert cli(*args, "--renumber") == {"removed": [], "retained": [1, 2]}
+    assert cli(*args, "--inspect") == {"container_id": new_id, "versions": [1, 2]}
+    assert json.loads((container / ".zxs").read_bytes()) == identity | {"container_id": new_id}
+    check_files({8: 1, 11: 2})
+    assert not list((disk / ".zxs/staging").iterdir())
+    assert marker.read_bytes() == saved_marker
+
+
 def main():
     binary = Path(os.environ["ZXS_PREPARE_BIN"]).resolve()
     with TemporaryDirectory(prefix="zxs-platform-prepare-") as root:
         root = Path(root)
 
-        def cli(*args):
-            return json.loads(subprocess.check_output([binary, *args], encoding="utf-8", timeout=30))
+        def cli(*args, expected=0):
+            result = subprocess.run([binary, *args], encoding="utf-8", capture_output=True, timeout=30)
+            assert result.returncode == expected, (args, result.returncode, result.stdout, result.stderr)
+            return json.loads(result.stdout) if expected == 0 else result.stderr
 
         recycle = root / "recycle"
         recycle.mkdir()
@@ -61,7 +164,9 @@ def main():
             assert (existing / "v000001" / existing.name).read_bytes() == b"keep original"
             with ZipFile(variants / "Album.zip/v000001/Album.zip") as archive:
                 assert archive.read("photo.jpg") == b"photo"
-    print("Native data and recycle disk preparation passed")
+
+        prune_history(cli, root / "history")
+    print("Native data and recycle disk preparation and history pruning passed")
 
 
 if __name__ == "__main__":

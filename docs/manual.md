@@ -50,7 +50,7 @@
 
 ## 二、服务端离线运维与存储恢复（`zxs`）
 
-首次建库由 Linux 上的 `zxs-prepare init-library` 完成。将已准备的数据盘和回收盘挂载到同一库根的一级子目录，每类至少一块，各盘使用不同的目录名。再运行下方命令设置初始口令。正式目录扫描和索引建立在首次启动服务时进行。
+生产部署时，由管理员在库根下创建各盘的一级挂载目录，完成挂载并确认服务账号可写。首次在 Linux 上以服务账号运行 `zxs-prepare init-library`。建库需要至少一块已准备的数据盘和一块已准备的回收盘，各盘使用不同的目录名。首次启动时扫描正式目录并建立索引。[磁盘准备与挂载说明](../tools/zxs-prepare/README.md#linux-专用子目录)
 
 ```sh
 printf '%s\n' '<初始口令>' | zxs-prepare init-library --data-dir /srv/zxs/data
@@ -73,11 +73,11 @@ printf '%s\n' '替换成你的新口令' | zxs --data-dir /srv/zxs/data reset-pa
 
 ### 双根库改用同一根目录
 
-先停服，沿用原数据根和已有数据盘的挂载名。将现有回收盘改挂到同一库根的一级子目录，例如从 `/srv/zxs/recycle/rec1` 改挂到 `/srv/zxs/data/rec1`。如果目标名已被某块盘占用，为回收盘另选挂载名。更新系统挂载配置和启动命令，移除 `--recycle-dir` 与 `ZXS_RECYCLE_DIR`。从 `<DATA_DIR>/.zxs/config.toml` 删除 `recycle_dir` 及尚存的 `data_disks`、`recycle_disks` 列表。运行 `zxs --data-dir <库根> verify` 检查两类盘和版本，再启动服务。
+先停服，沿用原数据根和已有数据盘的挂载名。将现有回收盘改挂到同一库根的一级子目录，例如从 `/srv/zxs/recycle/rec1` 改挂到 `/srv/zxs/data/rec1`。如果目标名已被某块盘占用，为回收盘另选挂载名。更新系统挂载配置和启动命令，移除 `--recycle-dir` 与 `ZXS_RECYCLE_DIR`。从 `<DATA_DIR>/.zxs/config.toml` 删除 `recycle_dir` 及尚存的 `data_disks`、`recycle_disks` 列表。运行 `zxs --data-dir <库根> verify`，核对 `Data disks:` 和 `Recycle disks:` 列出的盘名与计划上线的盘一致，再启动服务。
 
 ### 在准备工具中裁剪历史
 
-在 Linux 上把已准备的数据盘挂载好，提供盘根目录和容器在盘内的相对路径。一块单独接到其他机器的盘也可以处理。数据盘还挂在服务端时先停服，工具和服务端通过盘上已有的 `.zxs/disk.toml` 互斥。也可以在准备工具的本机网页选择「离线裁剪历史版本」，读取并确认保留范围。
+当前源码的完整版准备工具在 Linux、macOS 和 Windows 上均可离线查看历史、裁剪和重新编号。将已准备的数据盘挂载到系统可读写的位置，提供盘根目录和容器在盘内的相对路径。数据盘仍由服务端使用时先停服，工具和服务端通过盘上的 `.zxs/disk.toml` 互斥。本机网页的「离线裁剪历史版本」也支持读取历史并确认操作。[各平台用法](../tools/zxs-prepare/README.md#离线裁剪历史版本)
 
 ```sh
 zxs-prepare prune /mnt/disk1 资料/初稿.txt --retain-from 3

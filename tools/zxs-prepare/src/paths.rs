@@ -13,7 +13,7 @@ use std::{
 
 use serde::Serialize;
 
-#[cfg(all(feature = "full", target_os = "linux"))]
+#[cfg(all(feature = "full", unix))]
 use rustix::fs::{Mode, OFlags, open};
 
 use crate::{Result, invalid};
@@ -244,23 +244,34 @@ pub fn write_bytes(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(feature = "full", target_os = "linux"))]
+#[cfg(feature = "full")]
 pub fn open_plain(path: &Path) -> Result<File> {
-    let file = File::from(
-        open(
-            path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-            Mode::empty(),
-        )
-        .map_err(|error| path_error(path, &io::Error::from(error)))?,
-    );
-    if !file.metadata()?.is_file() {
+    #[cfg(unix)]
+    let file = open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map(File::from)
+    .map_err(io::Error::from);
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    };
+    let file = file.map_err(|error| path_error(path, &error))?;
+    if kind(&file.metadata()?) != EntryKind::File {
         return Err(invalid(format!("应为普通文件 {}", path.display())));
     }
     Ok(file)
 }
 
-#[cfg(all(feature = "full", target_os = "linux"))]
+#[cfg(feature = "full")]
 pub fn read_open_text(reader: impl Read, path: &Path) -> Result<String> {
     const METADATA_LIMIT: u64 = 1024 * 1024;
     let mut text = String::new();

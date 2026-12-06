@@ -1617,20 +1617,19 @@ test("a failed preparation keeps its directory and selection for retry", { timeo
   assert.equal(await readFile(join(disk, "Photos/image.jpg"), "utf8"), "original");
 });
 
-test("reading another container starts with renumbering disabled", {
-  timeout: 30_000, skip: process.platform !== "linux",
-}, async t => {
+test("reading another container starts with renumbering disabled", { timeout: 30_000 }, async t => {
   const { root, browser, entrance } = await startPrepareFixture(t);
-  const page = await browser.newPage();
+  const page = await browser.newPage({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
   await page.route("**/api", route => {
     const input = route.request().postDataJSON();
     assert.equal(input.action, "version_history");
+    assert.equal(input.disk, root);
     return route.fulfill({ json: { container_id: input.container, versions: [2, 3, 4] } });
   });
   await page.goto(entrance.href);
   const panel = page.locator("#prune-panel");
   await panel.getByText("离线裁剪历史版本", { exact: true }).click();
-  await panel.getByLabel("数据盘目录", { exact: true }).fill(root);
+  await panel.getByLabel("数据盘目录", { exact: true }).fill(`"${root}"`);
   const container = panel.getByLabel("盘内容器路径");
   const read = panel.getByRole("button", { name: "读取版本" });
   const renumber = panel.getByRole("checkbox", { name: "从 v1 连续编号" });

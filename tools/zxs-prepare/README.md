@@ -79,10 +79,10 @@ zxs-prepare prepare /mnt/disk1 --bundle '照片/旅行' --bundle '文档/手册.
 
 ## 接入服务端
 
-把准备好的磁盘挂载到同一库根的一级子目录，各盘使用不同的目录名。在 Linux 上首次配置服务端时运行 `init-library`，两类磁盘各需至少一块。
+由管理员在同一库根下创建各盘的一级挂载目录，完成挂载并确认服务账号可写，再用该账号准备磁盘和运行 `init-library`。数据盘和回收盘各需至少一块。使用 v1.0.3 发行包时请按该版步骤建库。[v1.0.3 建库说明](https://github.com/isarmg/zxs-s/blob/v1.0.3/tools/zxs-prepare/README.md#接入服务端)
 
 ```sh
-zxs-prepare init-library --data-dir /srv/zxs/data
+printf '%s\n' '<初始口令>' | zxs-prepare init-library --data-dir /srv/zxs/data
 zxs --data-dir /srv/zxs/data serve
 ```
 
@@ -94,9 +94,9 @@ zxs --data-dir /srv/zxs/data serve
 
 停服后可用 `zxs --data-dir <库根> verify` 查看本次发现的磁盘，并核对原件长度与 BLAKE3。
 
-## 离线裁剪历史版本（Linux）
+## 离线裁剪历史版本
 
-在 Linux 上用 `zxs-prepare prune` 直接处理已准备的数据盘。传入单块盘的根目录和相对于盘根的容器路径。磁盘可单独挂载到另一台机器。工具锁定盘上的 `.zxs/disk.toml`，同一块盘正在被服务端使用时会拒绝操作。本机浏览器界面可展开「离线裁剪历史版本」，先读取盘上历史，再确认操作。
+当前源码的完整版在 Linux、macOS 和 Windows 上均支持离线查看历史、裁剪和重新编号。用 `zxs-prepare prune` 传入已准备的数据盘根和盘内容器的相对路径。磁盘可单独挂载到另一台机器，使用系统可读写的文件系统。数据盘仍由服务端使用时先停服，工具锁定盘上的 `.zxs/disk.toml`。本机浏览器界面可展开「离线裁剪历史版本」，先读取盘上历史，再确认裁剪或重新编号。使用 v1.0.3 时按该版的 Linux 步骤操作。[v1.0.3 离线裁剪说明](https://github.com/isarmg/zxs-s/blob/v1.0.3/tools/zxs-prepare/README.md#离线裁剪历史版本linux)
 
 ```sh
 zxs-prepare prune /mnt/disk1 文档/文件.txt --inspect
@@ -105,6 +105,8 @@ zxs-prepare prune /mnt/disk1 文档/文件.txt --renumber
 zxs-prepare prune /mnt/disk1 文档/文件.txt \
   --retain-from 4 --renumber --expected-id "$old_id"
 ```
+
+macOS 可将示例中的盘根换成 `/Volumes/disk1`。Windows PowerShell 可执行 `.\zxs-prepare.exe prune 'D:\zxs-s' '文档/文件.txt' --inspect`，盘内相对路径也可用 `\` 分隔。
 
 `--retain-from 4` 永久移除编号小于 4 的版本。`v4` 必须实际存在，保留版沿用原编号。`--renumber` 将保留的版本按原顺序从 `v1` 连续编号。编号发生变化时，容器获得新的 ID，保留原件和其他元数据。已有客户端工作区可按新 ID 重新建立追踪。裁剪和重新编号一起执行时，将 `--inspect` 返回的旧 ID 传给 `--expected-id`，使旧命令在容器 ID 更换后再次运行时被拒绝。
 

@@ -15,7 +15,7 @@ use crate::{
     paths::{self, EntryKind, SYSTEM},
 };
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -133,6 +133,8 @@ pub fn prune(
 
 impl Target {
     fn open(disk: &Path, relative: &str) -> Result<Self> {
+        #[cfg(windows)]
+        let relative = paths::relative_path(relative);
         if relative.is_empty() || relative.starts_with('/') || relative.len() > 1024 {
             return Err(invalid(
                 "请输入相对于所选磁盘的容器路径，例如 文档/文件.txt",

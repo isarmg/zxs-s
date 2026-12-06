@@ -19,7 +19,7 @@
 | macOS 15+ ARM64 | [客户端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.3/zxs-cli-1.0.3-aarch64-apple-darwin.tar.gz) | [准备工具 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.3/zxs-prepare-1.0.3-aarch64-apple-darwin.tar.gz) | — |
 | Linux 6.6+ x86_64 | [客户端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.3/zxs-cli-1.0.3-x86_64-unknown-linux-gnu.tar.gz) | [准备工具 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.3/zxs-prepare-1.0.3-x86_64-unknown-linux-gnu.tar.gz) | [服务端 tar.gz](https://github.com/isarmg/zxs-s/releases/download/v1.0.3/zxs-server-1.0.3-x86_64-unknown-linux-gnu.tar.gz) |
 
-服务端、桌面客户端与磁盘准备工具的版本均为 **1.0.3**。七个文件均可用发布页的 SHA-256 清单校验。建库和离线裁剪使用 Linux 版准备工具。 [v1.0.3 发布页](https://github.com/isarmg/zxs-s/releases/tag/v1.0.3) · [SHA256SUMS](https://github.com/isarmg/zxs-s/releases/download/v1.0.3/SHA256SUMS)
+服务端、桌面客户端与磁盘准备工具的版本均为 **1.0.3**。七个文件均可用发布页的 SHA-256 清单校验。v1.0.3 的建库和离线裁剪使用 Linux 版准备工具。 [v1.0.3 发布页](https://github.com/isarmg/zxs-s/releases/tag/v1.0.3) · [SHA256SUMS](https://github.com/isarmg/zxs-s/releases/download/v1.0.3/SHA256SUMS)
 
 ## 快速开始
 
@@ -27,13 +27,17 @@
 
 服务端示例使用程序名。请先将解压后的程序目录加入 `PATH`，或直接指定可执行文件的路径。
 
-1. **启动服务端**。先将数据盘和回收盘挂载到同一库根的一级子目录。本机试用可用 `mkdir -p /srv/zxs/data/disk1 /srv/zxs/data/rec1` 创建两个空目录。随后准备空盘、设置口令并启动服务。默认监听 `0.0.0.0:7738`。存量盘转换见 [磁盘准备说明][prepare]。
+1. **启动服务端**。正式部署时，由管理员在同一库根下为每块数据盘和回收盘创建不同的一级挂载目录。先完成挂载并确认服务账号可写，再用该账号准备磁盘、建库和启动服务。若新 ext4 盘根含 `lost+found`，可用盘内专用目录做绑定挂载。[Linux 专用子目录][bind-mount] · [存量盘转换][prepare]
+
+本机试用可在当前用户可写的临时目录创建库。下列命令将服务绑定到本机回环地址。
 
 ```sh
-zxs-prepare init /srv/zxs/data/disk1 --kind data
-zxs-prepare init /srv/zxs/data/rec1 --kind recycle
-printf '%s\n' '<口令>' | zxs-prepare init-library --data-dir /srv/zxs/data
-zxs serve --data-dir /srv/zxs/data
+library=$(mktemp -d)
+mkdir "$library/disk1" "$library/rec1"
+zxs-prepare init "$library/disk1" --kind data
+zxs-prepare init "$library/rec1" --kind recycle
+printf '%s\n' '<口令>' | zxs-prepare init-library --data-dir "$library"
+zxs serve --data-dir "$library" --listen 127.0.0.1:7738
 ```
 
 2. **连接客户端**：Windows 安装 MSI 后，在开始菜单搜索并打开 `zxs-s`，也可在安装目录执行 `.\zxs-cli.exe ui`。macOS 和 Linux 在解压目录执行 `./zxs-cli ui`；若已加入 `PATH`，可用 `zxs-cli ui`。
@@ -95,12 +99,13 @@ zxs serve --data-dir /srv/zxs/data
 | --- | --- |
 | [服务端操作流程图][server-flow] | 从客户端请求到服务端校验、磁盘发布和回执的流程 |
 | [docs/manual.md][manual] | CLI 完整命令、本机配置路径、服务端离线运维、源码构建、发行校验与 HTTP 接口表 |
-| [tools/zxs-prepare/README.md][prepare] | 空盘初始化、数据盘转换、建库与离线裁剪 |
+| [tools/zxs-prepare/README.md][prepare] | 空盘初始化、数据盘转换、Linux 建库，以及 Linux、macOS 和 Windows 上的离线历史检查、裁剪及重新编号 |
 | [zxs-design-document.md][design] | 架构边界、多盘事务恢复、冲突处理与设计指标 |
 | [tests/README.md][tests] | 单元、集成、桌面与浏览器测试说明 |
 
 [server-flow]: https://github.com/isarmg/zxs-s/blob/main/docs/server-flow.png
 [manual]: https://github.com/isarmg/zxs-s/blob/main/docs/manual.md
 [prepare]: https://github.com/isarmg/zxs-s/blob/main/tools/zxs-prepare/README.md
+[bind-mount]: https://github.com/isarmg/zxs-s/blob/main/tools/zxs-prepare/README.md#linux-专用子目录
 [design]: https://github.com/isarmg/zxs-s/blob/main/zxs-design-document.md
 [tests]: https://github.com/isarmg/zxs-s/blob/main/tests/README.md

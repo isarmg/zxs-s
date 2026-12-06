@@ -30,6 +30,7 @@ pub fn open(disk: &Disk) -> Result<(File, Marker)> {
     if !zxs_fs::same_volume(&disk.root, &marker_path)? {
         return Err(invalid("磁盘身份标记必须位于所选磁盘上"));
     }
+    // Windows also blocks reads through other handles while this byte range is locked.
     let marker: Marker = toml::from_str(&paths::read_open_text(&lock, &marker_path)?)?;
     if !is_hex(&marker.disk_id, 32) {
         return Err(invalid("所选磁盘的身份标记无效"));
