@@ -14,6 +14,13 @@ class CrossDiskClient(ServerCase):
         super().setUp()
         self.zxs.cli(self.zxs.b, "login", self.zxs.endpoint)
 
+    def check_tree_fields(self, tree, *optional):
+        fields = ("created_folders", "failure", "files", "remaining_files", "remaining_folders", "removed_folders")
+        self.assertEqual(list(tree), sorted((*fields, *optional)))
+        for key in optional:
+            self.assertTrue(tree[key])
+            self.assertEqual(list(tree[key]), sorted(tree[key]))
+
     def patch(self, container_id, *options, expected=0):
         t = self.zxs
         result = subprocess.run([CLIENT, "--workspace", t.b, "patch", container_id, *options],
@@ -238,7 +245,7 @@ class CrossDiskClient(ServerCase):
         self.assertEqual(moved["folder"], target)
         tree = moved["tree"]
         self.assertIsNone(tree["failure"])
-        self.assertNotIn("remaining_move_ids", tree)
+        self.check_tree_fields(tree)
         self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (0, 0))
         self.assertEqual(tree["created_folders"], [target, target + "/Empty", target + "/Empty/Nested"])
         self.assertEqual(tree["removed_folders"], [source + "/Empty/Nested", source + "/Empty", source])
@@ -301,15 +308,39 @@ class CrossDiskClient(ServerCase):
                 self.assertEqual([item["container_id"] for item in tree["files"]], [first, third])
                 self.assertEqual([item["path"] for item in tree["files"]], [source + "/a.txt", source + "/clean/c.txt"])
                 if moving:
+                    self.check_tree_fields(tree, "rejected_moves", "remaining_move_ids")
+                    self.assertEqual(tree["rejected_moves"], {source + "/blocked/b.txt": target + "/blocked/b.txt"})
                     self.assertEqual(tree["remaining_move_ids"], {source + "/blocked/b.txt": second})
                     for item, folder in zip(tree["files"], (target, target + "/clean")):
                         self.assertEqual(self.detail(item["new_container_id"])["container"]["folder"], folder)
                 else:
-                    self.assertNotIn("remaining_move_ids", tree)
+                    self.check_tree_fields(tree)
                     archived = {entry["recycle"]["recycle_id"]: entry["container"]["container_id"]
                                 for entry in t.http("GET", "/recycle", 200)[0]["entries"]}
                     for item in tree["files"]:
                         self.assertEqual(archived[item["recycle_id"]], item["container_id"])
+
+    def test_tree_move_losing_only_receipt_offers_no_retry_even_when_target_exists(self):
+        t = self.zxs
+        source, target = "/disk1/Tree", "/disk2/Archive"
+        old = self.create(source, "only")["container"]["container_id"]
+        saved = []
+
+        def lose_receipt(request, response, content):
+            if request.command == "POST" and request.path == f"/containers/{old}/move":
+                saved.append(json.loads(content)["container_id"])
+                return False
+            return True
+
+        with proxy_requests(t.port, lose_receipt) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            tree = t.cli(t.b, "mv-folder", source, target, expected=1)["tree"]
+        new, = saved
+        self.assertEqual(self.detail(new)["container"]["folder"], target)
+        self.check_tree_fields(tree, "uncertain_move")
+        self.assertEqual(tree["uncertain_move"], {"from": source + "/only", "to": target + "/only"})
+        self.assertEqual((tree["files"], tree["removed_folders"]), ([], []))
+        self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (1, 1))
 
     def test_tree_move_keeps_lost_receipt_uncertain_after_read_only_path_checks(self):
         t = self.zxs
@@ -339,6 +370,8 @@ class CrossDiskClient(ServerCase):
             local = t.b / t.cli(t.b, "checkout", ids["c"])["local"]
             tree = t.cli(t.b, "mv-folder", source, target, expected=1)["tree"]
         self.assertEqual(attempts, [(ids["a"], 200), (ids["b"], 409), (ids["c"], 200)])
+        self.check_tree_fields(tree, "rejected_moves", "unattempted_moves", "remaining_move_ids", "uncertain_move")
+        self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (3, 1))
         confirmed, = tree["files"]
         self.assertEqual((confirmed["path"], confirmed["container_id"]), (source + "/a", ids["a"]))
         self.assertEqual(self.detail(confirmed["new_container_id"])["container"]["folder"], target)
@@ -383,6 +416,8 @@ class CrossDiskClient(ServerCase):
         with proxy_requests(t.port, occupy_subfolder) as endpoint:
             t.cli(t.b, "login", endpoint)
             tree = t.cli(t.b, "mv-folder", source, target, expected=1)["tree"]
+        self.check_tree_fields(tree, "unattempted_moves", "remaining_move_ids")
+        self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (1, 2))
         self.assertEqual(tree["remaining_move_ids"], {source_file: old})
         self.assertEqual(tree["unattempted_moves"], {source_file: target + "/inner/a"})
         self.assertEqual(tree["files"], [])
@@ -450,6 +485,7 @@ class CrossDiskClient(ServerCase):
             t.cli(t.b, "login", endpoint)
             result = t.cli(t.b, "rmdir", source, "--recursive", expected=1)
         tree = result["tree"]
+        self.check_tree_fields(tree)
         self.assertEqual(attempts, [(ids["a"], 200), (ids["b"], 409), (ids["c"], 409), (ids["d"], 200)])
         self.assertEqual(tree["failure"]["path"], source + "/d")
         self.assertEqual([issue["path"] for issue in result["issues"]], [source + "/b", source + "/c"])

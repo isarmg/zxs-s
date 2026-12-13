@@ -1,4 +1,5 @@
-import { api, connect, editTags, getTarget, initBundle, onSessionRejected, selectWorkspace, post, purge, recoverAfterReport, setTarget, submitCurrentDirectory, switchAccount } from "./api.js";
+import { editTags, initBundle, purge, submitCurrentDirectory } from "./api.js";
+import { api, connect, onSessionRejected, selectWorkspace, post, recoverAfterReport, setTarget, snapshot, switchAccount, target } from "./requests.js";
 import { empty, moveFocus, renderDetail, renderFileActions, renderList, renderListFooter, renderPath, renderView, rowLink, tagList } from "./view.js";
 import { $, busy, dismissDialog, getDialogVersion, icon, report, resetBusy, show } from "./widgets.js";
 
@@ -121,25 +122,22 @@ async function recoverConnection(current) {
   const { server, workspace } = state;
   const request = ++state.sessionRequest;
   const session = await api("session").catch(() => null);
-  if (request !== state.sessionRequest || !current() || !session || !setConnection(session, true)) {
-    return;
-  }
-  const recovered = getTarget();
+  if (request !== state.sessionRequest || !current() || !session || !setConnection(session, true)) return;
+  const recovered = snapshot();
   await (state.view === "workspace" && session.workspace === workspace ? load() : select(state.view));
-  if (!session.server && recovered === getTarget() && !dialog.open) {
-    connect(app, server);
-  }
+  if (!session.server && recovered.current() && !dialog.open) connect(app, server);
 }
 
 async function refresh(checkSession = true, version = getDialogVersion(), options) {
-  const target = getTarget();
-  const { browseVersion } = state;
-  const request = checkSession ? ++state.sessionRequest : null;
-  const session = checkSession ? await api("session") : null;
-  if (target !== getTarget() || (request !== null && request !== state.sessionRequest)) return;
-  if (browseVersion !== state.browseVersion && session?.target === target?.key) return;
-  const { view, workspace, folder, selectedFile, detailRequest } = state;
-  if (session && setConnection(session)) return select(view, view === "workspace" && session.workspace === workspace ? folder : undefined);
+  if (checkSession) {
+    const origin = snapshot(state), request = ++state.sessionRequest;
+    const session = await api("session", {}, origin.target);
+    if (!origin.current() || request !== state.sessionRequest) return;
+    if (!origin.sameView() && session.target === origin.target?.key) return;
+    const { view, workspace, folder } = state;
+    if (setConnection(session)) return select(view, view === "workspace" && session.workspace === workspace ? folder : undefined);
+  }
+  const { selectedFile, detailRequest } = state;
   if (await load(false, version, options) && selectedFile && detailRequest === state.detailRequest &&
       !$("details").querySelector("button[aria-busy=true]")) {
     await detail(selectedFile.container_id, false, false, version);
@@ -148,8 +146,8 @@ async function refresh(checkSession = true, version = getDialogVersion(), option
 
 function bindToolbarAction(id, job, scopedToView = false) {
   $(id).addEventListener("click", ({ currentTarget }) => {
-    const target = getTarget(), { browseVersion } = state;
-    return busy(currentTarget, job, false, () => target === getTarget() && (!scopedToView || browseVersion === state.browseVersion));
+    const origin = snapshot(state);
+    return busy(currentTarget, job, false, scopedToView ? origin.sameView : origin.current);
   });
 }
 
@@ -164,10 +162,10 @@ function resetPagination() {
 }
 
 async function syncLocal() {
-  const origin = { target: getTarget(), dialog: getDialogVersion() };
+  const origin = snapshot();
   const folder = state.view === "files" ? state.folder : null;
-  const result = await api("sync", { folder });
-  if (origin.target !== getTarget()) return;
+  const result = await api("sync", { folder }, origin.target);
+  if (!origin.current()) return;
   const scope = folder?.slice(1);
   const outside = scope ? state.bundleWarnings.filter(path => path !== scope && !path.startsWith(scope + "/")) : [];
   state.bundleWarnings = [...new Set([...outside, ...result.bundle_warnings])];
@@ -178,7 +176,7 @@ async function syncLocal() {
       if (path === folder) emptyResult = "同步已完成，原目录已不可用";
     } }).catch(() => {});
   }
-  if (origin.target !== getTarget()) return;
+  if (!origin.current()) return;
   const counts = [];
   if (result.updated) counts.push("已同步 " + result.updated + " 项到本地工作区");
   if (result.current) counts.push(result.current + " 项版本相同" + (result.current_verified ? "（已校验本地正文）" : "（按大小和修改时间快检，未校验正文）"));
@@ -206,7 +204,7 @@ async function detail(id, focus = false, fromList = false, version = getDialogVe
   if (state.selectedFile && state.selectedFile.container_id !== id) closeDetail();
   const request = ++state.detailRequest;
   const currentLink = () => request === state.detailRequest && state.view === "files" ? rowLink(id) : undefined;
-  const data = await api("detail", { id }, getTarget(), { recoverAfterCurrentDialog: background }).catch(error => {
+  const data = await api("detail", { id }, target, { recoverAfterCurrentDialog: background }).catch(error => {
     if (error.status !== 404 && currentLink()) throw error;
   });
   const title = currentLink()?.title;

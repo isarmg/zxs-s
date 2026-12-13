@@ -3,7 +3,19 @@ import { withTransfer } from "./progress.js";
 
 export let target;
 let recoverSession;
-export const getTarget = () => target;
+
+// A receipt may survive automatic recovery. New requests and edits must still belong to the original target.
+export function snapshot(state = {}) {
+  const start = target, dialog = getDialogVersion();
+  const { browseVersion, selectionVersion, detailRequest } = state;
+  const current = () => start === target;
+  return {
+    target: start, dialog, selectionVersion, detailRequest, current,
+    sameView: () => current() && browseVersion === state.browseVersion,
+    sameDialog: () => current() && dialog === getDialogVersion(),
+    canReport: (visible = true) => current() ? visible : target?.recoveredFrom === start,
+  };
+}
 
 export function onSessionRejected(recover) {
   recoverSession = recover;
@@ -47,26 +59,24 @@ export function api(action, args = {}, expectedTarget = target, { recoverAfterCu
   });
 }
 
-export async function update(app, action, args, shouldRefresh = () => true, shouldRefreshMissing = () => true) {
-  const origin = target;
+export async function update(app, action, args, { origin = snapshot(), refresh = () => true, missing = () => true } = {}) {
   const recoverAfterCurrentDialog = action === "recycle" || action === "move_folder" || args.recursive;
-  const result = await api(action, args, origin, { recoverAfterCurrentDialog }).catch(async error => {
-    if (origin === target && error.status === 404 && shouldRefreshMissing() &&
+  const result = await api(action, args, origin.target, { recoverAfterCurrentDialog }).catch(async error => {
+    if (origin.current() && error.status === 404 && missing() &&
         ((app.state.view === "files" && ["move_file", "edit_tags", "recycle", "move_folder", "delete_folder"].includes(action)) ||
          (app.state.view === "recycle" && args.id && ["restore", "purge"].includes(action)) ||
          (app.state.view === "workspace" && ["checkout", "commit", "sync_delete"].includes(action)))) {
       await app.load(false, null);
     }
-    if (origin === target) throw error;
+    if (origin.current()) throw error;
   });
-  if (origin !== target) return;
-  if (!result?.password_rejected &&
-      (action !== "checkout" || app.state.view === "workspace") && shouldRefresh(result)) {
+  if (!origin.current()) return;
+  if (!result?.password_rejected && (action !== "checkout" || app.state.view === "workspace") && refresh(result)) {
     const waitForCurrentList = action === "checkout" || action === "commit_directory" ||
       (action === "move_folder" && app.state.view === "files");
     await (waitForCurrentList ? app.reloadAfterCurrentList() : app.load(false, null));
   }
-  return origin === target || target?.recoveredFrom === origin ? result : undefined;
+  return origin.canReport() ? result : undefined;
 }
 
 export function recoverAfterReport(result, origin = target) {
@@ -77,13 +87,12 @@ export function recoverAfterReport(result, origin = target) {
 
 export function confirmedInBackground(app, button, label, path, run) {
   closeDialog();
-  const origin = target, version = getDialogVersion(), { browseVersion, selectionVersion } = app.state;
-  const here = () => target === origin && version === getDialogVersion() && browseVersion === app.state.browseVersion &&
-    selectionVersion === app.state.selectionVersion;
+  const origin = snapshot(app.state);
+  const here = () => origin.sameView() && origin.sameDialog() && origin.selectionVersion === app.state.selectionVersion;
   return busy(button, async () => {
-    try { await withTransfer(label + " · " + path, () => run(here, origin), false); }
+    try { await withTransfer(label + " · " + path, () => run(here), false); }
     catch (error) {
-      if (target !== origin) return;
+      if (!origin.current()) return;
       if (here()) dialog(label + "失败", [create("p", path)], { warning: error.message, dismiss: "关闭" });
       else show(label + "失败 · " + path + "。" + error.message, "error");
     }
@@ -92,9 +101,9 @@ export function confirmedInBackground(app, button, label, path, run) {
 
 function sessionDialog(app, action, title, label, fields) {
   dialog(title, fields, { label, submit: async (form, isOpen) => {
-    const origin = target, selecting = action === "select_workspace";
-    const session = await api(action, Object.fromEntries(form));
-    if (origin !== target || (selecting && session.target === origin?.key && !isOpen())) return;
+    const origin = snapshot(), selecting = action === "select_workspace";
+    const session = await api(action, Object.fromEntries(form), origin.target);
+    if (!origin.current() || (selecting && session.target === origin.target?.key && !isOpen())) return;
     const { view, workspace, folder } = app.state;
     if (!app.setConnection(session) && !selecting) show("");
     if (selecting) return app.select("workspace");

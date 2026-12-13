@@ -1,4 +1,4 @@
-import { api, checkout, deleteFolder, edit, getTarget, moveFolder, purge, recycleFile, restoreEntry, submitDirectory, submitLocal, syncDelete, untrack } from "./api.js";
+import { checkout, deleteFolder, edit, moveFolder, openLocal, purge, recycleFile, restoreEntry, submitDirectory, submitLocal, syncDelete, target, untrack } from "./api.js";
 import { $, action, bytes, create, icon, isZipName, show, time } from "./widgets.js";
 
 const views = {
@@ -90,7 +90,7 @@ function renderColumns(viewName) {
   $("table-widths").replaceChildren(...widths);
 }
 
-const operationKey = (...parts) => JSON.stringify([getTarget()?.key, ...parts]);
+const operationKey = (...parts) => JSON.stringify([target?.key, ...parts]);
 const columnClass = key => `${key}-column meta numeric`;
 export const rowLink = key => key && $("rows").querySelector(`tr[data-row-key="${CSS.escape(key)}"] .file-link`);
 
@@ -182,13 +182,6 @@ function fileRows(app, page) {
   return rows;
 }
 
-function openLocal(path) {
-  const origin = getTarget();
-  return api("open", { path }).catch(error => {
-    if (origin === getTarget()) throw error;
-  });
-}
-
 function workspaceRows(app, items) {
   const labels = {
     untracked: "新增未追踪", modified: "有本地修改", missing: "本地缺失", interrupted: "上次检出中断",
@@ -220,7 +213,7 @@ function workspaceRows(app, items) {
     const open = entry.remote_missing && !entry.local_kind ? () => untrack(app, entry)
       : directory ? () => app.select("workspace", entry.path)
       : opensCheckout ? (app.state.server ? job : () => show("请先连接服务器再检出。"))
-      : () => openLocal(entry.path);
+      : () => openLocal(app, entry.path);
     return row("workspace", file, [versionLabel(entry.restored_from ?? entry.version), badge, control], open);
   });
 }
@@ -234,7 +227,7 @@ function localRows(app, entries, search) {
     const entry = { key: path, name, subtitle, kind: directory ? "folder" : fileKind(name) };
     return row("bundle", entry, [], directory
       ? () => app.select("workspace", path)
-      : () => openLocal(path));
+      : () => openLocal(app, path));
   });
 }
 

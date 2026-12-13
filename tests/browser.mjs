@@ -6529,6 +6529,65 @@ test("workspace treats a local case-only rename as two distinct paths", { timeou
   assert.equal(await readFile(join(mirror, actual), "utf8"), "local edit");
 });
 
+for (const [change, title] of [
+  ["folder", "a late custom sync-delete summary cannot reopen a confirmation in another folder"],
+  ["form", "a late custom sync-delete summary leaves a newer workspace draft intact"],
+  ["workspace", "a late custom sync-delete summary failure stays in the previous workspace"],
+]) test(title, { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror, root } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const { local } = fixture.cli(mirror, "checkout", file.container_id, "--to", folder + "/副本.txt");
+  await rm(join(mirror, local));
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const requests = observeApi(page);
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await button("disk0").click();
+  await button("资料").click();
+  const remove = button("同步删除");
+  if (change === "workspace") {
+    await fixture.stopServer();
+    await remove.click();
+    await dialog.getByRole("heading", { name: "操作失败", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+  }
+  const { response, release } = await holdApiResponse(page, request => request.action === "summary");
+  try {
+    const original = await remove.elementHandle();
+    await remove.click();
+    assert.equal(await response, change === "workspace" ? 502 : 200);
+    const path = dialog.getByRole("textbox", { name: "工作区目录" });
+    const other = join(root, "另一个工作区");
+    if (change === "folder") {
+      await page.locator("#crumbs").getByRole("button", { name: "disk0" }).click();
+      await button("资料").waitFor();
+    } else {
+      await button("选择工作区").click();
+      await path.fill(other);
+      if (change === "workspace") {
+        await mkdir(other);
+        await dialog.getByRole("button", { name: "保存", exact: true }).click();
+        await button("另一个工作区").waitFor();
+        await dialog.waitFor({ state: "hidden" });
+      }
+    }
+    release();
+    await page.waitForFunction(node => !node.hasAttribute("aria-busy"), original);
+    if (change === "form") assert.equal(await path.inputValue(), other);
+    else assert.ok(await dialog.isHidden(), "a retired summary opened a dialog");
+    assert.ok(await page.locator("#notice").isHidden());
+    assert.equal(requests("sync_delete").length, 0);
+    assert.equal(fixture.cli(mirror, "status").entries[0].container_id, file.container_id);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 async function checkLateDeletionRetry(t, openNewForm) {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, root } = fixture;
