@@ -83,17 +83,12 @@ impl Workspace {
         let mut containers =
             remote.lookup_containers(tracks.iter().map(|track| &track.container_id))?;
         let mut pending = BTreeMap::new();
-        let update = |container: &Container, track: Track, report: &mut SyncReport| {
-            let path = track.path.as_str().into();
-            let result = self.sync_container(remote, container, Some(track), current_verified);
-            report.record_sync(&container.container_id, path, result);
-        };
         for track in tracks {
             if let Some(container) = containers.remove(&track.container_id) {
                 if self.moved_mirror(&track, &container)?.is_some() {
                     pending.insert(track.container_id.clone(), (container, track));
                 } else {
-                    update(&container, track, &mut report);
+                    self.apply_entry(remote, &container, Some(track), false, &mut report);
                 }
             } else if track.endpoint == remote.endpoint() {
                 if !track.remote_missing {
@@ -107,7 +102,9 @@ impl Workspace {
                 });
             }
         }
-        self.apply_blockers_first(pending, |entry, track| update(entry, track, &mut report))?;
+        self.apply_blockers_first(pending, |entry, track| {
+            self.apply_entry(remote, entry, Some(track), false, &mut report);
+        })?;
         if include_bundle_warnings {
             self.sync_warnings(".", BTreeSet::new(), &mut report);
         }
@@ -148,14 +145,13 @@ impl Workspace {
             let mut chain = Vec::new();
             while !pending.is_empty() {
                 let destination = self.destination(&container)?;
-                let mut blocker = None;
-                for path in std::iter::successors(Some(destination), LocalPath::parent) {
-                    if let Some(id) = self.db.occupant(&path, &container.container_id)? {
-                        blocker = pending.remove(&id);
-                        break;
-                    }
-                }
-                let Some(next) = blocker else { break };
+                let blocker = std::iter::successors(Some(destination), LocalPath::parent)
+                    .find_map(|path| self.db.occupant(&path, &container.container_id).transpose())
+                    .transpose()?;
+                // The nearest occupant blocks this item even when it is not pending.
+                let Some(next) = blocker.and_then(|id| pending.remove(&id)) else {
+                    break;
+                };
                 chain.push((container, context));
                 (container, context) = next;
             }
@@ -177,6 +173,36 @@ impl Workspace {
             }
         }
         Ok(())
+    }
+
+    fn apply_entry(
+        &self,
+        remote: &Remote,
+        entry: &Container,
+        known_track: Option<Track>,
+        mirror_blocked: bool,
+        report: &mut SyncReport,
+    ) {
+        let id = &entry.container_id;
+        let tracked =
+            known_track.map_or_else(|| self.db.track_for_container(id), |track| Ok(Some(track)));
+        let path = match &tracked {
+            Ok(Some(track)) => track.path.as_str().into(),
+            _ => format!("{}/{}", entry.folder, entry.name),
+        };
+        let result = tracked.and_then(|track| {
+            // A blocked mirror folder still permits syncing to a custom destination.
+            if !mirror_blocked || track.as_ref().is_some_and(|track| !track.mirrored) {
+                return self.sync_container(remote, entry, track, report.current_verified);
+            }
+            if let Some(track) =
+                track.filter(|t| t.remote_missing && t.endpoint == remote.endpoint())
+            {
+                self.db.remote_missing(&track.path, false)?;
+            }
+            Ok(SyncResult::Skipped)
+        });
+        report.record_sync(id, path, result);
     }
 
     fn sync_container(

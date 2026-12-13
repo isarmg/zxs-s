@@ -20,6 +20,43 @@ def bundle(a, b):
 
 
 class ScopedSync(ServerCase):
+    def test_sync_modes_agree_on_single_entry_outcomes(self):
+        t = self.zxs
+        scope = "/disk1/shared"
+        names = ("current.txt", "dirty.txt", "missing.txt", "move-dirty.txt", "update.txt")
+        items = {name: self.create(scope, name, b"original")["container"]["container_id"]
+                 for name in names}
+        t.cli(t.b, "login", t.endpoint)
+        for workspace in (t.b, t.c):
+            for cid in items.values():
+                t.cli(workspace, "checkout", cid)
+            for name in ("dirty.txt", "move-dirty.txt"):
+                (workspace / scope[1:] / name).write_bytes(b"local edit")
+
+        self.append(items["dirty.txt"], 1, b"remote change")
+        self.append(items["update.txt"], 1, b"new release")
+        t.http("DELETE", f"/containers/{items['missing.txt']}", 200)
+        t.http("POST", f"/containers/{items['move-dirty.txt']}/move", 200,
+               {"from": f"{scope}/move-dirty.txt", "to": f"{scope}/renamed.txt"})
+        reports = [t.cli(t.b, "sync", "--verify", expected=1),
+                   t.cli(t.c, "sync", "--verify", "--folder", scope, expected=1)]
+        self.assertEqual(reports[0], reports[1])
+        self.assertEqual(reports[0], {
+            "current": 1, "local_changes": 1, "updated": 1, "current_verified": True,
+            "inventory_incomplete": False, "password_rejected": False,
+            "issues": [{"path": scope[1:] + "/move-dirty.txt", "reason": "内容已改变，请先提交或备份再移动"}],
+            "bundle_warnings": [], "remote_missing": [scope[1:] + "/missing.txt"],
+        })
+        for workspace in (t.b, t.c):
+            local = workspace / scope[1:]
+            self.assertEqual((local / "dirty.txt").read_bytes(), b"local edit")
+            self.assertEqual((local / "update.txt").read_bytes(), b"new release")
+            self.assertEqual((local / "missing.txt").read_bytes(), b"original")
+            self.assertEqual((local / "move-dirty.txt").read_bytes(), b"local edit")
+            self.assertFalse((local / "renamed.txt").exists())
+            tracked = {entry["container_id"]: entry for entry in t.cli(workspace, "status")["entries"]}
+            self.assertTrue(tracked[items["missing.txt"]]["remote_missing"])
+
     def test_directory_sync_rejects_sibling_paths_before_applying_a_listing(self):
         t = self.zxs
         scope, sibling = "/disk1/Docs", "/disk1/Docs-other"

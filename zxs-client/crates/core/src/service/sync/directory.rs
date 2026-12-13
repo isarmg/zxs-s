@@ -1,6 +1,6 @@
 use super::{
-    BTreeMap, BTreeSet, Container, ContainerId, Error, LocalPath, Pending, Remote, Result,
-    SyncReport, SyncResult, Workspace, fs,
+    BTreeMap, BTreeSet, ContainerId, Error, LocalPath, Pending, Remote, Result, SyncReport,
+    Workspace, fs,
 };
 use crate::domain::{FolderPath, invalid};
 use crate::store::layout::preflight_creation;
@@ -73,7 +73,8 @@ impl Workspace {
             {
                 failed.insert(entry.folder.clone());
             }
-            self.sync_entry(remote, entry, failed.contains(&entry.folder), &mut report);
+            let mirror_blocked = failed.contains(&entry.folder);
+            self.apply_entry(remote, entry, None, mirror_blocked, &mut report);
         })?;
         for local in blocked.into_values() {
             retry_folder(local, &mut report);
@@ -135,40 +136,11 @@ impl Workspace {
                 {
                     deferred.insert(id.clone(), (entry, ()));
                 } else {
-                    self.sync_entry(remote, &entry, false, report);
+                    self.apply_entry(remote, &entry, None, false, report);
                 }
             }
         }
         Ok(deferred)
-    }
-
-    fn sync_entry(
-        &self,
-        remote: &Remote,
-        entry: &Container,
-        blocked: bool,
-        report: &mut SyncReport,
-    ) {
-        let id = &entry.container_id;
-        let tracked = self.db.track_for_container(id);
-        let path = match &tracked {
-            Ok(Some(track)) => track.path.as_str().into(),
-            _ => format!("{}/{}", entry.folder, entry.name),
-        };
-        let result = tracked.and_then(|track| {
-            // A blocked mirror folder still permits syncing to a custom destination.
-            if blocked && track.as_ref().is_none_or(|t| t.mirrored) {
-                if let Some(t) =
-                    track.filter(|t| t.remote_missing && t.endpoint == remote.endpoint())
-                {
-                    self.db.remote_missing(&t.path, false)?;
-                }
-                Ok(SyncResult::Skipped)
-            } else {
-                self.sync_container(remote, entry, track, report.current_verified)
-            }
-        });
-        report.record_sync(id, path, result);
     }
 
     fn sync_folder(&self, local: &LocalPath, tracked: Option<&BTreeSet<String>>) -> Result<()> {
