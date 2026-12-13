@@ -13,7 +13,7 @@ use super::{
     Workspace, local_state, occupied_path,
 };
 use crate::{
-    domain::{FileState, InterruptedCheckout, Revision, Version},
+    domain::{FileState, InterruptedCheckout, Revision, Snapshot, Version},
     store::layout::{TempDir, kind, mount_boundary, parent, preflight_creation},
     transport::DownloadVersion,
     zip_bundle::{self, Bundle, Checkout},
@@ -155,7 +155,7 @@ impl Workspace {
         &self,
         remote: &Remote,
         request: CheckoutRequest,
-        selection: Selection<'_>,
+        mut selection: Selection<'_>,
     ) -> Result<CheckoutResult> {
         let restored_against = preflight::restoration_baseline(&request, &selection)?;
         let version = selection.version;
@@ -170,6 +170,26 @@ impl Workspace {
         let staged = if inspect_zip {
             // Check before downloading, then recheck after identifying the payload type.
             self.check_destination_occupancy(&request, &selection, &path)?;
+            if selection.interrupted.is_none()
+                && restored_against.is_none()
+                && request.choice != Checkout::Backup
+                && let Some(track) = selection.prior.as_mut()
+                && track.path == local
+                && track.version == version.number
+                && track.remote_blake3.as_ref() == Some(&version.blake3)
+                && matches!(track.snapshot, Snapshot::Bundle(_))
+                && matches!(self.sync_state(track, true)?, FileState::Clean)
+            {
+                zip_bundle::require_bundle_suffix(local.name())?;
+                return Ok(CheckoutResult {
+                    path,
+                    local,
+                    version: version.number,
+                    backup: None,
+                    bundle: true,
+                    restored_from: None,
+                });
+            }
             let stage = self.checkout_stage(&path, true)?;
             let payload = stage.child("payload");
             remote.download_version(&request.id, version, &payload)?;

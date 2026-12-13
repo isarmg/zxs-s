@@ -1554,6 +1554,56 @@ class WorkspaceBehavior(ServerCase):
             self.assertEqual((t.b / "disk1/bundle.zip/note.txt").read_text(), "bundle contents")
             self.assertEqual(requests, [(None, 200), (None, 200)])
 
+    def test_unchanged_bundle_checkout_reuses_verified_local_members(self):
+        t = self.zxs
+        cid = self.create("/disk1", "bundle.zip",
+                          bundle_bytes("*.local\n", {"inner/note.txt": "clean", "empty/": ""})
+                          )["container"]["container_id"]
+        path = t.b / "saved-copy.zip"
+        member = path / "inner/note.txt"
+        requests = []
+
+        def trace(request, response, _data):
+            if request.path.endswith("/payload"):
+                requests.append(request.path)
+            return True
+
+        with proxy_requests(t.port, trace) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            first = self.checkout(cid, t.b, "--to", "saved-copy.zip")
+            (path / "draft.local").write_bytes(b"local working notes")
+            stamp = member.stat()
+            os.utime(member, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
+
+            self.assertEqual(self.checkout(cid), first)
+            self.assertEqual(self.checkout(cid, t.b, "--version", 1), first)
+            self.assertEqual(requests, [f"/containers/{cid}/versions/1/payload"])
+            self.assertTrue((path / "empty").is_dir())
+            self.assertEqual((path / "draft.local").read_bytes(), b"local working notes")
+
+            stamp = member.stat()
+            member.write_bytes(b"edits")
+            os.utime(member, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            self.failure(t.b, "checkout", cid)
+            self.assertEqual(member.read_bytes(), b"edits")
+
+            before_backup = len(requests)
+            result = self.checkout(cid, t.b, "--backup")
+            self.assertEqual(len(requests), before_backup + 1)
+            self.assertEqual((Path(result["backup"]) / "inner/note.txt").read_bytes(), b"edits")
+            self.assertEqual((member.read_bytes(), (path / "draft.local").read_bytes()),
+                             (b"clean", b"local working notes"))
+
+            self.append(cid, 1, bundle_bytes("*.local\n", {"inner/note.txt": "newer", "empty/": ""}))
+            self.assertEqual(self.checkout(cid)["version"], 2)
+            self.assertEqual(requests[-1], f"/containers/{cid}/versions/2/payload")
+            self.assertEqual(member.read_bytes(), b"newer")
+
+            restored = self.checkout(cid, t.b, "--version", 1)
+            self.assertEqual(restored["restored_from"], 1)
+            self.assertEqual(requests[-1], f"/containers/{cid}/versions/1/payload")
+            self.assertEqual(member.read_bytes(), b"clean")
+
     def test_append_conflict_does_not_publish_for_an_already_tracked_alias(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)
