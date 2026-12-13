@@ -23,7 +23,7 @@
 
 | 维度 | 支持基线 | 工程收益 |
 | :--- | :--- | :--- |
-| **CPU 指令集** | **x86_64**：`x86-64-v3`（AVX2 + BMI2 + FMA + PCLMULQDQ，自建可开 `target-cpu=native`）<br>**ARM64**：Apple Silicon（M1+）/ ARMv8.2-A+（NEON + 硬件 CRC32） | 默认全开 SIMD 向量化，BLAKE3 与 ZIP 压缩无标量慢速回退；不构建 32 位或旧架构产物。 |
+| **CPU 指令集** | **x86_64**：服务端使用通用 `x86-64`（不要求 AVX），桌面客户端仍用 `x86-64-v3`<br>**ARM64**：Apple Silicon（M1+）/ ARMv8.2-A+（NEON + 硬件 CRC32） | 服务端 BLAKE3 按运行时 CPU 能力选择 SIMD 或通用实现；不构建 32 位产物。 |
 | **服务端 OS** | **仅现代 Linux 6.6+ LTS**（`x86_64` / `aarch64`） | POSIX 语义一致，流读期间可原子重命名或移动目录。多块独立物理 NVMe 可挂载到 `--data-dir` 下的一级子目录。 |
 | **桌面客户端 OS** | **Linux 6.6+** · **macOS 15+**（Apple Silicon） · **Windows 11 24H2+**（`x86_64-msvc`） | 单一纯同步客户端二进制（CLI + `127.0.0.1` 本机浏览器 UI），零重型 GUI 框架。 |
 | **语言基线** | **Rust Edition 2024**（稳定版 `1.100.0`） | 本地与 CI 锁定统一工具链；`DropGuard` 管理客户端发布的临时文件。 |

@@ -144,7 +144,7 @@ zxs-prepare prune /mnt/disk1 资料/初稿.txt --renumber
 
 ### 1. 构建基线与桌面/服务端编译
 
-仓库通过 `rust-toolchain.toml` 锁定 **Rust 1.100.0**，服务端与客户端各自锁定离线 `vendor/`（`zxs-prepare` 复用客户端 `vendor/`），全程无需联网下载 crate。需要本机 C 编译器与链接器；服务端和桌面客户端的 `x86_64` 构建默认启用 `x86-64-v3`；磁盘准备工具不要求该基线。目标系统基线：服务端 Linux 6.6+（amd64 / arm64）；桌面端 Linux 6.6+、macOS 15+（Apple Silicon）、Windows 11 24H2+（MSVC）。
+仓库通过 `rust-toolchain.toml` 锁定 **Rust 1.100.0**，服务端与客户端各自锁定离线 `vendor/`（`zxs-prepare` 复用客户端 `vendor/`），全程无需联网下载 crate。需要本机 C 编译器与链接器；服务端的 `x86_64` 构建默认使用通用 `x86-64`，不要求 AVX；桌面客户端仍使用 `x86-64-v3`，磁盘准备工具不要求 v3。目标系统基线：服务端 Linux 6.6+（amd64 / arm64）；桌面端 Linux 6.6+、macOS 15+（Apple Silicon）、Windows 11 24H2+（MSVC）。
 
 ```sh
 (cd zxs-server && cargo build --release --offline --locked)
