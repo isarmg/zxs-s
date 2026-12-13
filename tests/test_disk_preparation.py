@@ -31,23 +31,22 @@ class DiskPreparation(TestCase):
         (disk / "Album/.zxsignore").write_text(manifest, encoding="utf-8")
         (disk / "Album/\ufeffphoto.jpg").write_bytes(b"ignored photo")
         (disk / "notes.txt").write_bytes(b"text")
-        report = json.loads(t.local(PREPARE, ["prepare", disk, "--bundle", "Album"]))
         system = disk / ".zxs"
         work = system / "prepare"
+        # Stop just before marker publication to keep the real pending inventory.
+        blocked_marker = work / "disk.tmp"
+        blocked_marker.mkdir(parents=True)
+        t.local(PREPARE, ["prepare", disk, "--bundle", "Album"], expected=1)
+        blocked_marker.rmdir()
+        pending = work / "pending.json"
+        report = json.loads(pending.read_text())
         stage = work / "tree"
         stage.mkdir()
         marker = system / "disk.toml"
-        identity = marker.read_bytes()
-        pending = work / "pending.json"
+        identity = f'kind = "data"\ndisk_id = "{report["disk_id"]}"\n'.encode()
         # Reconstruct the on-disk state just after backing up the originals.
-        marker.unlink()
         for name in ("Album.zip", "notes.txt"):
             (disk / name).rename(stage / name)
-        pending.write_text(json.dumps({
-            "kind": "data", "disk_id": report["disk_id"],
-            "originals": ["Album", "notes.txt"], "published": ["Album.zip", "notes.txt"],
-            "containers": 2,
-        }))
         verify = t.offline("verify")
         self.assertIn("Verified 0 versions", verify)
         self.assertIn("Data disks: disk1, disk2", verify.splitlines())

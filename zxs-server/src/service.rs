@@ -214,10 +214,28 @@ fn new_container_id() -> Result<ContainerId> {
     ContainerId::parse(hex(bytes))
 }
 
+// Only the benchmark build reads the clock. Normal release builds fold all samples to zero.
+fn benchmark_clock() -> impl Fn() -> u128 {
+    let start = cfg!(feature = "perf-timings").then(std::time::Instant::now);
+    move || start.map_or(0, |instant| instant.elapsed().as_nanos())
+}
+
 fn load_index(store: &Store) -> Result<Db> {
+    let elapsed = benchmark_clock();
     store.sync_online_disks()?;
+    let syncfs_ns = elapsed();
     let db = maintenance::rebuild(store)?;
+    let ready = elapsed();
     store.reset_staging()?;
+    if cfg!(feature = "perf-timings") {
+        let load_ns = elapsed();
+        tracing::info!(
+            syncfs_ns,
+            staging_ns = load_ns - ready,
+            load_ns,
+            "zxs-startup"
+        );
+    }
     Ok(db)
 }
 

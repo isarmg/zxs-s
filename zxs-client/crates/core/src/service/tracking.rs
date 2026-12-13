@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::domain::{ContainerId, Recycled};
+use crate::domain::{ContainerId, FolderPath, Recycled};
 
 use super::{Error, LocalPath, Remote, Result, Track, VersionNum, Workspace, invalid, kind};
 
@@ -27,12 +27,13 @@ impl Workspace {
 
     /// Moves a missing tracked entry to the server recycle bin.
     /// # Errors
-    /// Returns an error if the entry is present locally or the expected container or version changed.
+    /// Returns an error if the entry is present locally or the selected ID, path or version changed.
     pub fn sync_delete(
         &self,
         remote: &Remote,
         path: &Path,
         (expected_id, expected_version): (Option<&ContainerId>, Option<VersionNum>),
+        expected_path: Option<FolderPath>,
     ) -> Result<Recycled> {
         let path = self.layout.local(path)?;
         let mut track = self
@@ -41,16 +42,29 @@ impl Workspace {
         if self.db.interrupted_checkout(&track.container_id)?.is_some() {
             return Err(Error::CheckoutInterrupted);
         }
-        if kind(&self.layout.path(&path)?)?.is_some() {
-            return Err(Error::LocalConflict(
+        let ensure_missing = || match kind(&self.layout.path(&path)?)? {
+            None => Ok(()),
+            Some(_) => Err(Error::LocalConflict(
                 "同步删除仅适用于本地已缺失的追踪项".into(),
-            ));
-        }
-        if track.endpoint != remote.endpoint() {
-            self.tracked_container(remote, &mut track)?;
-        }
+            )),
+        };
+        ensure_missing()?;
+        // Only a mirror's local path records the previously observed remote location.
+        let selected = if !track.mirrored && expected_path.is_none() {
+            let summary = self.tracked_container(remote, &mut track);
+            ensure_missing()?;
+            summary.and_then(|file| file.folder.child(&file.name))
+        } else {
+            if track.endpoint != remote.endpoint() {
+                self.tracked_container(remote, &mut track)?;
+                ensure_missing()?;
+            }
+            expected_path.map_or_else(|| path.remote_folder(), Ok)
+        };
         let version = expected_version.unwrap_or(track.version);
-        match remote.recycle_file(&track.container_id, Some(version), None) {
+        match selected
+            .and_then(|p| remote.recycle_file(&track.container_id, Some(version), Some(&p)))
+        {
             Ok(entry) => self
                 .db
                 .forget(&path, Some(&track.container_id))

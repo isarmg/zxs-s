@@ -41,9 +41,10 @@ impl Workspace {
         let Some(current) = current else {
             return Err(error.unwrap_or_else(changed_same_name));
         };
+        let id = &current.container_id;
         if !matches!(request.on_conflict, ConflictChoice::New)
             && let Some(CommitTarget::SameName { same_name }) = &request.expected_container
-            && same_name != &current.container_id
+            && same_name != id
         {
             return Err(changed_same_name());
         }
@@ -54,11 +55,11 @@ impl Workspace {
         let conflict_target = match target {
             Target::Existing(expected) => confirmation(expected, &current)?,
             Target::New(_) => CommitTarget::SameName {
-                same_name: current.container_id.clone(),
+                same_name: id.clone(),
             },
         };
         if new_target {
-            if let Some(track) = self.db.track_for_container(&current.container_id)?
+            if let Some(track) = self.db.track_for_container(id)?
                 && track.path != *job.local
             {
                 let message = format!(
@@ -67,11 +68,7 @@ impl Workspace {
                 );
                 return Err(Error::CommitConflict(message, conflict_target));
             }
-            if job
-                .checkouts
-                .iter()
-                .any(|entry| entry.container_id == current.container_id)
-            {
+            if job.checkouts.iter().any(|entry| &entry.container_id == id) {
                 return Err(Error::CheckoutInterrupted);
             }
         }
@@ -79,7 +76,6 @@ impl Workspace {
             if matches!(job.contents.snapshot, crate::domain::Snapshot::Bundle(_)) {
                 crate::zip_bundle::require_bundle_suffix(current.name.as_str())?;
             }
-            let id = &current.container_id;
             let detail = self.record_unavailable(&job, id, job.remote.detail(id))?;
             let (container, version) = detail
                 .select_version(None)
@@ -108,7 +104,7 @@ impl Workspace {
             if matches!(&sent, Err(error) if error.conflict_reason() == Some(ConflictReason::PathChanged))
                 && matches!(request.expected_container, Some(CommitTarget::At { .. }))
             {
-                confirmation(&current, &self.commit_summary(&job, &current.container_id)?)?;
+                confirmation(&current, &self.commit_summary(&job, id)?)?;
             }
             return self.record_commit(job, sent?);
         }

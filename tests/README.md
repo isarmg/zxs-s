@@ -41,6 +41,22 @@ python3 tests/run.py --suite browser
 
 GitHub Actions 在 Linux x86_64 和原生 ARM64 上各构建一次调试二进制，分别启动本架构的四个集成分片和冒烟作业。Linux x86_64 同时并行运行六个 Chromium 分片。可用 `ZXS_BROWSER_SHARD=1/6` 单独运行一个分片，子测试随父测试一起运行。联合发布复用同一提交在 `main` 上通过的完整 CI，缺少通过记录时会运行发布验证。
 
+## 存储基准
+
+在 Linux 的临时库上启动新服务进程并调用 `PATCH /folders`，测量同盘、等长名称的目录改名。默认构建不采集分段计时。以下命令从仓库根目录运行，先构建完整版准备工具，再构建带计时的服务端：
+
+```sh
+(cd tools/zxs-prepare && cargo build --locked --offline)
+(cd zxs-server && cargo build --release --locked --offline --features perf-timings)
+ZXS_SERVER_BIN="$PWD/zxs-server/target/release/zxs" python3 tests/perf_storage.py \
+  --scratch /path/to/scratch --sizes 100 1000 --versions 2 --archives 10 --starts 5 --moves 4
+```
+
+`--scratch` 指向已有、可写且有足够空间和 inode 的测试目录。脚本只在新建的临时子目录内生成与清理样本，使用空原件，每 100 个容器分为一组。所有样本都在同一文件系统，默认不清空页缓存；服务端启动时照常对所在文件系统执行 `syncfs`。大规模测试建议独占测试盘，先小规模试跑。每种规模输出一行 JSON，每项含样本数和最近秩 p50、p95。小样本 p95 可能等于最大值。
+
+- 启动：`process_to_listen_ms` 为启动进程至读取监听日志，`load_ms` 为加载索引及前后处理。明细包含 `syncfs_ms`（含盘身份核对）、`live_ms` 和 `archives_ms`（目录枚举）、`metadata_ms`（读容器与版本快照）、`index_ms`（建库、写入、提交及其余循环开销）、`staging_ms`（暂存清理）。`startup_peak_rss_mib` 是登录前读取的服务进程 VmHWM，不等同于常驻传输缓冲。
+- 每次启动后改名 `--moves` 次。区分 `rename_ms`（磁盘改名及父目录同步）、`update_ms`（索引事务）和 `request_ms`（本机请求全程，含校验和回执）。三者分别统计，分位数不能直接相加。
+
 ## 覆盖与断言
 
 | 行为 | 覆盖内容 | 用例 |

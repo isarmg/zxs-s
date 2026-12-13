@@ -20,6 +20,9 @@ pub struct TreeReport {
     pub unattempted_moves: BTreeMap<FolderPath, FolderPath>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub rejected_moves: BTreeMap<FolderPath, FolderPath>,
+    // Original identities for guarded, individual follow-up. Never include lost receipts.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub remaining_move_ids: BTreeMap<FolderPath, ContainerId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uncertain_move: Option<PathMove>,
 }
@@ -184,6 +187,8 @@ impl Remote {
                 | Error::PasswordRejected(_)
                 | Error::Remote { .. }),
             ) if [400, 401, 403, 404, 409, 413, 422].contains(&error.status()) => {
+                tree.remaining_move_ids
+                    .insert(change.from.clone(), id.clone());
                 tree.rejected_moves.insert(change.from, change.to);
                 return Err(error);
             }
@@ -258,6 +263,7 @@ impl Remote {
                     .insert(path.clone(), rebase(path, source, target)?);
             }
         }
+        let mut files = inventory.files.into_iter();
         let mut active = source.clone();
         let result: Result<()> = (|| {
             for path in create_folders {
@@ -271,7 +277,7 @@ impl Remote {
                     return Err(occupied(&active));
                 }
             }
-            for (path, item) in inventory.files {
+            for (path, item) in files.by_ref() {
                 active.clone_from(&path);
                 let receipt = if target.is_some() {
                     let to = tree
@@ -313,6 +319,10 @@ impl Remote {
             }
             Ok(())
         })();
+        if target.is_some() {
+            tree.remaining_move_ids
+                .extend(files.map(|(path, item)| (path, item.container_id)));
+        }
         let mut issues = conflicts.issues.into_iter();
         tree.failure = match result {
             Ok(()) => issues.next(),

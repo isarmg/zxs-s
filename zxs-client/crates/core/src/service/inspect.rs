@@ -1,19 +1,15 @@
-use std::{collections::BTreeSet, path::PathBuf};
+use std::collections::BTreeSet;
 
 use rayon::prelude::*;
 
-use super::{Workspace, browse};
-
-use crate::{
-    domain::{
-        Blake3Hash, BundleSnapshot, EntryKind, Error, FileState, InterruptedCheckout, LocalPath,
-        Result, Snapshot, Stamp, Status, Track,
-    },
-    store::{
-        digest,
-        layout::{Layout, entry_metadata},
-    },
-    zip_bundle::{self, ScannedMember},
+use super::{
+    EntryKind, Error, FileState, InterruptedCheckout, Layout, LocalPath, Path, PathBuf, Result,
+    Snapshot, Status, Track, Workspace, browse, zip_bundle,
+};
+use crate::domain::{Blake3Hash, BundleSnapshot, Stamp};
+use crate::store::{
+    digest,
+    layout::{entry_metadata, stamp},
 };
 
 pub(super) fn status(
@@ -36,31 +32,22 @@ pub(super) fn status(
     let tracked: Vec<_> = tracks
         .par_iter()
         .filter(|track| !interrupted.contains(&track.container_id))
-        .map(|track| {
-            let (state, file_digest) = match inspect_track(layout, track, true, verify_contents) {
-                Err(Error::Invalid(_)) => (FileState::Modified, None),
-                result => result?,
-            };
-            let bundle = matches!(track.snapshot, Snapshot::Bundle(_));
-            Ok(Status {
-                container_id: Some(track.container_id.clone()),
-                version: Some(track.version),
-                state,
-                file_digest,
-                remote_missing: track.remote_missing,
-                restored_from: track.restored_from,
-                ..browse::untracked(track.path.clone(), bundle)
-            })
-        })
+        .map(|track| tracked_status(layout, track, verify_contents))
         .collect();
     let mut statuses = Vec::new();
     let mut links = Vec::new();
     for item in tracked {
-        match item {
-            Ok(status) => statuses.push(status),
-            Err(Error::SymbolicLink(path)) => links.push(path),
-            Err(error) => return Err(error),
+        let (status, refreshed) = match item {
+            Err(Error::SymbolicLink(path)) => {
+                links.push(path);
+                continue;
+            }
+            result => result?,
+        };
+        if let Some(track) = refreshed {
+            workspace.db.relocate(&track.path, &track)?;
         }
+        statuses.push(status);
     }
     for checkout in checkouts
         .iter()
@@ -82,6 +69,29 @@ pub(super) fn status(
     Ok((statuses, links, warnings))
 }
 
+fn tracked_status(
+    layout: &Layout,
+    track: &Track,
+    verify: bool,
+) -> Result<(Status, Option<Box<Track>>)> {
+    let (state, checked) = match inspect_track(layout, track, true, verify) {
+        Err(Error::Invalid(_)) => (FileState::Modified, Checked::default()),
+        result => result?,
+    };
+    let bundle = matches!(track.snapshot, Snapshot::Bundle(_));
+    let status = Status {
+        container_id: Some(track.container_id.clone()),
+        version: Some(track.version),
+        custom_checkout: !track.mirrored && matches!(state, FileState::Missing),
+        state,
+        file_digest: checked.digest,
+        remote_missing: track.remote_missing,
+        restored_from: track.restored_from,
+        ..browse::untracked(track.path.clone(), bundle)
+    };
+    Ok((status, checked.refreshed))
+}
+
 pub(super) fn local_state(
     layout: &Layout,
     track: &Track,
@@ -90,72 +100,119 @@ pub(super) fn local_state(
     inspect_track(layout, track, false, verify_contents).map(|(state, _)| state)
 }
 
+#[derive(Default)]
+struct Checked {
+    digest: Option<(Stamp, Blake3Hash)>,
+    refreshed: Option<Box<Track>>,
+}
+
+impl Workspace {
+    pub(super) fn sync_state(&self, track: &mut Track, verify: bool) -> Result<FileState> {
+        let (state, checked) = inspect_track(&self.layout, track, false, verify)?;
+        if let Some(current) = checked.refreshed {
+            *track = *current;
+            self.db.relocate(&track.path, track)?;
+        }
+        Ok(state)
+    }
+}
+
+fn stable_digest(path: &Path, before: &Stamp) -> Result<Blake3Hash> {
+    let hash = digest::file(path)?;
+    if stamp(path)? != *before {
+        let path = path.display();
+        return Err(Error::LocalConflict(format!("校验期间文件已改变：{path}")));
+    }
+    Ok(hash)
+}
+
 fn inspect_track(
     layout: &Layout,
     track: &Track,
     directory_scan: bool,
-    verify_contents: bool,
-) -> Result<(FileState, Option<(Stamp, Blake3Hash)>)> {
+    verify: bool,
+) -> Result<(FileState, Checked)> {
+    let mut checked = Checked::default();
     let target = match layout.path(&track.path) {
-        Err(Error::LocalConflict(_)) if directory_scan => {
-            return Ok((FileState::Missing, None));
-        }
+        Err(Error::LocalConflict(_)) if directory_scan => return Ok((FileState::Missing, checked)),
         result => result?,
     };
-    // Directory submission compares contents even when an editor only touched the timestamp.
-    let content_only = directory_scan && verify_contents;
+    let dirty = Ok((FileState::Modified, Checked::default()));
     match (&track.snapshot, entry_metadata(&target)?) {
-        (_, None) => return Ok((FileState::Missing, None)),
-        _ if track.restored_from.is_some() => return Ok((FileState::Modified, None)),
+        (_, None) => return Ok((FileState::Missing, checked)),
+        _ if track.restored_from.is_some() => return dirty,
         (Snapshot::File(file), Some((EntryKind::File, metadata))) => {
-            let stamp = Stamp::from_metadata(&metadata)?;
-            if stamp != file.stamp && !(content_only && stamp.size == file.stamp.size) {
-                return Ok((FileState::Modified, None));
+            let seen = Stamp::from_metadata(&metadata)?;
+            if seen != file.stamp && !(verify && seen.size == file.stamp.size) {
+                return dirty;
             }
-            if let Some(actual) = verify_contents.then(|| digest::file(&target)).transpose()?
-                && actual != file.blake3
-            {
-                return Ok((FileState::Modified, Some((stamp, actual))));
+            if verify {
+                let hash = stable_digest(&target, &seen)?;
+                if hash != file.blake3 {
+                    checked.digest = Some((seen, hash));
+                    return Ok((FileState::Modified, checked));
+                }
+                if seen != file.stamp {
+                    checked.refreshed = Some(Box::new(Track {
+                        snapshot: Snapshot::file(seen, hash),
+                        ..track.clone()
+                    }));
+                }
             }
         }
         (Snapshot::Bundle(previous), Some((EntryKind::Directory, _)))
             if let Some(manifest) = zip_bundle::manifest_path(&target)? =>
         {
             let members = zip_bundle::collect(&target, &manifest)?;
-            if !same_bundle_contents(&members, previous, verify_contents, content_only)? {
-                return Ok((FileState::Modified, None));
-            }
+            return inspect_bundle(track, previous, &members, verify);
         }
-        _ => return Ok((FileState::Modified, None)),
+        _ => return dirty,
     }
-    Ok((FileState::Clean, None))
+    Ok((FileState::Clean, checked))
 }
 
-fn same_bundle_contents(
-    members: &[ScannedMember],
+fn inspect_bundle(
+    track: &Track,
     previous: &BundleSnapshot,
+    members: &[zip_bundle::ScannedMember],
     verify: bool,
-    content_only: bool,
-) -> Result<bool> {
+) -> Result<(FileState, Checked)> {
+    let dirty = Ok((FileState::Modified, Checked::default()));
     let pairs = members.iter().zip(previous);
     if members.len() != previous.len()
         || !pairs.clone().all(|(member, (path, file))| {
             let seen = member.stamp.as_ref();
             let saved = file.as_ref().map(|file| &file.stamp);
             member.path == *path
-                && (seen == saved || content_only && seen.map(|s| s.size) == saved.map(|s| s.size))
+                && (seen == saved || verify && seen.map(|s| s.size) == saved.map(|s| s.size))
         })
     {
-        return Ok(false);
+        return dirty;
     }
-    if verify {
-        for (member, (path, file)) in pairs {
-            let Some(file) = file else { continue };
-            zip_bundle::check_source(&member.source, path.depth())?;
-            if digest::file(&member.source)? != file.blake3 {
-                return Ok(false);
-            }
+    let mut checked = Checked::default();
+    if !verify {
+        return Ok((FileState::Clean, checked));
+    }
+    // Discard all tentative stamp updates if even one included member changed.
+    for (member, (path, file)) in pairs {
+        let (Some(seen), Some(file)) = (&member.stamp, file) else {
+            continue;
+        };
+        zip_bundle::check_source(&member.source, path.depth())?;
+        if stable_digest(&member.source, seen)? != file.blake3 {
+            return dirty;
+        }
+        if seen == &file.stamp {
+            continue;
+        }
+        let current = checked
+            .refreshed
+            .get_or_insert_with(|| Box::new(track.clone()));
+        if let Snapshot::Bundle(saved) = &mut current.snapshot
+            && let Some(Some(data)) = saved.get_mut(path)
+        {
+            data.stamp.clone_from(seen);
         }
     }
-    Ok(true)
+    Ok((FileState::Clean, checked))
 }

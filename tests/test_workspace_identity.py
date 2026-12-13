@@ -6,11 +6,69 @@ from pathlib import Path
 from unittest import skipUnless
 
 from behavior_support import ServerCase
-from smoke import CLIENT, open_database
+from smoke import CLIENT, open_database, proxy_requests
 from workspace_selection import ui
 
 
 class WorkspaceIdentity(ServerCase):
+    def test_sync_delete_guards_mirror_path_even_when_id_and_version_are_unchanged(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        cid = self.create("/disk1", "before.txt", b"one")["container"]["container_id"]
+        self.append(cid, 1, b"two")
+        local = t.cli(t.b, "checkout", cid)["local"]
+        (t.b / local).unlink()
+        new_path = "/disk1/after.txt"
+        t.http("POST", f"/containers/{cid}/move", 200, {"from": "/" + local, "to": new_path})
+
+        t.cli(t.b, "sync-delete", local, expected=3)
+        t.cli(t.b, "sync-delete", local, "--expected-version", 2, expected=3)
+        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
+        row, = t.cli(t.b, "status")["entries"]
+        self.assertEqual((row["container_id"], row["state"], row["version"]), (cid, "missing", 2))
+        receipt = t.cli(t.b, "sync-delete", local, "--expected-path", new_path)
+        self.assertEqual(receipt["container"]["container_id"], cid)
+        for version, data in enumerate((b"one", b"two"), 1):
+            archived = t.archived(receipt) / f"after.txt/v{version:06d}/before.txt"
+            self.assertEqual(archived.read_bytes(), data)
+        self.assertEqual(t.cli(t.b, "status")["entries"], [])
+
+    def test_sync_delete_custom_checkout_uses_the_remote_path(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        cid = self.create("/disk1/docs", "report.txt", b"one")["container"]["container_id"]
+        local = t.cli(t.b, "checkout", cid, "--to", "backup.txt")["local"]
+        (t.b / local).unlink()
+        t.cli(t.b, "sync-delete", local, "--expected-path", "/" + local, expected=3)
+        self.assertEqual(t.http("GET", "/recycle", 200)[0]["entries"], [])
+        receipt = t.cli(t.b, "sync-delete", local)
+        self.assertEqual(receipt["container"]["name"], "report.txt")
+        self.assertEqual(t.cli(t.b, "status")["entries"], [])
+
+    def test_sync_delete_custom_checkout_rechecks_local_absence_after_lookup(self):
+        t = self.zxs
+        cid = self.create("/disk1", "report.txt", b"one")["container"]["container_id"]
+        local = t.b / "backup.txt"
+        armed = False
+        requests = []
+
+        def restore_during_lookup(request, response, _body):
+            if armed and request.path.startswith("/containers"):
+                requests.append(request.command)
+                if request.command == "GET" and response.status == 200:
+                    local.write_bytes(b"restored")
+            return True
+
+        with proxy_requests(t.port, restore_during_lookup) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            t.cli(t.b, "checkout", cid, "--to", local)
+            local.unlink()
+            armed = True
+            t.cli(t.b, "sync-delete", local, expected=3)
+        self.assertEqual(requests, ["GET"])
+        self.assertEqual(local.read_bytes(), b"restored")
+        self.assertEqual(self.detail(cid)["container"]["name"], "report.txt")
+
     def test_sync_distinguishes_quick_checks_from_verified_local_contents(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

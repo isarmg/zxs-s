@@ -279,6 +279,8 @@ pub struct Status {
     #[serde(skip)]
     pub(crate) file_digest: Option<(Stamp, Blake3Hash)>,
     pub remote_missing: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub custom_checkout: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restored_from: Option<VersionNum>,
     #[serde(skip_serializing_if = "Option::is_none")]

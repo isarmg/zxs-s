@@ -218,6 +218,10 @@ for (const [moving, title, reconnect] of [
   }
   assert.deepEqual((await fixture.cliAsync(source, "ls", "/" + folder)).containers, remaining);
   if (moving) {
+    const pending = remaining[1], path = "/" + folder + "/" + pending.name;
+    assert.deepEqual(tree.remaining_move_ids, { [path]: pending.container_id });
+    await dialog.getByText(`尚未尝试：${path} → /disk1/资料/${pending.name}（原 ID ${pending.container_id}）`, { exact: true }).waitFor();
+    await dialog.getByText(/核对源和目标.*不要重新移动整个目录/).waitFor();
     const [moved] = (await fixture.cliAsync(source, "ls", "/disk1/资料")).containers;
     assert.deepEqual([moved.name, tree.files[0].new_container_id], [done.name, moved.container_id]);
     assert.notEqual(moved.container_id, done.container_id);
@@ -261,6 +265,67 @@ test("a stale workspace deletion asks again before recycling the newer version",
   assert.deepEqual([tracked.path, tracked.state, tracked.version], [folder + "/" + name, "missing", 1]);
 });
 
+for (const custom of [false, true]) test(`sync-delete reconfirms the exact server path for a ${custom ? "custom checkout" : "mirror"}`, { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror, source } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const args = custom ? ["--to", folder + "/副本.txt"] : [];
+  const { local } = fixture.cli(mirror, "checkout", file.container_id, ...args);
+  await rm(join(mirror, local));
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const confirm = dialog.getByRole("button", { name: "移入回收站", exact: true });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await button("disk0").click();
+  await button("资料").click();
+  await button("同步删除").click();
+  await dialog.getByText("/" + folder + "/" + file.name, { exact: true }).waitFor();
+  await dialog.getByText(/整个容器及全部版本/).waitFor();
+
+  for (const name of ["重命名.txt", "再次移动.txt"]) {
+    fixture.cli(source, "patch", file.container_id, "--name", name);
+    await confirm.click();
+    await dialog.getByText("/" + folder + "/" + name, { exact: true }).waitFor();
+    await dialog.getByText(/远端路径已改变.*整个容器及全部版本/).waitFor();
+    assert.deepEqual(fixture.cli(mirror, "recycle").entries, []);
+  }
+  await confirm.click();
+  await dialog.waitFor({ state: "hidden" });
+  const [{ container }] = fixture.cli(mirror, "recycle").entries;
+  assert.deepEqual([container.name, container.container_id], ["再次移动.txt", file.container_id]);
+  assert.ok(!fixture.cli(mirror, "status").entries.some(row => row.path === local || row.container_id === file.container_id));
+});
+
+test("sync-delete offers explicit untracking when a custom checkout is already recycled", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror, source } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const { local } = fixture.cli(mirror, "checkout", file.container_id, "--to", folder + "/副本.txt");
+  await rm(join(mirror, local));
+  fixture.cli(source, "recycle", "move", file.container_id);
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await button("disk0").click();
+  await button("资料").click();
+  await button("同步删除").click();
+  await dialog.getByRole("alert").getByText(/远端文件当前不可用，未执行回收/).waitFor();
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  const tracked = () => fixture.cli(mirror, "status").entries.some(row => row.container_id === file.container_id);
+  assert.ok(tracked());
+  await button("同步删除").click();
+  await dialog.getByRole("button", { name: "解除追踪", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.ok(!tracked());
+  assert.equal(fixture.cli(mirror, "recycle").entries[0].container.container_id, file.container_id);
+});
+
 test("unclassified deletion conflicts preserve the server message and do not request a newer version", { timeout: 30_000 }, async t => {
   const requests = [];
   let reason;
@@ -290,7 +355,8 @@ test("unclassified deletion conflicts preserve the server message and do not req
     await dialog.getByRole("button", { name: "移入回收站", exact: true }).click();
     await dialog.getByRole("alert").getByText("HTTP 409: fixture conflict " + (reason ?? "unclassified"), { exact: true }).waitFor();
     assert.ok(await dialog.getByText(/回收服务器上的 v1/).isVisible());
-    assert.deepEqual(requests, [["DELETE", "/containers/" + file.container_id + "?expected_version=1"]]);
+    const path = encodeURIComponent("/" + folder + "/" + file.name);
+    assert.deepEqual(requests, [["DELETE", "/containers/" + file.container_id + "?expected_version=1&expected_path=" + path]]);
   }
 });
 

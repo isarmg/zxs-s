@@ -37,13 +37,22 @@ impl State {
                 tracing::error!(%tx_id, stage, %error, "entering recovery mode");
             }
         };
+        let elapsed = super::benchmark_clock();
         let retired = self
             .store
             .apply_files(tx_id, change)
             .inspect_err(|error| enter_recovery("apply_files", error))?;
+        let rename_ns = elapsed();
         self.db
             .write(|tx| db::apply_change(tx, change))
             .inspect_err(|error| enter_recovery("update_index", error))?;
+        if cfg!(feature = "perf-timings") && matches!(change, Change::MoveFolder { .. }) {
+            tracing::info!(
+                rename_ns,
+                update_ns = elapsed() - rename_ns,
+                "zxs-folder-move"
+            );
+        }
         Ok(retired)
     }
 }

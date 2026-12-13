@@ -189,14 +189,17 @@ pub(crate) struct SyncDeleteArgs {
     path: PathBuf,
     #[arg(long)]
     expected_version: Option<VersionNum>,
+    /// Full remote path confirmed before recycling the container and all versions.
+    #[arg(long)]
+    expected_path: Option<FolderPath>,
     #[arg(skip)]
     expected_container: Option<ContainerId>,
 }
 
 impl SyncDeleteArgs {
-    pub fn run(&self, root: &Path, remote: &Remote) -> Result<impl Serialize> {
+    pub fn run(self, root: &Path, remote: &Remote) -> Result<impl Serialize> {
         let expected = (self.expected_container.as_ref(), self.expected_version);
-        Workspace::open(root)?.sync_delete(remote, &self.path, expected)
+        Workspace::open(root)?.sync_delete(remote, &self.path, expected, self.expected_path)
     }
 }
 

@@ -128,17 +128,9 @@ fn unreadable_parent_prepare_record_blocks_nested_initialization() -> Result<()>
     let child = disk.root.join("Album");
     fs::create_dir(&child)?;
     let lock = disk.lock()?;
-    fs::create_dir_all(disk.stage().join("Album"))?;
-    paths::write_json(
-        &disk.pending(),
-        &Pending {
-            kind: DiskKind::Data,
-            disk_id: identifier(None)?,
-            originals: vec!["Album".into()],
-            published: vec!["Album".into()],
-            containers: 0,
-        },
-    )?;
+    fs::create_dir(disk.stage())?;
+    let tree = build::stage(&disk.root, &disk.stage(), "disk1", &[])?;
+    paths::write_json(&disk.pending(), &Pending::prepared(tree)?)?;
     drop(lock);
 
     let permissions = disk.work.metadata()?.permissions();
@@ -643,13 +635,7 @@ fn resume_finishes_a_partially_published_disk() -> Result<()> {
         fs::write(photos.join("b.txt"), b"beta")?;
         fs::create_dir(disk.stage())?;
         let tree = build::stage(root, &disk.stage(), "disk1", &[])?;
-        let record = Pending {
-            kind: DiskKind::Data,
-            disk_id: identifier(None)?,
-            originals: tree.originals,
-            published: tree.published,
-            containers: tree.containers,
-        };
+        let record = Pending::prepared(tree)?;
         paths::write_json(&disk.pending(), &record)?;
         for attempt in [
             scan(&photos, "").map(|_| ()),
@@ -698,13 +684,7 @@ fn resume_rejects_linked_preparation_metadata() -> Result<()> {
     let fixture = Fixture::new()?;
     let disk = Disk::read(&fixture.0)?;
     let lock = disk.lock()?;
-    let record = Pending {
-        kind: DiskKind::Recycle,
-        disk_id: identifier(None)?,
-        originals: Vec::new(),
-        published: Vec::new(),
-        containers: 0,
-    };
+    let record = Pending::empty(DiskKind::Recycle)?;
     let pending = disk.pending();
     let copy = disk.work.join("record-copy");
     paths::write_json(&copy, &record)?;
@@ -742,16 +722,7 @@ fn resume_checks_staged_output_before_relocating_sources() -> Result<()> {
     fs::create_dir(root.join("Photos"))?;
     fs::create_dir(disk.stage())?;
     let tree = build::stage(root, &disk.stage(), "disk1", &[])?;
-    paths::write_json(
-        &disk.pending(),
-        &Pending {
-            kind: DiskKind::Data,
-            disk_id: identifier(None)?,
-            originals: tree.originals,
-            published: tree.published,
-            containers: tree.containers,
-        },
-    )?;
+    paths::write_json(&disk.pending(), &Pending::prepared(tree)?)?;
     drop(lock);
     let staged = disk.stage().join("Photos");
     fs::remove_dir(&staged)?;
@@ -777,6 +748,128 @@ fn resume_checks_staged_output_before_relocating_sources() -> Result<()> {
 }
 
 #[test]
+fn resume_checks_nested_outputs_and_preserves_sources_until_repaired() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let root = &fixture.0;
+    let disk = Disk::read(root)?;
+    let lock = disk.lock()?;
+    fs::create_dir_all(root.join("Photos/Empty"))?;
+    fs::write(root.join("Photos/note.txt"), b"original")?;
+    fs::create_dir(disk.stage())?;
+    let tree = build::stage(root, &disk.stage(), "disk1", &[])?;
+    paths::write_json(&disk.pending(), &Pending::prepared(tree)?)?;
+    drop(lock);
+    let pending = fs::read(disk.pending())?;
+    let rejected = || -> Result<()> {
+        assert!(resume(root).is_err());
+        assert!(!disk.marker().exists());
+        assert!(!disk.system.join("originals").exists());
+        assert_eq!(fs::read(disk.pending())?, pending);
+        assert_eq!(fs::read(root.join("Photos/note.txt"))?, b"original");
+        Ok(())
+    };
+
+    let stage = disk.stage().join("Photos");
+    for name in [
+        "note.txt",
+        "Empty",
+        "note.txt/.zxs",
+        "note.txt/v000001/.zxs",
+    ] {
+        let missing = stage.join(name);
+        let saved = disk.work.join("saved");
+        fs::rename(&missing, &saved)?;
+        rejected()?;
+        fs::rename(&saved, &missing)?;
+    }
+    let payload = stage.join("note.txt/v000001/note.txt");
+    for replacement in [b"short".as_slice(), b"modified"] {
+        fs::write(&payload, replacement)?;
+        rejected()?;
+        assert_eq!(fs::read(&payload)?, replacement);
+    }
+    fs::write(&payload, b"original")?;
+    fs::rename(stage.join("Empty"), stage.join("Different"))?;
+    rejected()?;
+    fs::rename(stage.join("Different"), stage.join("Empty"))?;
+    let extra = stage.join("note.txt/v000001/extra");
+    fs::write(&extra, "extra")?;
+    rejected()?;
+    fs::remove_file(extra)?;
+    let metadata = stage.join("note.txt/.zxs");
+    let saved = fs::read(&metadata)?;
+    let mut changed: Value = serde_json::from_slice(&saved)?;
+    changed["container_id"] = Value::String(identifier(None)?);
+    fs::write(&metadata, serde_json::to_vec(&changed)?)?;
+    rejected()?;
+    fs::write(&metadata, saved)?;
+    assert_eq!(resume(root)?.containers, 1);
+    assert_eq!(
+        fs::read(root.join("Photos/note.txt/v000001/note.txt"))?,
+        b"original"
+    );
+    Ok(())
+}
+
+#[test]
+fn resume_verifies_already_installed_folders_and_packed_output_names() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let root = &fixture.0;
+    let disk = Disk::read(root)?;
+    let lock = disk.lock()?;
+    fs::create_dir_all(root.join("Photos/a"))?;
+    fs::write(root.join("Photos/a/note.txt"), b"packed")?;
+    fs::write(root.join("Photos/a.txt"), b"plain")?;
+    fs::write(root.join("next.txt"), b"next")?;
+    fs::create_dir(disk.stage())?;
+    let tree = build::stage(root, &disk.stage(), "disk1", &["Photos/a".into()])?;
+    paths::write_json(&disk.pending(), &Pending::prepared(tree)?)?;
+    let originals = disk.system.join("originals");
+    fs::create_dir(&originals)?;
+    for name in ["Photos", "next.txt"] {
+        paths::rename_new(&root.join(name), &originals.join(name))?;
+    }
+    paths::rename_new(&disk.stage().join("Photos"), &root.join("Photos"))?;
+    drop(lock);
+
+    let packed = root.join("Photos/a.zip/v000001/a.zip");
+    let saved = fs::read(&packed)?;
+    fs::write(&packed, b"damaged")?;
+    assert!(resume(root).is_err());
+    assert!(disk.pending().is_file());
+    assert!(!disk.marker().exists());
+    assert!(disk.stage().join("next.txt").is_dir());
+    assert_eq!(fs::read(&packed)?, b"damaged");
+    assert_eq!(fs::read(originals.join("Photos/a/note.txt"))?, b"packed");
+    fs::write(&packed, saved)?;
+    assert_eq!(resume(root)?.containers, 3);
+    Ok(())
+}
+
+#[test]
+fn resume_rejects_unpublished_records_without_an_inventory() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let disk = Disk::read(&fixture.0)?;
+    let lock = disk.lock()?;
+    fs::write(disk.root.join("note.txt"), b"original")?;
+    fs::create_dir(disk.stage())?;
+    let tree = build::stage(&disk.root, &disk.stage(), "disk1", &[])?;
+    let mut record = Pending::prepared(tree)?;
+    record.inventory = None;
+    paths::write_json(&disk.pending(), &record)?;
+    drop(lock);
+    let error = resume(&disk.root)
+        .err()
+        .ok_or_else(|| invalid("旧记录应被拒绝"))?;
+    assert!(error.to_string().contains("原版本"));
+    assert!(disk.pending().is_file());
+    assert!(!disk.marker().exists());
+    assert!(!disk.system.join("originals").exists());
+    assert_eq!(fs::read(disk.root.join("note.txt"))?, b"original");
+    Ok(())
+}
+
+#[test]
 fn resume_checks_all_root_entries_before_relocating_sources() -> Result<()> {
     let fixture = Fixture::new()?;
     let root = &fixture.0;
@@ -787,16 +880,7 @@ fn resume_checks_all_root_entries_before_relocating_sources() -> Result<()> {
     fs::write(root.join("note.txt"), b"note")?;
     fs::create_dir(disk.stage())?;
     let tree = build::stage(root, &disk.stage(), "disk1", &["Album".into()])?;
-    paths::write_json(
-        &disk.pending(),
-        &Pending {
-            kind: DiskKind::Data,
-            disk_id: identifier(None)?,
-            originals: tree.originals,
-            published: tree.published,
-            containers: tree.containers,
-        },
-    )?;
+    paths::write_json(&disk.pending(), &Pending::prepared(tree)?)?;
     drop(lock);
 
     for name in ["unplanned.txt", "Album.zip"] {
@@ -829,13 +913,7 @@ fn empty_disk_resume_keeps_an_unexpected_stage_or_backup_and_withholds_identity(
     let fixture = Fixture::new()?;
     let disk = Disk::read(&fixture.0)?;
     let lock = disk.lock()?;
-    let record = Pending {
-        kind: DiskKind::Recycle,
-        disk_id: identifier(None)?,
-        originals: vec![],
-        published: vec![],
-        containers: 0,
-    };
+    let record = Pending::empty(DiskKind::Recycle)?;
     paths::write_json(&disk.pending(), &record)?;
     drop(lock);
     for directory in [disk.stage(), disk.system.join("originals")] {
@@ -875,6 +953,7 @@ fn invalid_prepare_plans_do_not_move_the_first_source() -> Result<()> {
             originals: sources.into_iter().map(str::to_owned).collect(),
             published: outputs.into_iter().map(str::to_owned).collect(),
             containers: 1,
+            inventory: Some(crate::inventory::Inventory::default().digest()),
         };
         paths::write_json(&disk.pending(), &record)?;
         assert!(resume(&disk.root).is_err());
@@ -903,6 +982,7 @@ fn resume_cleans_a_published_disk_after_server_changes() -> Result<()> {
             originals: vec!["notes.txt".into()],
             published: vec!["notes.txt".into()],
             containers: 1,
+            inventory: None,
         },
     )?;
     fs::rename(root.join("notes.txt"), root.join("renamed.txt"))?;

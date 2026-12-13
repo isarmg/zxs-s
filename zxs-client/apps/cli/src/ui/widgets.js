@@ -32,16 +32,11 @@ export function create(tag, text, className) {
   return node;
 }
 
-export function icon(name, large = false) {
+export function icon(name) {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("class", large ? "svg large" : "svg");
+  svg.setAttribute("class", "svg");
   svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.5");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
   svg.setAttribute("aria-hidden", "true");
   const path = document.createElementNS(ns, "path");
   path.setAttribute("d", paths[name]);
@@ -131,9 +126,7 @@ export function show(message, kind = "success") {
 
 export function field(name, label, options = {}) {
   const wrapper = create("label", label, options.type === "checkbox" ? "check" : "");
-  const input = create("input");
-  input.name = name;
-  Object.assign(input, options);
+  const input = Object.assign(create("input"), { name }, options);
   if (options.type === "checkbox") wrapper.prepend(input);
   else wrapper.append(input);
   return wrapper;
@@ -189,9 +182,7 @@ export function dialog(title, fields, { label, submit, danger = false, warning, 
   if (warning) inlineError(warning);
   const submitButton = $("dialog-submit");
   submitButton.classList.toggle("danger", danger);
-  submitButton.textContent = label || "";
-  submitButton.hidden = !submit;
-  submitButton.disabled = false;
+  Object.assign(submitButton, { textContent: label || "", hidden: !submit, disabled: false });
   if (!popup.open) popup.showModal();
   ($("dialog-body").querySelector("input, button") || cancel).focus();
   $("dialog-form").onsubmit = async event => {

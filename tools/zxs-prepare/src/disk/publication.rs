@@ -7,7 +7,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Result, invalid,
+    Result, identifier, invalid,
+    inventory::Inventory,
+    metadata::is_hex,
     paths::{self, EntryKind},
 };
 
@@ -25,12 +27,11 @@ impl Disk {
         paths::sync_dir(&self.system)?;
         let record = serde_json::to_vec(&pending)?;
         self.publish_record("pending.tmp", &self.pending(), &record)?;
-        self.finish(pending)
+        self.finish(pending, false)
     }
 
-    pub(super) fn finish(&self, pending: Pending) -> Result<Report> {
+    pub(super) fn finish(&self, pending: Pending, resuming: bool) -> Result<Report> {
         pending.validate()?;
-        let backup = self.backup();
         let stage = self.stage();
         let marker = self.marker();
         let identity = format!(
@@ -40,7 +41,7 @@ impl Disk {
         );
         if !paths::exists(&marker)? {
             paths::sync_dir(&self.work)?;
-            self.switch_tree(&pending, &backup, &stage)?;
+            self.switch_tree(&pending, &stage, resuming)?;
             self.publish_record("disk.tmp", &marker, identity.as_bytes())?;
         } else if paths::read_open_text(paths::open_plain(&marker)?, &marker)? != identity {
             return Err(invalid("盘身份与准备记录不一致"));
@@ -61,7 +62,7 @@ impl Disk {
             kind: pending.kind,
             disk_id: pending.disk_id,
             containers: pending.containers,
-            originals: (!pending.originals.is_empty()).then_some(backup),
+            originals: (!pending.originals.is_empty()).then(|| self.backup()),
         })
     }
 
@@ -74,8 +75,9 @@ impl Disk {
         paths::rename_new(&scratch, target)
     }
 
-    fn switch_tree(&self, pending: &Pending, backup: &Path, stage: &Path) -> Result<()> {
-        let saved = recorded_entries(backup, &pending.originals, false)?;
+    fn switch_tree(&self, pending: &Pending, stage: &Path, resuming: bool) -> Result<()> {
+        let backup = self.backup();
+        let saved = recorded_entries(&backup, &pending.originals, false)?;
         let staged = recorded_entries(stage, &pending.published, true)?;
         let unsaved = pending
             .originals
@@ -89,13 +91,18 @@ impl Disk {
             return Err(invalid("原件尚未全部备份，准备暂存缺少结果"));
         }
         super::check_root(&self.root, unsaved.clone(), installed)?;
+        // Normal preparation just hashed the results. After an interruption, verify the
+        // entire split tree before moving any more originals or publishing the identity.
+        if resuming {
+            pending.verify(&staged, stage, &self.root)?;
+        }
         if !pending.originals.is_empty() {
-            paths::mkdir(backup)?;
+            paths::mkdir(&backup)?;
             for name in unsaved {
                 paths::rename_new(&self.root.join(name), &backup.join(name))?;
             }
             // The backup must be durable before an original name is reused.
-            paths::sync_dir(backup)?;
+            paths::sync_dir(&backup)?;
             paths::sync_dir(&self.system)?;
             paths::sync_dir(&self.root)?;
         }
@@ -122,16 +129,57 @@ pub(super) struct Pending {
     pub(super) originals: Vec<String>,
     pub(super) published: Vec<String>,
     pub(super) containers: usize,
+    // A missing inventory is usable only to clean up an already published, matching disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) inventory: Option<String>,
 }
 
 impl Pending {
+    pub(super) fn empty(kind: DiskKind) -> Result<Self> {
+        Ok(Self {
+            kind,
+            disk_id: identifier(None)?,
+            originals: Vec::new(),
+            published: Vec::new(),
+            containers: 0,
+            inventory: Some(Inventory::default().digest()),
+        })
+    }
+
+    #[cfg(feature = "full")]
+    pub(super) fn prepared(tree: crate::build::Tree) -> Result<Self> {
+        Ok(Self {
+            kind: DiskKind::Data,
+            disk_id: identifier(None)?,
+            originals: tree.originals,
+            published: tree.published,
+            containers: tree.inventory.containers,
+            inventory: Some(tree.inventory.digest()),
+        })
+    }
+
+    fn verify(&self, staged: &BTreeSet<String>, stage: &Path, root: &Path) -> Result<()> {
+        let expected = self.inventory.as_deref().ok_or_else(|| invalid(
+            "旧准备记录没有完整清单，无法安全继续。请先核对原件、备份和暂存结果，确认完整后用原版本完成准备，或从备份恢复原件后重新准备"
+        ))?;
+        let mut actual = Inventory::default();
+        let mut names: Vec<_> = self.published.iter().collect();
+        names.sort_unstable();
+        for name in names {
+            let parent = if staged.contains(name) { stage } else { root };
+            actual.inspect(&parent.join(name), name)?;
+        }
+        if actual.containers != self.containers || actual.digest() != expected {
+            return Err(invalid(format!(
+                "准备结果与完整清单不符（预期 {} 个容器，实际 {} 个）。请核对暂存和已就位的结果",
+                self.containers, actual.containers
+            )));
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<()> {
-        if self.disk_id.len() != 32
-            || !self
-                .disk_id
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
+        if !is_hex(&self.disk_id, 32) {
             return Err(invalid("准备记录中的盘身份无效"));
         }
         if self.originals.len() != self.published.len()

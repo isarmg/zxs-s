@@ -1096,8 +1096,9 @@ def guarded_local_changes(t):
     assert draft.read_text() == "other" and not (local / "disk1/guarded-new.txt").exists()
     draft.unlink()
     t.cli(local, "sync-delete", draft, expected=3)
+    t.cli(local, "sync-delete", draft, "--expected-version", 2, expected=3)
     t.http("GET", f"/containers/{cid}", 200)
-    t.cli(local, "sync-delete", draft, "--expected-version", 2)
+    t.cli(local, "sync-delete", draft, "--expected-version", 2, "--expected-path", "/disk1/guarded-new.txt")
     t.http("GET", f"/containers/{cid}", 404)
 
 

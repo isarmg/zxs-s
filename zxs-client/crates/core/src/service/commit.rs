@@ -4,7 +4,9 @@ use serde::Serialize;
 
 use crate::{
     domain::{
-        CommitTarget, ConflictReason, ContainerId, InterruptedCheckout, NewVersion, Stamp, Status,
+        CommitTarget,
+        ConflictReason::{PathChanged, TargetOccupied, VersionChanged},
+        ContainerId, InterruptedCheckout, NewVersion, Stamp, Status,
     },
     store::layout::{TempDir, stamp},
     transport::{KnownFolders, UploadFile},
@@ -17,6 +19,8 @@ use super::{
 
 mod conflict;
 mod directory;
+
+use conflict::Source;
 
 #[derive(Clone, Copy)]
 pub enum ConflictChoice {
@@ -104,10 +108,10 @@ impl Workspace {
         folders: &mut KnownFolders,
         summary: impl FnOnce(&Track) -> Result<Container>,
     ) -> Result<CommitOutcome> {
-        let local = scanned.map_or_else(
-            || self.layout.local(&request.path),
-            |entry| Ok(entry.path.clone()),
-        )?;
+        let local = match scanned {
+            Some(entry) => entry.path.clone(),
+            None => self.layout.local(&request.path)?,
+        };
         let path = self.layout.path(&local)?;
         self.require_outside_bundle(local.parent().as_ref())?;
         let expected = request.expected_container.as_ref();
@@ -117,27 +121,28 @@ impl Workspace {
         if save_as && request.name.is_none() && request.folder.is_none() {
             return Err(invalid("saving as new requires --name or --folder"));
         }
-        let existing = tracked.as_ref().filter(|_| !save_as);
-        let conflict = if let Some((track, container)) = existing {
+        let tracked = tracked.as_ref();
+        let prior = tracked.map(|(track, _)| track);
+        let original = tracked.map(|(_, container)| container);
+        let conflict = if let Some((track, container)) = tracked.filter(|_| !save_as) {
             match (choice, conflict::preflight(track, container, request)?) {
                 (ConflictChoice::Pull, Some(_)) => {
                     return self.pull(remote, track.container_id.clone(), None);
                 }
-                (ConflictChoice::Pull, None) if request.expected_container.is_some() => {
+                (ConflictChoice::Pull, None) if expected.is_some() => {
                     return Err(invalid("此文件已恢复同步，请刷新工作区后重试"));
                 }
-                (_, error) => error,
+                (_, error) => error.map(Source::Preflight),
             }
+        } else if !save_as && matches!(expected, Some(CommitTarget::SameName { .. })) {
+            Some(Source::NameConfirmation)
         } else {
             None
         };
-        let prior = tracked.as_ref().map(|(track, _)| track);
         let mut contents =
             self.prepare(&path, &local, scanned.is_none().then_some(remote), prior)?;
-        if let (Snapshot::File(stamp), Some((seen, hash))) = (
-            &contents.snapshot,
-            scanned.and_then(|entry| entry.file_digest.as_ref()),
-        ) && seen == stamp
+        if let Some((seen, hash)) = scanned.and_then(|entry| entry.file_digest.as_ref())
+            && matches!(&contents.snapshot, Snapshot::File(stamp) if stamp == seen)
         {
             contents.file.hash = Some(hash.clone());
         }
@@ -149,49 +154,30 @@ impl Workspace {
             local: &local,
             prior,
         };
-        let target = match existing {
-            Some((_, container)) => Target::Existing(container),
-            _ => Target::New(new_container(
-                request,
-                &local,
-                &job.contents.snapshot,
-                tracked.as_ref().map(|(_, container)| container),
-            )?),
+        let target = match original.filter(|_| !save_as) {
+            Some(container) => Target::Existing(container),
+            None => Target::New(new_container(request, &job, original)?),
         };
-        if let Some(error) = conflict {
-            return self.handle_conflict(job, request, &target, conflict::Source::Preflight(error));
-        }
-        if !save_as
-            && matches!(
-                request.expected_container,
-                Some(CommitTarget::SameName { .. })
-            )
-        {
-            return self.handle_conflict(job, request, &target, conflict::Source::NameConfirmation);
+        if let Some(source) = conflict {
+            return self.handle_conflict(job, request, &target, source);
         }
         if let Target::New(new) = &target {
             crate::domain::validate_tags(&new.tags)?;
             new.folder.child(&new.name)?;
-            if let Some((_, original)) = &tracked {
+            if let Some(original) = original {
                 folders.remember(original.folder.clone());
             }
             folders.ensure(remote, &new.folder)?;
         }
         match self.send(&mut job, &target) {
-            Err(error)
-                if matches!(
-                    (&target, error.conflict_reason()),
-                    (Target::New(_), Some(ConflictReason::TargetOccupied))
-                        | (
-                            Target::Existing(_),
-                            Some(ConflictReason::PathChanged | ConflictReason::VersionChanged)
-                        )
-                ) =>
-            {
-                self.handle_conflict(job, request, &target, conflict::Source::Upload(error))
-            }
             Ok(commit) => self.record_commit(job, commit),
-            Err(error) => Err(error),
+            Err(error) => match (&target, error.conflict_reason()) {
+                (Target::New(_), Some(TargetOccupied))
+                | (Target::Existing(_), Some(PathChanged | VersionChanged)) => {
+                    self.handle_conflict(job, request, &target, Source::Upload(error))
+                }
+                _ => Err(error),
+            },
         }
     }
 
@@ -300,14 +286,11 @@ impl Workspace {
         match target {
             Target::Existing(container) => {
                 let id = &container.container_id;
-                let result = job.remote.append(
-                    id,
-                    &NewVersion {
-                        expected_version: container.latest_version,
-                        expected_path: container.folder.child(&container.name)?,
-                    },
-                    &mut job.contents.file,
-                );
+                let version = NewVersion {
+                    expected_version: container.latest_version,
+                    expected_path: container.folder.child(&container.name)?,
+                };
+                let result = job.remote.append(id, &version, &mut job.contents.file);
                 self.record_unavailable(job, id, result)
             }
             Target::New(new) => job.remote.create(new, &mut job.contents.file),
@@ -361,24 +344,21 @@ impl Workspace {
 
 fn new_container(
     request: &CommitRequest,
-    local: &LocalPath,
-    snapshot: &Snapshot<Stamp>,
+    job: &CommitJob<'_>,
     original: Option<&Container>,
 ) -> Result<NewContainer> {
-    let folder = match request
-        .folder
-        .as_ref()
-        .or_else(|| original.map(|container| &container.folder))
-    {
-        Some(folder) => folder.clone(),
-        None => local.parent().as_ref().unwrap_or(local).remote_folder()?,
+    let local = job.local;
+    let folder = match (&request.folder, original) {
+        (Some(folder), _) => folder.clone(),
+        (None, Some(container)) => container.folder.clone(),
+        (None, None) => local.parent().as_ref().unwrap_or(local).remote_folder()?,
     };
     let name = match (&request.name, original) {
         (Some(name), _) => name.clone(),
         (None, Some(container)) => container.name.clone(),
         (None, None) => FileName::parse(local.name())?,
     };
-    if matches!(snapshot, Snapshot::Bundle(_)) {
+    if matches!(job.contents.snapshot, Snapshot::Bundle(_)) {
         zip_bundle::require_bundle_suffix(name.as_str())?;
     }
     let tags = original

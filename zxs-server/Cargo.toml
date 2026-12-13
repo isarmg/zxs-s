@@ -5,6 +5,9 @@ edition = "2024"
 rust-version = "1.100.0"
 publish = false
 
+[features]
+perf-timings = []
+
 [dependencies]
 argon2 = "0.5"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }

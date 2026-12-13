@@ -1,4 +1,4 @@
-use super::{Container, Error, FileState, LocalPath, Result, Track, Workspace, local_state};
+use super::{Container, Error, FileState, LocalPath, Result, Track, Workspace};
 use crate::store::layout::{kind, move_checked_file, move_new, preflight_creation};
 
 impl Workspace {
@@ -22,7 +22,7 @@ impl Workspace {
             return Err(super::occupied_path(&destination));
         }
         preflight_creation(&destination)?;
-        require_move_clean(&local_state(&self.layout, track, true)?)?;
+        require_move_clean(&self.sync_state(track, true)?)?;
         let source = self.layout.path(&track.path)?;
         if let Some(expected) = track.snapshot.file_hash() {
             if !move_checked_file(&source, &destination, expected)? {

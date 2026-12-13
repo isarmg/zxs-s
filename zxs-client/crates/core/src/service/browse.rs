@@ -336,6 +336,7 @@ pub(super) fn untracked(path: LocalPath, bundle: bool) -> Status {
         state: FileState::Untracked,
         file_digest: None,
         remote_missing: false,
+        custom_checkout: false,
         restored_from: None,
         backup: None,
     }

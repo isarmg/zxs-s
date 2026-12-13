@@ -238,6 +238,7 @@ class CrossDiskClient(ServerCase):
         self.assertEqual(moved["folder"], target)
         tree = moved["tree"]
         self.assertIsNone(tree["failure"])
+        self.assertNotIn("remaining_move_ids", tree)
         self.assertEqual((tree["remaining_files"], tree["remaining_folders"]), (0, 0))
         self.assertEqual(tree["created_folders"], [target, target + "/Empty", target + "/Empty/Nested"])
         self.assertEqual(tree["removed_folders"], [source + "/Empty/Nested", source + "/Empty", source])
@@ -300,9 +301,11 @@ class CrossDiskClient(ServerCase):
                 self.assertEqual([item["container_id"] for item in tree["files"]], [first, third])
                 self.assertEqual([item["path"] for item in tree["files"]], [source + "/a.txt", source + "/clean/c.txt"])
                 if moving:
+                    self.assertEqual(tree["remaining_move_ids"], {source + "/blocked/b.txt": second})
                     for item, folder in zip(tree["files"], (target, target + "/clean")):
                         self.assertEqual(self.detail(item["new_container_id"])["container"]["folder"], folder)
                 else:
+                    self.assertNotIn("remaining_move_ids", tree)
                     archived = {entry["recycle"]["recycle_id"]: entry["container"]["container_id"]
                                 for entry in t.http("GET", "/recycle", 200)[0]["entries"]}
                     for item in tree["files"]:
@@ -342,6 +345,7 @@ class CrossDiskClient(ServerCase):
         self.assertEqual(tree["rejected_moves"], {source + "/b": target + "/b"})
         self.assertEqual(tree["unattempted_moves"], {source + "/d": target + "/d"})
         self.assertEqual(tree["uncertain_move"], {"from": source + "/c", "to": target + "/c"})
+        self.assertEqual(tree["remaining_move_ids"], {source + "/" + name: ids[name] for name in "bd"})
         self.assertEqual([(q["folder"], q["q"]) for q in observations], [([source], ["c"]), ([target], ["c"])])
         self.assertIn(ids["c"], tree["failure"]["reason"])
         self.assertIn(unrelated[0], tree["failure"]["reason"])
@@ -351,6 +355,43 @@ class CrossDiskClient(ServerCase):
         with open_database(t.b / ".zxs/workspace.sqlite") as db:
             self.assertEqual(db.execute("SELECT json_extract(data, '$.container_id') FROM tracks").fetchall(),
                              [(ids["c"],)])
+
+        # Only retry individual files with a definite outcome, using the original IDs and paths.
+        t.cli(t.b, "login", t.endpoint)
+        for category, expected in (("rejected_moves", 3), ("unattempted_moves", 0)):
+            (old, new), = tree[category].items()
+            moved, _ = self.patch(tree["remaining_move_ids"][old], "--expected-path", old,
+                                  "--folder", new.rsplit("/", 1)[0], expected=expected)
+            if expected == 0:
+                self.assertEqual(moved["folder"] + "/" + moved["name"], new)
+                self.assertNotEqual(moved["container_id"], ids["d"])
+        self.assertEqual(self.detail(ids["b"])["container"]["name"], "renamed")
+        self.assertEqual(self.detail(unrelated[0])["container"]["name"], "c")
+        self.assertEqual(self.detail(confirmed["new_container_id"])["container"]["name"], "a")
+
+    def test_move_receipt_before_first_file_allows_only_guarded_individual_follow_up(self):
+        t = self.zxs
+        source, target = "/disk1/S", "/disk2/T"
+        old = self.create(source + "/inner", "a", b"original")["container"]["container_id"]
+        source_file = source + "/inner/a"
+
+        def occupy_subfolder(request, response, _):
+            if request.command == "POST" and request.path == "/folders" and response.status == 201:
+                t.make_folders(target + "/inner")
+            return True
+
+        with proxy_requests(t.port, occupy_subfolder) as endpoint:
+            t.cli(t.b, "login", endpoint)
+            tree = t.cli(t.b, "mv-folder", source, target, expected=1)["tree"]
+        self.assertEqual(tree["remaining_move_ids"], {source_file: old})
+        self.assertEqual(tree["unattempted_moves"], {source_file: target + "/inner/a"})
+        self.assertEqual(tree["files"], [])
+        t.cli(t.b, "login", t.endpoint)
+        occupied = self.create(target + "/inner", "a", b"do not replace")["container"]["container_id"]
+        self.patch(tree["remaining_move_ids"][source_file], "--expected-path", source_file,
+                   "--folder", target + "/inner", expected=3)
+        for cid, data in ((old, b"original"), (occupied, b"do not replace")):
+            self.assertEqual(t.http("GET", f"/containers/{cid}/versions/1/payload", 200)[0], data)
 
     def test_recursive_recycle_keeps_an_unlisted_file_and_reports_empty_cleanup_failure(self):
         t = self.zxs

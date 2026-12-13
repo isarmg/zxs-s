@@ -1,88 +1,10 @@
-import { $, action, busy, canReportDialog, canReportOwnDialog, closeDialog, create, dialog, field, getDialogVersion, isZipName, show, time } from "./widgets.js";
-import { withTransfer } from "./progress.js";
-
-let target;
-let recoverSession;
-export const getTarget = () => target;
-
-export function onSessionRejected(recover) {
-  recoverSession = recover;
-}
-
-export function setTarget(current, keepNotice = false) {
-  if (target?.key === current) return false;
-  target = { key: current, recoveredFrom: keepNotice ? target : null, tagSaves: new Map() };
-  closeDialog();
-  $("transfers").replaceChildren();
-  if (!keepNotice || $("notice").getAttribute("data-error") === "error") show("");
-  return true;
-}
-
-export async function post(route, data, transfer = null, expectedTarget = null) {
-  const headers = { "Content-Type": "application/json" };
-  if (transfer) headers["X-ZXS-Transfer"] = transfer;
-  if (expectedTarget) headers["X-ZXS-Target"] = expectedTarget;
-  const response = await fetch(route, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(data),
-  });
-  const result = await response.json();
-  if (!response.ok) {
-    const { message, code, reason, expected_container } = result;
-    throw Object.assign(new Error(message || "操作失败"), { code, reason, expected_container, status: response.status });
-  }
-  return result;
-}
+import { $, action, busy, canReportDialog, canReportOwnDialog, create, dialog, field, getDialogVersion, isZipName, show, time } from "./widgets.js";
+import { api, confirmedInBackground, recoverAfterReport, target, update } from "./requests.js";
+export { api, connect, getTarget, onSessionRejected, post, recoverAfterReport, selectWorkspace, setTarget, switchAccount } from "./requests.js";
 
 const showsFileFolders = (app, ...folders) => folders.includes(app.state.folder) ||
   Boolean($("search").value || $("filters").elements.tag.value);
-const transferLabels = {
-  checkout: "检出", commit: "提交", commit_directory: "提交目录", sync: "同步",
-  restore: "还原", move_file: "更新文件",
-};
-export function api(action, args = {}, expectedTarget = target, { recoverAfterCurrentDialog = false } = {}) {
-  const label = transferLabels[action];
-  const version = getDialogVersion();
-  const send = id => post("/api", { action, ...args }, id, expectedTarget?.key);
-  return (label ? withTransfer(label, send, action !== "restore" && action !== "move_file") : send(null)).catch(async error => {
-    const recoveryDialog = recoverAfterCurrentDialog ? getDialogVersion() : version;
-    const current = () => expectedTarget === target && canReportDialog(recoveryDialog);
-    if (error.status === 401 && action !== "login" && action !== "session" && current()) {
-      await recoverSession(current);
-    }
-    throw error;
-  });
-}
-
-async function update(app, action, args, shouldRefresh = () => true, shouldRefreshMissing = () => true) {
-  const origin = target;
-  const recoverAfterCurrentDialog = action === "recycle" || action === "move_folder" || args.recursive;
-  const result = await api(action, args, origin, { recoverAfterCurrentDialog }).catch(async error => {
-    if (origin === target && error.status === 404 && shouldRefreshMissing() &&
-        ((app.state.view === "files" && ["move_file", "edit_tags", "recycle", "move_folder", "delete_folder"].includes(action)) ||
-         (app.state.view === "recycle" && args.id && ["restore", "purge"].includes(action)) ||
-         (app.state.view === "workspace" && ["checkout", "commit", "sync_delete"].includes(action)))) {
-      await app.load(false, null);
-    }
-    if (origin === target) throw error;
-  });
-  if (origin !== target) return;
-  if (!result?.password_rejected &&
-      (action !== "checkout" || app.state.view === "workspace") && shouldRefresh(result)) {
-    const waitForCurrentList = action === "checkout" || action === "commit_directory" ||
-      (action === "move_folder" && app.state.view === "files");
-    await (waitForCurrentList ? app.reloadAfterCurrentList() : app.load(false, null));
-  }
-  return origin === target || target?.recoveredFrom === origin ? result : undefined;
-}
-
-export function recoverAfterReport(result, origin = target) {
-  if (result?.password_rejected) {
-    const reportVersion = getDialogVersion();
-    return recoverSession(() => origin === target && canReportDialog(reportVersion));
-  }
-}
+const remotePath = file => file.folder + "/" + file.name;
 
 export async function checkout(app, id, { version = null, to = null, choice = "if_clean" } = {}) {
   const { state } = app;
@@ -115,54 +37,43 @@ export async function checkout(app, id, { version = null, to = null, choice = "i
   }
 }
 
-export function syncDelete(app, entry, expected = entry.version) {
-  const message = expected === entry.version
-    ? "本地文件已删除或移走。确认后，将回收服务器上的 v" + expected + " 并解除本地追踪。"
-    : "服务器上已有更新的 v" + expected + "。确认回收这个版本并解除本地追踪？";
-  dialog("同步删除", [create("p", message)], {
+export async function syncDelete(app, entry, latest) {
+  const origin = target;
+  const { path, container_id: expected_container } = entry;
+  const summary = () => api("summary", { id: expected_container }, origin);
+  let selected = latest;
+  if (!selected && entry.custom_checkout) {
+    const version = getDialogVersion(), { browseVersion } = app.state;
+    try { selected = await summary(); }
+    catch (error) { if (error.status !== 404) throw error; }
+    if (origin !== target || version !== getDialogVersion() || browseVersion !== app.state.browseVersion) return;
+    if (!selected) return untrack(app, entry, "远端文件当前不可用，未执行回收。请核对服务器后再决定是否解除本地追踪。");
+  }
+  const expected_path = selected ? remotePath(selected) : "/" + path;
+  const expected_version = latest?.latest_version ?? entry.version;
+  const message = expected_version !== entry.version ? "服务器上已有更新的 v" + expected_version + "。"
+    : latest ? "远端路径已改变，当前版本为 v" + expected_version + "。"
+    : "本地文件已删除或移走。确认回收服务器上的 v" + expected_version + " 所属文件？";
+  dialog("同步删除", [create("p", expected_path), create("p", message + "整个容器及全部版本将移入回收站，并解除本地追踪。")], {
     label: "移入回收站", danger: true, submit: async (_form, isOpen) => {
-      const expectedTarget = target;
       try {
-        const args = { path: entry.path, expected_version: expected, expected_container: entry.container_id };
+        const args = { path, expected_path, expected_version, expected_container };
         if (await update(app, "sync_delete", args)) show("原文件容器已移入回收站。");
       } catch (error) {
-        if (error.reason !== "version_changed" || !isOpen()) throw error;
-        const current = await api("summary", { id: entry.container_id }, expectedTarget);
-        if (!isOpen() || current.latest_version === expected) throw error;
-        syncDelete(app, entry, current.latest_version);
+        if (!["version_changed", "path_changed"].includes(error.reason) || !isOpen()) throw error;
+        const current = await summary();
+        if (!isOpen() || (current.latest_version === expected_version && remotePath(current) === expected_path)) throw error;
+        return syncDelete(app, entry, current);
       }
     },
   });
 }
 
-export function untrack(app, entry) {
+export function untrack(app, entry, warning) {
   dialog("解除追踪", [create("p", "解除「" + entry.path + "」的追踪后，本地文件和备份会保留。")], {
-    label: "解除追踪", submit: async () => {
+    label: "解除追踪", warning, submit: async () => {
       if (await update(app, "untrack", { path: entry.path, id: entry.container_id })) show("已解除追踪。");
     },
-  });
-}
-
-export function selectWorkspace(app) {
-  dialog("选择工作区", [
-    field("path", "工作区目录", { value: app.state.workspace, required: true, spellcheck: false }),
-  ], { label: "保存",
-    submit: (form, isOpen) => changeSession(app, "select_workspace", { path: form.get("path") }, isOpen),
-  });
-}
-
-function confirmedInBackground(app, button, label, path, run) {
-  closeDialog();
-  const origin = target, version = getDialogVersion(), { browseVersion, selectionVersion } = app.state;
-  const here = () => target === origin && version === getDialogVersion() && browseVersion === app.state.browseVersion &&
-    selectionVersion === app.state.selectionVersion;
-  return busy(button, async () => {
-    try { await withTransfer(label + " · " + path, () => run(here, origin), false); }
-    catch (error) {
-      if (target !== origin) return;
-      if (here()) dialog(label + "失败", [create("p", path)], { warning: error.message, dismiss: "关闭" });
-      else show(label + "失败 · " + path + "。" + error.message, "error");
-    }
   });
 }
 
@@ -256,35 +167,9 @@ async function purgeSelection(app, ids, origin, version) {
   else show(message, failure ? "partial" : "success");
 }
 
-export function connect(app, server = app.state.server) {
-  dialog("连接服务器", [
-    field("server", "服务器地址", { value: server || "http://127.0.0.1:7738", required: true }),
-    field("password", "口令", { type: "password", autocomplete: "current-password" }),
-  ], { label: "登录",
-    submit: form => changeSession(app, "login", { server: form.get("server"), password: form.get("password") }),
-  });
-}
-
-async function changeSession(app, action, args, isOpen = () => true) {
-  const origin = target;
-  const session = await api(action, args);
-  if (origin !== target || (session.target === origin?.key && !isOpen())) return;
-  const { view, workspace, folder } = app.state;
-  if (!app.setConnection(session) && action !== "select_workspace") show("");
-  if (action === "select_workspace") return app.select("workspace");
-  return app.select(view, view === "workspace" && session.workspace === workspace ? folder : undefined);
-}
-
-export function switchAccount(app) {
-  if (!app.state.server) { connect(app); return; }
-  dialog("断开连接", [create("p", "断开与 " + app.state.server + " 的当前会话。")], {
-    label: "断开连接", submit: () => changeSession(app, "logout"),
-  });
-}
-
 export function edit(app, container, bundle) {
   const title = bundle ? "移动或重命名目录包" : "移动或重命名文件";
-  const from = container.folder + "/" + container.name;
+  const from = remotePath(container);
   dialog(title, pathFields(container.name, container.folder), { label: "保存", submit: async (form, isOpen) => {
     const name = form.get("name"), requestedFolder = form.get("folder");
     if (name.includes("/")) throw new Error("文件名不能包含路径分隔符");
@@ -293,8 +178,7 @@ export function edit(app, container, bundle) {
     if (bundle && name !== container.name && !isZipName(name)) throw new Error("目录包名称须以 .zip 结尾");
     const result = await update(app, "move_file", { id: container.container_id, change: { from, to } }, saved => {
       const { view, folder } = app.state;
-      if (view === "workspace") return true;
-      if (view !== "files") return false;
+      if (view !== "files") return view === "workspace";
       const destination = saved.container.folder;
       return showsFileFolders(app, container.folder, destination) ||
         (requestedFolder !== container.folder && destination.startsWith(folder + "/"));
@@ -325,8 +209,9 @@ function showPathUpdate(result, isOpen, verb) {
     const title = failure ? "目录操作未完成" : "服务器已保存，本地镜像有待处理项";
     const details = [...(failure ? [failure] : []), ...issues].map(issue => issue.path + " — " + issue.reason);
     for (const [label, moves] of [["服务端已拒绝", tree?.rejected_moves], ["尚未尝试", tree?.unattempted_moves]]) {
-      for (const [from, to] of Object.entries(moves ?? {})) details.push(`${label}：${from} → ${to}`);
+      for (const [from, to] of Object.entries(moves ?? {})) details.push(`${label}：${from} → ${to}（原 ID ${tree.remaining_move_ids[from]}）`);
     }
+    if (tree?.remaining_move_ids) details.push("请先核对源和目标，再按原 ID 逐项移动，不要重新移动整个目录。");
     if (tree) details.unshift(message);
     if (isOpen()) dialog(title, details.map(text => create("p", text)), { dismiss: "关闭" });
     else show(tree ? details.join(" ") : title + "。", failure ? "partial" : "success");
@@ -337,7 +222,7 @@ function showPathUpdate(result, isOpen, verb) {
 export function editTags(app, container) {
   const observed = new Set(container.tags);
   dialog("编辑标签", [
-    create("p", container.folder + "/" + container.name, "meta"),
+    create("p", remotePath(container), "meta"),
     field("tags", "标签，用逗号分隔", { value: [...observed].filter(Boolean).join(",") }),
     ...(observed.has("") ? [field("keep_empty", "空标签", { type: "checkbox", checked: true })] : []),
   ], { label: "保存", submit: async form => {
@@ -441,8 +326,7 @@ async function commit(app, request, isOpen) {
     if (result.outcome === "pulled") {
       show("已检出远端最新版到 " + result.data.local + (result.data.backup ? "，本地备份位于 " + result.data.backup : ""));
     } else {
-      const target = result.data.container;
-      const path = request.choice === "stop" ? "" : " 到 " + target.folder + "/" + target.name;
+      const path = request.choice === "stop" ? "" : " 到 " + remotePath(result.data.container);
       const links = result.data.symlink_warnings;
       const warnings = links?.length ? "已跳过符号链接 " + links.join("、") + "。" : "";
       show("已提交 v" + result.data.version.version + path + "。" + warnings);

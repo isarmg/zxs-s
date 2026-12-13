@@ -10,8 +10,8 @@ use crate::{
     store::{
         digest,
         layout::{
-            IGNORE_FILE, TempDir, WORKSPACE_DIR, exact_entry, kind, mount_boundary,
-            move_checked_file, move_new, parent, publish_staged_file, stamp,
+            TempDir, kind, mount_boundary, move_checked_file, move_new, parent,
+            publish_staged_file, stamp,
         },
     },
     transport::DownloadVersion,
@@ -20,7 +20,7 @@ use crate::{
 
 use super::{
     CheckoutResult, ContainerId, EntryKind, Error, Install, InterruptedCheckout, Remote, Result,
-    Revision, Track, VersionNum, Workspace, occupied_path,
+    Revision, Track, Workspace, occupied_path,
 };
 
 pub(super) struct Publication<'a> {
@@ -101,22 +101,23 @@ impl Workspace {
         stage: &TempDir,
         mut archive: Bundle,
     ) -> Result<CheckoutResult> {
-        let path = &job.install.path;
+        let install = &job.install;
+        let path = &install.path;
         let expanded = stage.child("expanded");
-        let prior = job.install.prior_here();
-        let backup_directory = self.bundle_backup_directory(&job.install)?;
-        let saved_backup = self.saved_bundle_backup(&job.install, backup_directory)?;
+        let prior = install.prior_here();
+        let backup_directory = self.bundle_backup_directory(install)?;
+        let saved_backup = self.saved_bundle_backup(install, backup_directory)?;
         let plan = zip_bundle::plan_bundle(
             path,
             &expanded,
             &mut archive,
             prior.map(|track| &track.snapshot),
-            job.install.choice == Checkout::Backup && job.install.owns_target(),
+            install.choice == Checkout::Backup && install.owns_target(),
             saved_backup.as_deref(),
         )?;
-        if job.install.previous.is_none() && !job.install.owns_target() {
+        if install.previous.is_none() && !install.owns_target() {
             let contents = zip_bundle::finish_bundle(&expanded, &plan, None)?;
-            self.checkout_path(&job.install.local)?;
+            self.checkout_path(&install.local)?;
             match move_new(&expanded, path) {
                 Ok(()) => return self.finish_checkout(job, contents, None),
                 Err(Error::Io(error)) if error.kind() == ErrorKind::CrossesDevices => {}
@@ -126,19 +127,18 @@ impl Workspace {
                 Err(error) => return Err(error),
             }
         }
-        job.install
-            .verify_target_bundle(&plan, job.version.number)?;
-        let retirement = self.prepare_retirement(&job.install)?;
+        install.verify_target_bundle(&plan, job.version.number)?;
+        let retirement = self.prepare_retirement(install)?;
         let replacing_members = plan.retiring_files().next().is_some()
             || (plan.backup_directories && !plan.remove_directories.is_empty());
         if replacing_members && retirement.is_some() {
             return Err(occupied_path(path));
         }
-        let bundle_backup = replacing_members
-            .then(|| {
-                saved_backup.map_or_else(|| self.backup_slot(&job.install, backup_directory), Ok)
-            })
-            .transpose()?;
+        let bundle_backup = if replacing_members {
+            Some(saved_backup.map_or_else(|| self.backup_slot(install, backup_directory), Ok)?)
+        } else {
+            None
+        };
         let backup = self.record_pending_checkout(
             &job,
             bundle_backup
@@ -153,44 +153,41 @@ impl Workspace {
     }
 
     fn prepare_retirement(&self, install: &Install) -> Result<Option<Retirement>> {
-        let elsewhere = install
-            .source_elsewhere()
-            .map(|path| kind(path).map(|entry| (path, entry)))
-            .transpose()?;
-        let (source, entry) = if let Some((source, Some(entry))) = elsewhere {
-            if kind(&install.path)?
+        let path = install.path.as_path();
+        let (source, entry) = if let Some(source) = install.source_elsewhere()
+            && let Some(entry) = kind(source)?
+        {
+            if kind(path)?
                 .is_some_and(|target| target == EntryKind::File || install.kind == EntryKind::File)
             {
-                return Err(occupied_path(&install.path));
+                return Err(occupied_path(path));
             }
             (source, entry)
         } else {
-            let Some(entry) = kind(&install.path)? else {
+            let Some(entry) = kind(path)? else {
                 if install.choice == Checkout::ReplaceExisting && install.previous.is_some() {
                     return Err(Error::CheckoutConflict);
                 }
                 return Ok(None);
             };
-            if entry == EntryKind::Directory && install.kind == EntryKind::Directory {
-                return match install.prior_here().map(|track| &track.snapshot) {
-                    Some(Snapshot::File(_)) if install.choice != Checkout::Backup => {
-                        Err(Error::CheckoutConflict)
-                    }
-                    _ => Ok(None),
-                };
+            if entry == EntryKind::Directory && install.kind == entry {
+                if install.choice != Checkout::Backup && install.prior_file_hash().is_some() {
+                    return Err(Error::CheckoutConflict);
+                }
+                return Ok(None);
             }
             if !install.owns_target() {
-                return Err(occupied_path(&install.path));
+                return Err(occupied_path(path));
             }
-            (&*install.path, entry)
+            (path, entry)
         };
-        let previous = install.previous.as_ref().filter(|_| {
-            install.choice != Checkout::Backup && (source != install.path || entry != install.kind)
-        });
-        let expected_file = install
+        let protected = install
             .previous
             .as_ref()
-            .filter(|_| install.choice != Checkout::Backup && entry == EntryKind::File)
+            .filter(|_| install.choice != Checkout::Backup);
+        let previous = protected.filter(|_| source != path || entry != install.kind);
+        let expected_file = protected
+            .filter(|_| entry == EntryKind::File)
             .and_then(|track| track.snapshot.file_hash())
             .cloned();
         if let Some(track) = previous {
@@ -247,35 +244,6 @@ impl Workspace {
         Ok(())
     }
 
-    fn bundle_backup_directory<'a>(&self, install: &'a Install) -> Result<&'a Path> {
-        let path = &install.path;
-        let root = &self.layout.root;
-        let recorded_inside = install
-            .recorded_backup()
-            .filter(|slot| !slot.is_absolute())
-            .is_some_and(|slot| root.join(slot).starts_with(path.join(WORKSPACE_DIR)));
-        if kind(path)? == Some(EntryKind::Directory) && (recorded_inside || mount_boundary(path)?) {
-            Ok(path)
-        } else {
-            parent(path)
-        }
-    }
-
-    fn saved_bundle_backup(&self, install: &Install, directory: &Path) -> Result<Option<PathBuf>> {
-        let path = &install.path;
-        (install.source_elsewhere().is_none()
-            && install.recorded_backup().is_some()
-            && kind(path)? == Some(EntryKind::Directory)
-            && !exact_entry(&path.join(IGNORE_FILE))?)
-        .then(|| self.backup_slot(install, directory))
-        .transpose()
-    }
-
-    fn backup_slot(&self, install: &Install, directory: &Path) -> Result<PathBuf> {
-        self.layout
-            .checkout_backup(directory, install.recorded_backup())
-    }
-
     fn record_pending_checkout(
         &self,
         job: &Publication<'_>,
@@ -323,21 +291,19 @@ impl Workspace {
         backup: Option<PathBuf>,
     ) -> Result<CheckoutResult> {
         let bundle = matches!(snapshot, Snapshot::Bundle(_));
-        let restored_from = job.restored_against.as_ref().map(|_| job.version.number);
-        let (version, blake3) = match job.restored_against {
+        let version = job.version.number;
+        let restored_from = job.restored_against.as_ref().map(|_| version);
+        let (baseline, remote_blake3) = match job.restored_against {
             Some(base) => (base.version, base.blake3),
-            None => (
-                job.version.number,
-                bundle.then(|| job.version.blake3.clone()),
-            ),
+            None => (version, bundle.then(|| job.version.blake3.clone())),
         };
         self.db.save_track(
             &Track {
                 path: job.install.local.clone(),
                 endpoint: job.remote.endpoint().into(),
                 container_id: job.id,
-                version,
-                remote_blake3: blake3,
+                version: baseline,
+                remote_blake3,
                 restored_from,
                 snapshot,
                 remote_missing: false,
@@ -348,77 +314,11 @@ impl Workspace {
         Ok(CheckoutResult {
             path: job.install.path,
             local: job.install.local,
-            version: job.version.number,
+            version,
             backup,
             bundle,
             restored_from,
         })
-    }
-}
-
-impl Install {
-    fn prior_file_hash(&self) -> Option<&Blake3Hash> {
-        self.prior_here()?.snapshot.file_hash()
-    }
-
-    fn reserves_target(&self) -> bool {
-        self.kind == EntryKind::Directory && !self.owns_target()
-    }
-
-    fn verify_target_file(&self, current: Option<&Blake3Hash>) -> Result<()> {
-        let Some(current) = current else {
-            return Ok(());
-        };
-        if self.choice == Checkout::Backup && self.owns_target() {
-            return Ok(());
-        }
-        match self.prior_here().map(|track| &track.snapshot) {
-            Some(Snapshot::File(file)) if &file.blake3 == current => Ok(()),
-            Some(_) => Err(Error::CheckoutConflict),
-            None => Err(occupied_path(&self.path)),
-        }
-    }
-
-    fn verify_target_bundle(&self, plan: &BundlePlan, version: VersionNum) -> Result<()> {
-        let Some(track) = self
-            .prior_here()
-            .filter(|_| self.choice != Checkout::Backup)
-        else {
-            return Ok(());
-        };
-        let Snapshot::Bundle(members) = &track.snapshot else {
-            return Ok(());
-        };
-        // Reopening a restored version also checks its complete member list.
-        if track.restored_from == Some(version) {
-            let path = &self.path;
-            if kind(path)? == Some(EntryKind::Directory) {
-                let local = zip_bundle::collect(path, &path.join(IGNORE_FILE))?;
-                if local.iter().map(|entry| &entry.path).ne(members.keys()) {
-                    return Err(Error::CheckoutConflict);
-                }
-            }
-            let incoming = plan
-                .members
-                .iter()
-                .map(|(path, hash)| (path, hash.as_ref()));
-            let saved = members
-                .iter()
-                .map(|(path, file)| (path, file.as_ref().map(|file| &file.blake3)));
-            if incoming.ne(saved) {
-                return Err(Error::CheckoutConflict);
-            }
-        }
-        if plan.old_files.iter().any(|(path, hash)| {
-            members
-                .get(path)
-                .and_then(Option::as_ref)
-                .map(|old| &old.blake3)
-                != Some(hash)
-        }) {
-            return Err(Error::CheckoutConflict);
-        }
-        Ok(())
     }
 }
 

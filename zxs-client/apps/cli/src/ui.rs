@@ -33,6 +33,7 @@ fn asset(url: &str) -> Option<Reply> {
         "/components.css" => (include_bytes!("ui/components.css"), CSS_MIME),
         "/app.js" => (include_bytes!("ui/app.js"), JS_MIME),
         "/api.js" => (include_bytes!("ui/api.js"), JS_MIME),
+        "/requests.js" => (include_bytes!("ui/requests.js"), JS_MIME),
         "/progress.js" => (include_bytes!("ui/progress.js"), JS_MIME),
         "/view.js" => (include_bytes!("ui/view.js"), JS_MIME),
         "/widgets.js" => (include_bytes!("ui/widgets.js"), JS_MIME),

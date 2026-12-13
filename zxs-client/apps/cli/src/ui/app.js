@@ -1,6 +1,6 @@
 import { api, connect, editTags, getTarget, initBundle, onSessionRejected, selectWorkspace, post, purge, recoverAfterReport, setTarget, submitCurrentDirectory, switchAccount } from "./api.js";
-import { empty, renderDetail, renderList, renderListFooter, renderView, rowLink, tagList } from "./view.js";
-import { $, action, busy, create, dismissDialog, getDialogVersion, icon, report, resetBusy, show } from "./widgets.js";
+import { empty, moveFocus, renderDetail, renderFileActions, renderList, renderListFooter, renderPath, renderView, rowLink, tagList } from "./view.js";
+import { $, busy, dismissDialog, getDialogVersion, icon, report, resetBusy, show } from "./widgets.js";
 
 const state = {
   view: "files", folder: "/", cursor: null, selectedFile: null, server: null, workspace: "",
@@ -14,54 +14,27 @@ let reloadAfterListRequest;
 
 function setConnection(info, recovering = false) {
   if (!setTarget(info.target, recovering && !info.server && info.workspace === state.workspace)) return false;
-  state.bundleWarnings = [];
+  const { server, workspace, workspace_name: workspaceName } = info;
+  Object.assign(state, { server, workspace, workspaceName, bundleWarnings: [] });
   resetBusy($("refresh"), $("next"), $("sync"), $("submit-local"), $("init-bundle"));
-  state.server = info.server;
-  state.workspace = info.workspace;
-  state.workspaceName = info.workspace_name;
-  const server = $("server");
-  server.textContent = info.server || "尚未连接";
-  server.title = server.textContent;
-  $("signal").classList.toggle("online", Boolean(info.server));
+  const label = server || "尚未连接";
+  Object.assign($("server"), { textContent: label, title: label });
+  $("signal").classList.toggle("online", Boolean(server));
   const account = $("account");
-  account.replaceChildren(icon(info.server ? "disconnect" : "connect"));
-  account.title = info.server ? "断开连接" : "连接服务器";
+  account.replaceChildren(icon(server ? "disconnect" : "connect"));
+  account.title = server ? "断开连接" : "连接服务器";
   account.setAttribute("aria-label", account.title);
-  renderFileActions();
-  renderPath();
+  renderFileActions(state);
+  renderPath(app);
   return true;
-}
-
-function renderPath() {
-  const bar = $("crumbs");
-  bar.replaceChildren();
-  const { view, folder: current } = state;
-  if (view !== "workspace" && view !== "files") return;
-  const local = view === "workspace";
-  const add = (text, path, title = text) => {
-    const node = action(text, () => select(view, path), { variant: "ghost crumb" });
-    node.replaceChildren(create("span", text, "ellipsis"));
-    node.title = title;
-    if (path === current) node.setAttribute("aria-current", "location");
-    bar.append(node);
-  };
-  add(local ? state.workspaceName || "根目录" : "根目录", local ? "." : "/", local ? state.workspace || "根目录" : "根目录");
-  let path = "";
-  for (const part of current.split("/").filter(part => part && part !== ".")) {
-    path += "/" + part;
-    bar.append(icon("chevron"));
-    add(part, local ? path.slice(1) : path);
-  }
 }
 
 function select(view, folder, version, { preserveSearch = false } = {}) {
   retireBrowse();
-  state.view = view;
-  state.folder = folder ?? (view === "workspace" ? "." : "/");
   // Wait for the selected directory to be identified before offering either submission mode.
-  state.workspaceBundle = undefined;
+  folder ??= view === "workspace" ? "." : "/";
+  Object.assign(state, { view, folder, workspaceBundle: undefined, search: false });
   if (!preserveSearch) $("filters").reset();
-  state.search = false;
   $("purge-all").hidden = true;
   $("rows").replaceChildren();
   closeDetail();
@@ -69,7 +42,7 @@ function select(view, folder, version, { preserveSearch = false } = {}) {
   $("empty").hidden = true;
   document.querySelector(".workspace").scrollTop = 0;
   renderView(view);
-  renderPath();
+  renderPath(app);
   return load(false, version);
 }
 
@@ -190,26 +163,6 @@ function resetPagination() {
   $("next").hidden = true;
 }
 
-function renderFileActions() {
-  const files = state.view === "files";
-  const filtering = state.search || $("search").value || (files && $("filters").elements.tag.value);
-  const inDisk = files && state.folder !== "/" && !filtering;
-  const workspace = state.view === "workspace";
-  const sync = $("sync");
-  sync.hidden = !state.server || !(workspace || inDisk);
-  sync.querySelector("span").textContent = workspace ? "同步已追踪" : "同步此目录";
-  $("workspace-tools").hidden = !workspace;
-  const folderReady = state.server && state.workspaceBundle !== undefined && !filtering;
-  const submit = $("submit-local");
-  submit.hidden = !folderReady || state.folder === ".";
-  submit.querySelector("span").textContent = state.workspaceBundle ? "提交目录包" : "提交当前目录";
-  $("init-bundle").hidden = !folderReady || !state.folder.includes("/") || Boolean(state.workspaceBundle);
-  const tags = $("edit-tags");
-  tags.hidden = !state.server || !files;
-  tags.disabled = !state.selectedFile;
-  tags.title = state.selectedFile ? "添加标签" : "选择文件后添加标签";
-}
-
 async function syncLocal() {
   const origin = { target: getTarget(), dialog: getDialogVersion() };
   const folder = state.view === "files" ? state.folder : null;
@@ -291,22 +244,9 @@ function updateFileTags({ container_id: id, tags }, matches) {
 function renderSelection(container = state.selectedFile) {
   state.selectedFile = container;
   if (container) $("details").setAttribute("aria-label", container.name);
-  renderFileActions();
+  renderFileActions(state);
   $("rows").querySelector('.file-link[aria-current="true"]')?.removeAttribute("aria-current");
   rowLink(container?.container_id)?.setAttribute("aria-current", "true");
-}
-
-function moveFocus(event) {
-  const buttons = Array.from($("rows").querySelectorAll(".file-link"));
-  if (!buttons.length) return;
-  event.preventDefault();
-  const focused = buttons.indexOf(document.activeElement);
-  const current = focused >= 0 ? focused : buttons.findIndex(node => node.getAttribute("aria-current") === "true");
-  const step = event.key === "ArrowDown" ? 1 : -1;
-  const index = current < 0 ? (step > 0 ? 0 : buttons.length - 1)
-    : Math.max(0, Math.min(buttons.length - 1, current + step));
-  buttons[index].focus();
-  buttons[index].scrollIntoView({ block: "nearest" });
 }
 
 function listKeys(event) {
@@ -349,7 +289,7 @@ $("filters").addEventListener("input", () => {
   retireBrowse();
   ++state.listRequest;
   resetPagination();
-  renderFileActions();
+  renderFileActions(state);
   clearTimeout(filterTimer);
   filterTimer = setTimeout(() => { if (state.view !== "recycle") load(); }, 180);
 });
@@ -373,7 +313,7 @@ document.addEventListener("keydown", listKeys);
 
 onSessionRejected(recoverConnection);
 renderView(state.view);
-renderPath();
+renderPath(app);
 try {
   const secret = location.hash.slice(1);
   if (secret) {

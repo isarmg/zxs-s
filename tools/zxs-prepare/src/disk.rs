@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "full")]
 use crate::build;
 use crate::{
-    Result, identifier, invalid,
+    Result, invalid,
     paths::{self, EntryKind, SYSTEM},
 };
 
@@ -122,13 +122,7 @@ fn browse(root: &Path, within: &str) -> Result<Vec<Listed>> {
 pub fn init(path: &Path, kind: DiskKind) -> Result<Report> {
     let disk = Disk::read(path)?;
     let _lock = disk.begin(Status::Empty)?;
-    disk.commit(Pending {
-        kind,
-        disk_id: identifier(None)?,
-        originals: Vec::new(),
-        published: Vec::new(),
-        containers: 0,
-    })
+    disk.commit(Pending::empty(kind)?)
 }
 
 #[cfg(feature = "full")]
@@ -160,13 +154,7 @@ pub fn prepare(path: &Path, mount_name: Option<&str>, bundle: &[String]) -> Resu
             return Err(error);
         }
     };
-    disk.commit(Pending {
-        kind: DiskKind::Data,
-        disk_id: identifier(None)?,
-        originals: tree.originals,
-        published: tree.published,
-        containers: tree.containers,
-    })
+    disk.commit(Pending::prepared(tree)?)
 }
 
 fn default_mount_name(root: &Path) -> Option<&str> {
@@ -181,7 +169,7 @@ pub fn resume(path: &Path) -> Result<Report> {
     }
     let _lock = disk.lock()?;
     let pending = serde_json::from_reader(BufReader::new(paths::open_plain(&pending_path)?))?;
-    disk.finish(pending)
+    disk.finish(pending, true)
 }
 
 pub(super) struct Disk {

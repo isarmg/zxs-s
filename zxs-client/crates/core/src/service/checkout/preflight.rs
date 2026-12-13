@@ -2,19 +2,19 @@ use std::path::{Path, PathBuf};
 
 use super::{
     Checkout, CheckoutRequest, EntryKind, Error, Install, LocalPath, Result, Revision, Selection,
-    Track, Workspace, kind, occupied_path, zip_bundle,
+    Track, VersionNum, Workspace, kind, mount_boundary, occupied_path, parent, zip_bundle,
 };
-use crate::domain::Snapshot;
+use crate::{
+    domain::{Blake3Hash, BundlePlan, Snapshot},
+    store::layout::{IGNORE_FILE, WORKSPACE_DIR, exact_entry},
+};
 
 pub(super) fn restoration_baseline(
     request: &CheckoutRequest,
     selection: &Selection<'_>,
 ) -> Result<Option<Revision>> {
     if let Some(entry) = &selection.interrupted {
-        if request
-            .version
-            .is_some_and(|version| version != entry.version)
-        {
+        if request.version.is_some_and(|v| v != entry.version) {
             return Err(Error::LocalConflict(format!(
                 "上次检出中断于 v{}。请先在「工作区」重新检出该版本，再切换版本。",
                 entry.version
@@ -34,14 +34,10 @@ pub(super) fn restoration_baseline(
         }
         return Ok(entry.restored_against.clone());
     }
-    Ok(
-        (selection.version.number != selection.container.latest_version).then(|| {
-            selection
-                .prior
-                .as_ref()
-                .map_or_else(|| Revision::from(selection.container), Track::baseline)
-        }),
-    )
+    let container = selection.container;
+    let prior = selection.prior.as_ref();
+    Ok((selection.version.number != container.latest_version)
+        .then(|| prior.map_or_else(|| Revision::from(container), Track::baseline)))
 }
 
 impl Workspace {
@@ -105,6 +101,39 @@ impl Workspace {
         })
     }
 
+    pub(super) fn bundle_backup_directory<'a>(&self, install: &'a Install) -> Result<&'a Path> {
+        let path = &install.path;
+        let root = &self.layout.root;
+        let recorded_inside = install
+            .recorded_backup()
+            .filter(|slot| !slot.is_absolute())
+            .is_some_and(|slot| root.join(slot).starts_with(path.join(WORKSPACE_DIR)));
+        if kind(path)? == Some(EntryKind::Directory) && (recorded_inside || mount_boundary(path)?) {
+            Ok(path)
+        } else {
+            parent(path)
+        }
+    }
+
+    pub(super) fn saved_bundle_backup(
+        &self,
+        install: &Install,
+        directory: &Path,
+    ) -> Result<Option<PathBuf>> {
+        let path = &install.path;
+        (install.source_elsewhere().is_none()
+            && install.recorded_backup().is_some()
+            && kind(path)? == Some(EntryKind::Directory)
+            && !exact_entry(&path.join(IGNORE_FILE))?)
+        .then(|| self.backup_slot(install, directory))
+        .transpose()
+    }
+
+    pub(super) fn backup_slot(&self, install: &Install, directory: &Path) -> Result<PathBuf> {
+        self.layout
+            .checkout_backup(directory, install.recorded_backup())
+    }
+
     pub(super) fn checkout_destination(
         &self,
         request: &CheckoutRequest,
@@ -160,5 +189,63 @@ impl Install {
     pub(super) fn previous_backup(&self, workspace: &Workspace) -> Option<PathBuf> {
         let path = workspace.layout.root.join(self.recorded_backup()?);
         path.exists().then_some(path)
+    }
+
+    pub(super) fn prior_file_hash(&self) -> Option<&Blake3Hash> {
+        self.prior_here()?.snapshot.file_hash()
+    }
+
+    pub(super) fn reserves_target(&self) -> bool {
+        self.kind == EntryKind::Directory && !self.owns_target()
+    }
+
+    pub(super) fn verify_target_file(&self, current: Option<&Blake3Hash>) -> Result<()> {
+        match current {
+            None => Ok(()),
+            Some(_) if self.choice == Checkout::Backup && self.owns_target() => Ok(()),
+            Some(hash) if self.prior_file_hash() == Some(hash) => Ok(()),
+            Some(_) if self.prior_here().is_none() => Err(occupied_path(&self.path)),
+            Some(_) => Err(Error::CheckoutConflict),
+        }
+    }
+
+    pub(super) fn verify_target_bundle(
+        &self,
+        plan: &BundlePlan,
+        version: VersionNum,
+    ) -> Result<()> {
+        let Some(track) = self.prior_here() else {
+            return Ok(());
+        };
+        let members = match &track.snapshot {
+            Snapshot::Bundle(members) if self.choice != Checkout::Backup => members,
+            _ => return Ok(()),
+        };
+        // Reopening a restored version also checks its complete member list.
+        if track.restored_from == Some(version) {
+            let path = &self.path;
+            if kind(path)? == Some(EntryKind::Directory) {
+                let local = zip_bundle::collect(path, &path.join(IGNORE_FILE))?;
+                if local.iter().map(|entry| &entry.path).ne(members.keys()) {
+                    return Err(Error::CheckoutConflict);
+                }
+            }
+            let incoming = &plan.members;
+            if incoming.len() != members.len() {
+                return Err(Error::CheckoutConflict);
+            }
+            for ((path, hash), (old_path, old)) in incoming.iter().zip(members) {
+                if path != old_path || hash.as_ref() != old.as_ref().map(|file| &file.blake3) {
+                    return Err(Error::CheckoutConflict);
+                }
+            }
+        }
+        for (path, hash) in &plan.old_files {
+            let old = members.get(path).and_then(Option::as_ref);
+            if old.is_none_or(|file| file.blake3 != *hash) {
+                return Err(Error::CheckoutConflict);
+            }
+        }
+        Ok(())
     }
 }

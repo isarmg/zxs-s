@@ -5,9 +5,9 @@ mod bundle;
 mod disk;
 #[cfg(feature = "full")]
 mod disk_marker;
+mod inventory;
 #[cfg(all(feature = "full", target_os = "linux"))]
 mod library;
-#[cfg(feature = "full")]
 mod metadata;
 mod paths;
 #[cfg(feature = "full")]

@@ -22,14 +22,68 @@ export function renderView(viewName) {
   renderColumns(viewName);
 }
 
+export function renderPath({ state, select }) {
+  const bar = $("crumbs");
+  bar.replaceChildren();
+  const { view, folder: current } = state;
+  if (view !== "workspace" && view !== "files") return;
+  const local = view === "workspace";
+  const add = (text, path, title = text) => {
+    const node = action(text, () => select(view, path), { variant: "ghost crumb" });
+    node.replaceChildren(create("span", text, "ellipsis"));
+    node.title = title;
+    if (path === current) node.setAttribute("aria-current", "location");
+    bar.append(node);
+  };
+  if (local) add(state.workspaceName || "根目录", ".", state.workspace || "根目录");
+  else add("根目录", "/");
+  let path = "";
+  for (const part of current.split("/").filter(part => part && part !== ".")) {
+    path += "/" + part;
+    bar.append(icon("chevron"));
+    add(part, local ? path.slice(1) : path);
+  }
+}
+
+export function renderFileActions(state) {
+  const files = state.view === "files";
+  const filtering = state.search || $("search").value || (files && $("filters").elements.tag.value);
+  const inDisk = files && state.folder !== "/" && !filtering;
+  const workspace = state.view === "workspace";
+  const sync = $("sync");
+  sync.hidden = !state.server || !(workspace || inDisk);
+  sync.querySelector("span").textContent = workspace ? "同步已追踪" : "同步此目录";
+  $("workspace-tools").hidden = !workspace;
+  const folderReady = state.server && state.workspaceBundle !== undefined && !filtering;
+  const submit = $("submit-local");
+  submit.hidden = !folderReady || state.folder === ".";
+  submit.querySelector("span").textContent = state.workspaceBundle ? "提交目录包" : "提交当前目录";
+  $("init-bundle").hidden = !folderReady || !state.folder.includes("/") || Boolean(state.workspaceBundle);
+  const tags = $("edit-tags");
+  tags.hidden = !state.server || !files;
+  tags.disabled = !state.selectedFile;
+  tags.title = state.selectedFile ? "添加标签" : "选择文件后添加标签";
+}
+
+export function moveFocus(event) {
+  const buttons = Array.from($("rows").querySelectorAll(".file-link"));
+  if (!buttons.length) return;
+  event.preventDefault();
+  const focused = buttons.indexOf(document.activeElement);
+  const current = focused >= 0 ? focused : buttons.findIndex(node => node.getAttribute("aria-current") === "true");
+  const step = event.key === "ArrowDown" ? 1 : -1;
+  const index = current < 0 ? (step > 0 ? 0 : buttons.length - 1)
+    : Math.max(0, Math.min(buttons.length - 1, current + step));
+  buttons[index].focus();
+  buttons[index].scrollIntoView({ block: "nearest" });
+}
+
 function renderColumns(viewName) {
   $("table").dataset.view = viewName;
   const heading = create("tr");
   const widths = [];
   for (const [label, key] of views[viewName].columns) {
-    const th = create("th", label, columnClass(key));
-    th.scope = "col";
-    heading.append(th);
+    heading.append(Object.assign(create("th", label, columnClass(key)), { scope: "col" }));
     widths.push(create("col", null, "col-" + key));
   }
   $("columns").replaceChildren(heading);
@@ -41,7 +95,7 @@ const columnClass = key => `${key}-column meta numeric`;
 export const rowLink = key => key && $("rows").querySelector(`tr[data-row-key="${CSS.escape(key)}"] .file-link`);
 
 export function empty(text, glyph) {
-  $("empty").replaceChildren(icon(glyph, true), create("p", text));
+  $("empty").replaceChildren(icon(glyph), create("p", text));
   $("empty").hidden = false;
 }
 

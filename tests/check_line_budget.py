@@ -5,8 +5,9 @@ import os
 
 
 ROOT = Path(__file__).resolve().parent.parent
+FILE_LIMIT = 350
 LIMITS = {
-    "zxs-server": (4_900, ("src",)),
+    "zxs-server": (4_300, ("src",)),
     "zxs-client": (10_550, ("apps", "crates")),
 }
 # One patched tiny_http line and eight lines in the client's vendor refresh rule.
@@ -57,8 +58,13 @@ def check():
     failed = False
     for project, (limit, directories) in LIMITS.items():
         paths = source_files(ROOT / project / directory for directory in directories)
-        count = sum(sum(1 for _ in production_lines(path)) for path in paths)
-        count += LOCAL_VENDOR_FIX_LINES.get(project, 0)
+        count = LOCAL_VENDOR_FIX_LINES.get(project, 0)
+        for path in sorted(paths):
+            lines = sum(1 for _ in production_lines(path))
+            count += lines
+            if lines > FILE_LIMIT:
+                print(f"{path.relative_to(ROOT).as_posix()}: {lines:,} / {FILE_LIMIT:,} production lines", flush=True)
+                failed = True
         print(f"{project}: {count:,} / {limit:,} production lines", flush=True)
         failed |= count > limit
     return not failed
