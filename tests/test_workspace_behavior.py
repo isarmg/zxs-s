@@ -1258,6 +1258,64 @@ class WorkspaceBehavior(ServerCase):
             track, = (row for row in t.cli(t.b, "status")["entries"] if row.get("container_id") == cid)
             self.assertEqual((track["path"], track["version"], track["state"]), ("disk1/project.zip", 1, "clean"))
 
+    def test_first_bundle_registration_failure_recovers_only_the_original_verified_tree(self):
+        t = self.zxs
+        t.cli(t.b, "login", t.endpoint)
+        t.cli(t.b, "status")
+        source = bundle_bytes("*.local\n", {"inner/item.txt": "kept", "empty/": ""})
+        cid = self.create("/disk1", "project.zip", source)["container"]["container_id"]
+        database = t.b / ".zxs/workspace.sqlite"
+        local = "disk1/project.zip"
+        path = t.b / local
+        with open_database(database) as db:
+            db.execute("CREATE TRIGGER fail_track BEFORE INSERT ON tracks BEGIN SELECT RAISE(ABORT, 'full'); END")
+        t.cli(t.b, "checkout", cid, expected=1)
+        with open_database(database) as db:
+            db.execute("DROP TRIGGER fail_track")
+            self.assertEqual(db.execute("SELECT count(*) FROM tracks").fetchone(), (0,))
+            pending, = db.execute("SELECT data FROM interrupted_checkout WHERE id=?", (cid,)).fetchone()
+        marker = path / ".zxs" / json.loads(pending)["placement"]
+        self.assertTrue(marker.is_dir())
+        self.assertTrue((path / "empty").is_dir())
+        item = path / "inner/item.txt"
+        self.assertEqual(item.read_text(), "kept")
+        entry, = t.cli(t.b, "status")["entries"]
+        self.assertEqual((entry["state"], entry["path"]), ("interrupted", local))
+
+        # An occupant with the same paths and bytes is not the published directory.
+        saved = path.rename(t.root / "original")
+        (path / "inner").mkdir(parents=True)
+        (path / "empty").mkdir()
+        (path / ".zxsignore").write_bytes(b"*.local\n")
+        item.write_bytes(b"kept")
+        for flags in ((), ("--backup",)):
+            self.assertIn("已被占用", self.failure(t.b, "checkout", cid, *flags))
+            self.assertEqual(item.read_bytes(), b"kept")
+        path.rename(t.root / "occupant")
+        saved.rename(path)
+
+        before = item.stat()
+        item.write_bytes(b"edit")
+        os.utime(item, ns=(before.st_atime_ns, before.st_mtime_ns))
+        for flags in ((), ("--backup",)):
+            self.failure(t.b, "checkout", cid, *flags)
+            self.assertEqual(item.read_bytes(), b"edit")
+            self.assertTrue(marker.is_dir())
+        item.write_bytes(b"kept")
+        other = marker.parent / "unrelated"
+        other.write_bytes(b"do not remove")
+        self.append(cid, 1, bundle_bytes("", {"other.txt": "next version"}))
+        result = self.checkout(cid)
+        self.assertEqual((result["local"], result["version"], result["backup"]), (local, 1, None))
+        self.assertEqual(other.read_bytes(), b"do not remove")
+        self.assertFalse(marker.exists())
+        self.assertEqual(item.read_bytes(), b"kept")
+        self.assertFalse((path / "other.txt").exists())
+        with open_database(database) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM interrupted_checkout").fetchone(), (0,))
+        row, = t.cli(t.b, "status")["entries"]
+        self.assertEqual((row["container_id"], row["version"], row["state"]), (cid, 1, "clean"))
+
     def test_interrupted_checkout_keeps_its_kind_after_a_remote_rename(self):
         t = self.zxs
         t.cli(t.b, "login", t.endpoint)

@@ -1,6 +1,5 @@
 use std::{
     fs,
-    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -10,7 +9,7 @@ use crate::{
     store::{
         digest,
         layout::{
-            TempDir, kind, mount_boundary, move_checked_file, move_new, parent,
+            TempDir, WORKSPACE_DIR, kind, mount_boundary, move_checked_file, move_new, parent,
             publish_staged_file, stamp,
         },
     },
@@ -19,8 +18,8 @@ use crate::{
 };
 
 use super::{
-    CheckoutResult, ContainerId, EntryKind, Error, Install, InterruptedCheckout, Remote, Result,
-    Revision, Track, Workspace, occupied_path,
+    CheckoutResult, ContainerId, EntryKind, Error, Install, Remote, Result, Revision, Track,
+    Workspace, occupied_path, preflight::placement_marker,
 };
 
 pub(super) struct Publication<'a> {
@@ -81,13 +80,11 @@ impl Workspace {
             job.install.previous_backup(self)
         } else {
             let retirement = self.prepare_retirement(&job.install)?;
-            let backup = self.record_pending_checkout(
-                &job,
-                retirement.as_ref().map(|entry| entry.backup.as_path()),
-            )?;
+            let slot = retirement.as_ref().map(|entry| entry.backup.as_path());
+            let backup = self.record_pending_checkout(&job, slot, None)?;
             self.retire_for_install(&job, retirement, backup.as_deref())?;
             fs::create_dir_all(parent(path)?)?;
-            let result = publish_staged_file(&stage.child("payload"), path, &stage.id()?, hash);
+            let result = publish_staged_file(&stage.child("payload"), path, stage.id(), hash);
             with_backup_context(result, backup.as_deref())?;
             backup
         };
@@ -107,24 +104,29 @@ impl Workspace {
         let prior = install.prior_here();
         let backup_directory = self.bundle_backup_directory(install)?;
         let saved_backup = self.saved_bundle_backup(install, backup_directory)?;
+        let placement = install.placement();
         let plan = zip_bundle::plan_bundle(
             path,
             &expanded,
             &mut archive,
             prior.map(|track| &track.snapshot),
-            install.choice == Checkout::Backup && install.owns_target(),
+            placement.is_some() || install.choice == Checkout::Backup && install.owns_target(),
             saved_backup.as_deref(),
         )?;
-        if install.previous.is_none() && !install.owns_target() {
-            let contents = zip_bundle::finish_bundle(&expanded, &plan, None)?;
-            self.checkout_path(&install.local)?;
-            match move_new(&expanded, path) {
-                Ok(()) => return self.finish_checkout(job, contents, None),
-                Err(Error::Io(error)) if error.kind() == ErrorKind::CrossesDevices => {}
-                Err(Error::Io(error)) if error.kind() == ErrorKind::AlreadyExists => {
-                    return Err(occupied_path(path));
+        let first = install.previous.is_none() && !install.owns_target();
+        if first || placement.is_some() {
+            let root = if first { &expanded } else { path };
+            let contents = zip_bundle::finish_bundle(root, &plan, None)?;
+            if !first || self.place_bundle(&job, stage)? {
+                let id = placement.unwrap_or(stage.id()).clone();
+                placement_marker(path, &id)?;
+                let result = self.finish_checkout(job, contents, None)?;
+                if let Ok(marker) = placement_marker(&result.path, &id)
+                    && fs::remove_dir(marker).is_ok()
+                {
+                    let _ = fs::remove_dir(result.path.join(WORKSPACE_DIR));
                 }
-                Err(error) => return Err(error),
+                return Ok(result);
             }
         }
         install.verify_target_bundle(&plan, job.version.number)?;
@@ -139,12 +141,10 @@ impl Workspace {
         } else {
             None
         };
-        let backup = self.record_pending_checkout(
-            &job,
-            bundle_backup
-                .as_deref()
-                .or(retirement.as_ref().map(|entry| entry.backup.as_path())),
-        )?;
+        let slot = bundle_backup
+            .as_deref()
+            .or_else(|| retirement.as_ref().map(|entry| entry.backup.as_path()));
+        let backup = self.record_pending_checkout(&job, slot, None)?;
         self.retire_for_install(&job, retirement, backup.as_deref())?;
         let result =
             zip_bundle::finish_bundle(path, &plan, Some((stage, bundle_backup.as_deref())));
@@ -244,46 +244,6 @@ impl Workspace {
         Ok(())
     }
 
-    fn record_pending_checkout(
-        &self,
-        job: &Publication<'_>,
-        retaining: Option<&Path>,
-    ) -> Result<Option<PathBuf>> {
-        let backup = retaining
-            .map(Path::to_path_buf)
-            .or_else(|| job.install.previous_backup(self));
-        let relative = backup
-            .as_ref()
-            .and_then(|path| path.strip_prefix(&self.layout.root).ok())
-            .map(Path::to_path_buf);
-        let reserved = job.install.reserves_target();
-        let path = &self.checkout_path(&job.install.local)?;
-        if reserved {
-            fs::create_dir_all(parent(path)?)?;
-            fs::create_dir(path).map_err(|error| match error.kind() {
-                ErrorKind::AlreadyExists => occupied_path(path),
-                _ => error.into(),
-            })?;
-        }
-        let saved = self.db.start_checkout(&InterruptedCheckout {
-            path: job.install.local.clone(),
-            container_id: job.id.clone(),
-            version: job.version.number,
-            endpoint: job.remote.endpoint().into(),
-            kind: job.install.kind,
-            remote_missing: false,
-            mirrored: Some(job.install.mirrored),
-            payload_hash: Some(job.version.blake3.clone()),
-            restored_against: job.restored_against.clone(),
-            backup: relative,
-        });
-        if reserved && saved.is_err() {
-            let _ = fs::remove_dir(path);
-        }
-        saved?;
-        Ok(backup)
-    }
-
     fn finish_checkout(
         &self,
         job: Publication<'_>,
@@ -297,18 +257,27 @@ impl Workspace {
             Some(base) => (base.version, base.blake3),
             None => (version, bundle.then(|| job.version.blake3.clone())),
         };
+        let mut track = Track {
+            path: job.install.local.clone(),
+            endpoint: job.remote.endpoint().into(),
+            container_id: job.id,
+            version: baseline,
+            remote_blake3,
+            restored_from: None,
+            snapshot,
+            remote_missing: false,
+            mirrored: job.install.mirrored,
+        };
+        if let Some(id) = job.install.placement() {
+            let state = inspect::local_state(&self.layout, &track, true)?;
+            if !matches!(state, FileState::Clean) {
+                return Err(Error::LocalConflict("检出目录已有改动，请先核对".into()));
+            }
+            placement_marker(&job.install.path, id)?;
+        }
+        track.restored_from = restored_from;
         self.db.save_track(
-            &Track {
-                path: job.install.local.clone(),
-                endpoint: job.remote.endpoint().into(),
-                container_id: job.id,
-                version: baseline,
-                remote_blake3,
-                restored_from,
-                snapshot,
-                remote_missing: false,
-                mirrored: job.install.mirrored,
-            },
+            &track,
             job.install.previous.as_ref().map(|entry| &entry.path),
         )?;
         Ok(CheckoutResult {

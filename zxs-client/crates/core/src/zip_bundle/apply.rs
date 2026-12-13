@@ -38,7 +38,7 @@ pub fn plan_retirement(
     saved_backup: Option<&Path>,
 ) -> Result<BundlePlan> {
     let rules = Rules::from_file(local_rules_root(root, saved_backup)?)?;
-    let members = super::rules::inventory(root, &rules)?;
+    let members = super::rules::inventory(root, &rules, None)?;
     let expected = members.len();
     let mut old_files = BTreeMap::new();
     let mut directories = Vec::new();
@@ -101,7 +101,7 @@ pub fn plan_bundle(
     let backup_directories = retry && (local_bundle || tracked.is_some());
     let mut removal = if kind(path)? == Some(EntryKind::Directory) {
         let observed = if local_bundle {
-            super::rules::inventory(path, &rules)?
+            super::rules::inventory(path, &rules, None)?
         } else {
             Vec::new()
         };
@@ -214,7 +214,7 @@ fn add_local_backups(
     next: &BundleSnapshot<Blake3Hash>,
     (local, incoming): (&Rules, &Rules),
 ) -> Result<()> {
-    for member in super::rules::inventory(path, local)? {
+    for member in super::rules::inventory(path, local, None)? {
         let kind = EntryKind::from_is_file(member.stamp.is_some());
         let name = member.path;
         if prior.contains(&name)

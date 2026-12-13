@@ -55,7 +55,7 @@ export async function syncDelete(app, entry, latest) {
     if (!selected) return untrack(app, entry, "远端文件当前不可用，未执行回收。请核对服务器后再决定是否解除本地追踪。");
   }
   const expected_path = selected ? remotePath(selected) : "/" + path;
-  const expected_version = latest?.latest_version ?? entry.version;
+  const expected_version = selected?.latest_version ?? entry.version;
   const message = expected_version !== entry.version ? "服务器上已有更新的 v" + expected_version + "。"
     : latest ? "远端路径已改变，当前版本为 v" + expected_version + "。"
     : "本地文件已删除或移走。确认回收服务器上的 v" + expected_version + " 所属文件？";

@@ -59,11 +59,7 @@ pub fn pack(
     for member in members {
         let source = &member.source;
         for ancestor in source.ancestors().take(member.path.depth()) {
-            let expected = if ancestor == source {
-                EntryKind::from_is_file(member.stamp.is_some())
-            } else {
-                EntryKind::Directory
-            };
+            let expected = EntryKind::from_is_file(ancestor == source && member.stamp.is_some());
             if kind(ancestor)? != Some(expected) || !source_paths.contains(ancestor)? {
                 return Err(changed(ancestor));
             }

@@ -214,26 +214,22 @@ pub(crate) fn warn_cleanup_failure(path: &Path, result: io::Result<()>) {
 
 pub struct TempDir {
     path: PathBuf,
+    id: TxId,
 }
 
 impl TempDir {
     pub fn create(parent: &Path) -> Result<Self> {
-        let path = parent.join(format!(".zxs-stage-{}", random_hex::<16>()?));
+        let id = TxId::parse(random_hex::<16>()?)?;
+        let path = parent.join(format!(".zxs-stage-{id}"));
         create_private(&path)?;
-        Ok(Self { path })
+        Ok(Self { path, id })
     }
 
     pub fn child(&self, name: &str) -> PathBuf {
         self.path.join(name)
     }
-    pub fn id(&self) -> Result<TxId> {
-        let name = self
-            .path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_prefix(".zxs-stage-"))
-            .ok_or_else(|| invalid("invalid staging directory"))?;
-        TxId::parse(name)
+    pub fn id(&self) -> &TxId {
+        &self.id
     }
 }
 

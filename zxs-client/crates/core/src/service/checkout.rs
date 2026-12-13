@@ -111,9 +111,9 @@ impl Workspace {
         };
         if interrupted.is_none()
             && request.choice != Checkout::Backup
-            && let Some(track) = &prior
+            && let Some(track) = &mut prior
         {
-            let state = local_state(&self.layout, track, false)?;
+            let state = self.replacement_state(track)?;
             let repeat = track.restored_from == Some(version.number)
                 && track
                     .snapshot
@@ -138,6 +138,17 @@ impl Workspace {
                 interrupted,
             },
         )
+    }
+
+    // Matched stamps are still checked at publication. A late deletion is not a restore request.
+    pub(super) fn replacement_state(&self, track: &mut Track) -> Result<FileState> {
+        let state = local_state(&self.layout, track, false)?;
+        if matches!(state, FileState::Modified)
+            && matches!(self.sync_state(track, true)?, FileState::Clean)
+        {
+            return Ok(FileState::Clean);
+        }
+        Ok(state)
     }
 
     pub(super) fn checkout_selected(

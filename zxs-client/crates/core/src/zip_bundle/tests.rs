@@ -70,9 +70,14 @@ fn bundle_skips_and_reports_unrepresentable_symlink_names() -> Result<()> {
     let warning = root.join(OsStr::from_bytes(b"note\xff"));
     symlink("missing", &warning)?;
     symlink("missing", root.join(OsStr::from_bytes(b"note\xff.tmp")))?;
-    let scanned = super::collect_for_commit(&root, &manifest)?;
-    assert_eq!(scanned.members.len(), 1);
-    assert_eq!(scanned.links, [warning]);
+    let mut links = Vec::new();
+    let (members, hash) = collect(&root, &manifest, Some(&mut links))?;
+    assert_eq!(members.len(), 1);
+    assert_eq!(links, [warning]);
+    let (quiet, quiet_hash) = collect(&root, &manifest, None)?;
+    assert_eq!(quiet.len(), members.len());
+    assert_eq!(quiet[0].path, members[0].path);
+    assert_eq!(quiet_hash, hash);
     Ok(())
 }
 
@@ -218,16 +223,12 @@ fn pack_checks_that_the_manifest_matches_the_scan() -> Result<()> {
     fs::create_dir(&root)?;
     let manifest = root.join(".zxsignore");
     fs::write(&manifest, b"# selected rules\n")?;
-    let scanned = super::collect_for_commit(&root, &manifest)?;
+    let (members, hash) = collect(&root, &manifest, None)?;
     assert!(matches!(
-        pack(&scanned.members, &stage.child("mismatch.zip"), blake3::hash(b"# other rules\n")),
+        pack(&members, &stage.child("mismatch.zip"), blake3::hash(b"# other rules\n")),
         Err(Error::LocalConflict(message)) if message.contains(".zxsignore")
     ));
-    pack(
-        &scanned.members,
-        &stage.child("matched.zip"),
-        scanned.manifest_hash,
-    )?;
+    pack(&members, &stage.child("matched.zip"), hash)?;
     Ok(())
 }
 
@@ -292,7 +293,7 @@ fn backup_without_manifest_skips_workspace_metadata() -> Result<()> {
     fs::write(root.join(".zxs/internal"), "metadata")?;
     fs::write(root.join("new.txt"), "edit to preserve")?;
     assert!(manifest_path(&root)?.is_none());
-    let members = inventory(&root, &Rules::from_file(&root)?)?;
+    let members = inventory(&root, &Rules::from_file(&root)?, None)?;
     assert_eq!(members.len(), 1);
     assert_eq!(members[0].path.as_str(), "new.txt");
     Ok(())
@@ -349,17 +350,17 @@ fn file_publication_preserves_occupied_target_and_cleans_failed_staging() -> Res
     let payload = stage.child("incoming.txt");
     fs::write(&payload, b"incoming content")?;
     let hash = digest::file(&payload)?;
-    let id = stage.id()?;
+    let id = stage.id();
     let occupied = stage.child("directory");
     fs::create_dir(&occupied)?;
-    assert!(publish_staged_file(&payload, &occupied, &id, &hash).is_err());
-    assert!(!Layout::checkout_scratch(&occupied, &id).exists());
+    assert!(publish_staged_file(&payload, &occupied, id, &hash).is_err());
+    assert!(!Layout::checkout_scratch(&occupied, id).exists());
     fs::write(&payload, b"incoming content")?;
-    assert!(publish_staged_file(&payload, &target, &id, &hash).is_err());
+    assert!(publish_staged_file(&payload, &target, id, &hash).is_err());
     assert_eq!(fs::read(&target)?, b"previous content");
     fs::remove_file(&target)?;
     fs::write(&payload, b"incoming content")?;
-    publish_staged_file(&payload, &target, &id, &hash)?;
+    publish_staged_file(&payload, &target, id, &hash)?;
     assert_eq!(fs::read(&target)?, b"incoming content");
     Ok(())
 }
@@ -416,8 +417,8 @@ fn incremental_checkout_keeps_locally_ignored_files() -> Result<()> {
     fs::write(remote.join("new.local"), b"newly included member")?;
     fs::write(remote.join("keep.txt"), b"new version")?;
     let archive = stage.child("incoming.zip");
-    let scanned = super::collect_for_commit(&remote, &remote.join(".zxsignore"))?;
-    pack(&scanned.members, &archive, scanned.manifest_hash)?;
+    let (members, hash) = collect(&remote, &remote.join(".zxsignore"), None)?;
+    pack(&members, &archive, hash)?;
     let mut bundle = Bundle::open(&archive)?.ok_or_else(|| invalid("expected a test bundle"))?;
 
     let expanded = stage.child("expanded");
@@ -728,7 +729,7 @@ fn bundle_rejects_members_outside_the_name_whitelist() -> Result<()> {
 
 fn required_members(root: &Path) -> Result<Vec<ScannedMember>> {
     let manifest = manifest_path(root)?.ok_or_else(|| invalid("test bundle missing manifest"))?;
-    collect(root, &manifest)
+    collect(root, &manifest, None).map(|(members, _)| members)
 }
 
 pub(crate) fn required_snapshot(root: &Path) -> Result<Snapshot> {

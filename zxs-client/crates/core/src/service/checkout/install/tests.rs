@@ -46,20 +46,20 @@ fn an_unowned_bundle_destination_is_reserved_before_recording_checkout() -> Resu
     let unrelated = path.join("unrelated.txt");
     fs::write(&unrelated, b"local contents")?;
     assert!(matches!(
-        workspace.record_pending_checkout(&job, None),
+        workspace.record_pending_checkout(&job, None, None),
         Err(Error::LocalConflict(_))
     ));
     assert!(workspace.db.interrupted_checkout(&job.id)?.is_none());
     assert_eq!(fs::read(unrelated)?, b"local contents");
 
     fs::remove_dir_all(&path)?;
-    workspace.record_pending_checkout(&job, None)?;
+    workspace.record_pending_checkout(&job, None, None)?;
     assert!(path.is_dir());
     assert!(workspace.db.interrupted_checkout(&job.id)?.is_some());
 
     fs::remove_dir(&path)?;
     job.id = ContainerId::parse("b".repeat(32))?;
-    assert!(workspace.record_pending_checkout(&job, None).is_err());
+    assert!(workspace.record_pending_checkout(&job, None, None).is_err());
     assert!(!path.exists());
     assert!(workspace.db.interrupted_checkout(&job.id)?.is_none());
     Ok(())
@@ -184,8 +184,11 @@ fn check_retirement_rollback(name: &str, occupied: bool) -> Result<()> {
     };
     let retirement = workspace.prepare_retirement(&job.install)?;
     assert!(retirement.is_some());
-    let backup =
-        workspace.record_pending_checkout(&job, retirement.as_ref().map(|r| r.backup.as_path()))?;
+    let backup = workspace.record_pending_checkout(
+        &job,
+        retirement.as_ref().map(|r| r.backup.as_path()),
+        None,
+    )?;
     if moving {
         assert!(destination.is_dir());
         if occupied {
@@ -266,7 +269,8 @@ fn a_bundle_on_another_mount_keeps_update_and_retry_backups_beside_it() -> Resul
                 restored_from: None,
             };
             workspace.db.save_track(&prior, None)?;
-            let pending = super::InterruptedCheckout {
+            let pending = crate::domain::InterruptedCheckout {
+                placement: None,
                 path: local.clone(),
                 container_id: id.clone(),
                 version: version.number,
@@ -357,7 +361,8 @@ fn interrupted_bundle_reuses_a_previously_embedded_backup_slot() -> Result<()> {
         size: None,
     };
     let id = ContainerId::parse("a".repeat(32))?;
-    let pending = super::InterruptedCheckout {
+    let pending = crate::domain::InterruptedCheckout {
+        placement: None,
         path: local.clone(),
         container_id: id.clone(),
         version: version.number,

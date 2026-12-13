@@ -85,8 +85,7 @@ impl Workspace {
         let mut pending = BTreeMap::new();
         let update = |container: &Container, track: Track, report: &mut SyncReport| {
             let path = track.path.as_str().into();
-            let result =
-                self.sync_container(remote, container, Some(track), report.current_verified);
+            let result = self.sync_container(remote, container, Some(track), current_verified);
             report.record_sync(&container.container_id, path, result);
         };
         for track in tracks {
@@ -195,7 +194,10 @@ impl Workspace {
                 self.relocate(track, target)?;
                 return Ok(SyncResult::Updated);
             }
-            let state = self.sync_state(track, verify)?;
+            let state = match (current, verify) {
+                (false, false) => self.replacement_state(track)?,
+                _ => self.sync_state(track, verify)?,
+            };
             if moved.is_some() {
                 require_move_clean(&state)?;
             } else if !matches!(state, FileState::Clean) {

@@ -23,7 +23,7 @@ pub fn finish_bundle(
         retain_members(root, plan, backup)?;
         fs::create_dir_all(root)?;
         sync_parent(root)?;
-        Some((stage.child("expanded"), stage.id()?))
+        Some((stage.child("expanded"), stage.id()))
     } else {
         // The fresh checkout is still in its private expansion directory.
         sync_directory(root)?;

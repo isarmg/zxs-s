@@ -299,6 +299,48 @@ for (const custom of [false, true]) test(`sync-delete reconfirms the exact serve
   assert.ok(!fixture.cli(mirror, "status").entries.some(row => row.path === local || row.container_id === file.container_id));
 });
 
+test("custom sync-delete confirms the observed version and asks again if it changes", { timeout: 30_000 }, async t => {
+  const fixture = await startFixture(t);
+  const { browser, entrance, folder, mirror } = fixture;
+  const [file] = fixture.list("/" + folder);
+  const { local } = fixture.cli(mirror, "checkout", file.container_id, "--to", folder + "/副本.txt");
+  await rm(join(mirror, local));
+  await fixture.updateOriginal("second version before opening the dialog");
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8_000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const confirm = dialog.getByRole("button", { name: "移入回收站", exact: true });
+  const attempts = [];
+  page.on("request", request => {
+    if (!request.url().endsWith("/api")) return;
+    const body = request.postDataJSON();
+    if (body.action === "sync_delete") attempts.push(body);
+  });
+  await page.goto(entrance.href, { waitUntil: "domcontentloaded" });
+  await button("工作区").click();
+  await button("disk0").click();
+  await button("资料").click();
+  await button("同步删除").click();
+  const expected = { action: "sync_delete", path: local, expected_container: file.container_id,
+    expected_path: file.folder + "/" + file.name };
+  await dialog.getByText(expected.expected_path, { exact: true }).waitFor();
+  assert.match(await dialog.innerText(), /服务器上已有更新的 v2.*整个容器及全部版本/);
+  assert.deepEqual(attempts, []);
+
+  await fixture.updateOriginal("third version during confirmation");
+  await confirm.click();
+  await dialog.getByText(/服务器上已有更新的 v3/).waitFor();
+  assert.deepEqual(attempts, [{ ...expected, expected_version: 2 }]);
+  assert.deepEqual(fixture.cli(mirror, "recycle").entries, []);
+  await confirm.click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(attempts, [2, 3].map(expected_version => ({ ...expected, expected_version })));
+  const [{ container }] = fixture.cli(mirror, "recycle").entries;
+  assert.deepEqual([container.container_id, container.latest_version], [file.container_id, 3]);
+});
+
 test("sync-delete offers explicit untracking when a custom checkout is already recycled", { timeout: 30_000 }, async t => {
   const fixture = await startFixture(t);
   const { browser, entrance, folder, mirror, source } = fixture;

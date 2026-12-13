@@ -342,6 +342,7 @@ fn interrupted_bundle_checkout_can_list_partial_local_contents() -> Result<()> {
     let workspace = Workspace::open(&root)?;
     let path = LocalPath::parse("disk0/recover")?;
     workspace.db.start_checkout(&InterruptedCheckout {
+        placement: None,
         path: path.clone(),
         kind: EntryKind::Directory,
         remote_missing: false,
@@ -415,6 +416,7 @@ fn untracking_either_path_of_an_interrupted_move_releases_both_records() -> Resu
     for selected in [new, old] {
         workspace.db.save_track(&track, None)?;
         workspace.db.start_checkout(&InterruptedCheckout {
+            placement: None,
             path: LocalPath::parse(new)?,
             container_id: track.container_id.clone(),
             version: track.version,

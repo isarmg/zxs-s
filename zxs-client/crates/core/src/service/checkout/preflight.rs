@@ -1,13 +1,29 @@
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use super::{
     Checkout, CheckoutRequest, EntryKind, Error, Install, LocalPath, Result, Revision, Selection,
-    Track, VersionNum, Workspace, kind, mount_boundary, occupied_path, parent, zip_bundle,
+    Track, VersionNum, Workspace, install::Publication, kind, mount_boundary, occupied_path,
+    parent, zip_bundle,
 };
 use crate::{
-    domain::{Blake3Hash, BundlePlan, Snapshot},
-    store::layout::{IGNORE_FILE, WORKSPACE_DIR, exact_entry},
+    domain::{Blake3Hash, BundlePlan, InterruptedCheckout, Snapshot, TxId},
+    store::layout::{IGNORE_FILE, TempDir, WORKSPACE_DIR, exact_entry, move_new, sync_directory},
 };
+
+pub(super) fn placement_marker(root: &Path, id: &TxId) -> Result<PathBuf> {
+    let storage = root.join(WORKSPACE_DIR);
+    let marker = storage.join(id.as_str());
+    for path in [root, &storage, &marker] {
+        if kind(path)? != Some(EntryKind::Directory) || !exact_entry(path)? {
+            return Err(occupied_path(root));
+        }
+    }
+    Ok(marker)
+}
 
 pub(super) fn restoration_baseline(
     request: &CheckoutRequest,
@@ -20,7 +36,7 @@ pub(super) fn restoration_baseline(
                 entry.version
             )));
         }
-        if !matches!(request.choice, Checkout::Backup) {
+        if entry.placement.is_none() && request.choice != Checkout::Backup {
             return Err(Error::CheckoutInterrupted);
         }
         let hash = entry.payload_hash.as_ref().ok_or_else(|| {
@@ -81,24 +97,104 @@ impl Workspace {
             zip_bundle::require_bundle_suffix(target.container.name.as_str())?;
         }
         let path = self.layout.path(&local)?;
-        let (source, permit_untracked) =
+        let (source, accept_untracked) =
             self.check_destination_occupancy(request, &target, &path)?;
         let saved_mirror = target.interrupted.as_ref().and_then(|entry| entry.mirrored);
         let mirrored = match saved_mirror.or(prior.map(|track| track.mirrored)) {
             Some(mirrored) => mirrored,
             None => local == self.destination(target.container)?,
         };
-        Ok(Install {
+        let mut install = Install {
             path,
             local,
             source,
             mirrored,
             choice: request.choice,
-            accept_untracked: permit_untracked,
+            accept_untracked,
             previous: target.prior,
             kind: EntryKind::from_is_file(!bundle),
             interrupted: target.interrupted,
-        })
+        };
+        if let Some(id) = install.placement() {
+            if !bundle || install.previous.is_some() {
+                return Err(Error::CheckoutInterrupted);
+            }
+            if kind(&install.path)?.is_some() {
+                placement_marker(&install.path, id)?;
+            } else {
+                // Stopped before publication. A late arrival must still block installation.
+                install.interrupted = None;
+                install.accept_untracked = false;
+            }
+        }
+        Ok(install)
+    }
+
+    // A durable intent alone is not ownership. The nonce moves with the complete tree.
+    pub(super) fn place_bundle(&self, job: &Publication<'_>, stage: &TempDir) -> Result<bool> {
+        let path = &job.install.path;
+        let expanded = stage.child("expanded");
+        let storage = expanded.join(WORKSPACE_DIR);
+        fs::create_dir(&storage)?;
+        fs::create_dir(storage.join(stage.id().as_str()))?;
+        sync_directory(&storage)?;
+        sync_directory(&expanded)?;
+        self.record_pending_checkout(job, None, Some(stage.id().clone()))?;
+        let Err(error) = move_new(&expanded, path) else {
+            return Ok(true);
+        };
+        // A failed parent sync after rename must leave the operation recoverable.
+        if kind(&expanded)?.is_none() {
+            return Err(error);
+        }
+        self.db.forget(&job.install.local, Some(&job.id))?;
+        match error {
+            Error::Io(e) if e.kind() == ErrorKind::CrossesDevices => Ok(false),
+            Error::Io(e) if e.kind() == ErrorKind::AlreadyExists => Err(occupied_path(path)),
+            error => Err(error),
+        }
+    }
+
+    pub(super) fn record_pending_checkout(
+        &self,
+        job: &Publication<'_>,
+        retaining: Option<&Path>,
+        placement: Option<TxId>,
+    ) -> Result<Option<PathBuf>> {
+        let backup = retaining
+            .map(Path::to_path_buf)
+            .or_else(|| job.install.previous_backup(self));
+        let relative = backup
+            .as_ref()
+            .and_then(|path| path.strip_prefix(&self.layout.root).ok())
+            .map(Path::to_path_buf);
+        let reserved = placement.is_none() && job.install.reserves_target();
+        let path = &self.checkout_path(&job.install.local)?;
+        if reserved {
+            fs::create_dir_all(parent(path)?)?;
+            fs::create_dir(path).map_err(|error| match error.kind() {
+                ErrorKind::AlreadyExists => occupied_path(path),
+                _ => error.into(),
+            })?;
+        }
+        let saved = self.db.start_checkout(&InterruptedCheckout {
+            path: job.install.local.clone(),
+            container_id: job.id.clone(),
+            version: job.version.number,
+            endpoint: job.remote.endpoint().into(),
+            kind: job.install.kind,
+            remote_missing: false,
+            mirrored: Some(job.install.mirrored),
+            payload_hash: Some(job.version.blake3.clone()),
+            restored_against: job.restored_against.clone(),
+            backup: relative,
+            placement,
+        });
+        if reserved && saved.is_err() {
+            let _ = fs::remove_dir(path);
+        }
+        saved?;
+        Ok(backup)
     }
 
     pub(super) fn bundle_backup_directory<'a>(&self, install: &'a Install) -> Result<&'a Path> {
@@ -168,6 +264,10 @@ impl Workspace {
 }
 
 impl Install {
+    pub(super) fn placement(&self) -> Option<&TxId> {
+        self.interrupted.as_ref()?.placement.as_ref()
+    }
+
     pub(super) fn prior_here(&self) -> Option<&Track> {
         self.previous
             .as_ref()
@@ -225,7 +325,8 @@ impl Install {
         if track.restored_from == Some(version) {
             let path = &self.path;
             if kind(path)? == Some(EntryKind::Directory) {
-                let local = zip_bundle::collect(path, &path.join(IGNORE_FILE))?;
+                let manifest = path.join(IGNORE_FILE);
+                let (local, _) = zip_bundle::collect(path, &manifest, None)?;
                 if local.iter().map(|entry| &entry.path).ne(members.keys()) {
                     return Err(Error::CheckoutConflict);
                 }

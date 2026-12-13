@@ -257,14 +257,15 @@ impl Workspace {
                 self.check_bundle_directory(local, track)?;
                 let manifest = zip_bundle::manifest_path(path)?
                     .ok_or_else(|| invalid("a bundle requires a root .zxsignore file"))?;
-                let scanned = zip_bundle::collect_for_commit(path, &manifest)?;
+                let mut links = Vec::new();
+                let (scanned, hash) = zip_bundle::collect(path, &manifest, Some(&mut links))?;
                 let stage = self.layout.staged()?;
                 let archive = stage.child("bundle.zip");
-                let members = zip_bundle::pack(&scanned.members, &archive, scanned.manifest_hash)?;
+                let members = zip_bundle::pack(&scanned, &archive, hash)?;
                 Ok(Contents {
                     file: UploadFile::open(&archive)?,
                     snapshot: Snapshot::Bundle(members),
-                    symlink_warnings: self.display_paths(&scanned.links),
+                    symlink_warnings: self.display_paths(&links),
                     _stage: Some(stage),
                 })
             }

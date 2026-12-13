@@ -184,6 +184,8 @@ pub struct InterruptedCheckout {
     pub restored_against: Option<Revision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<super::TxId>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

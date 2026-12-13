@@ -44,7 +44,7 @@ impl Rules {
     pub(super) fn check_replacement(&self, root: &Path, next: &Self) -> Result<()> {
         if self.0.num_ignores() != 0
             && self.1 != next.1
-            && let Some(member) = inventory(root, next)?
+            && let Some(member) = inventory(root, next, None)?
                 .into_iter()
                 .find(|member| self.ignores(&member.path, member.stamp.is_none()))
         {
@@ -111,44 +111,24 @@ pub(crate) fn check_source(source: &Path, depth: usize) -> Result<()> {
     Ok(())
 }
 
-pub fn collect(root: &Path, manifest: &Path) -> Result<Vec<ScannedMember>> {
-    inventory(root, &Rules::from_bytes(&read_small(manifest)?)?)
-}
-
-pub(crate) struct ScannedBundle {
-    pub members: Vec<ScannedMember>,
-    pub links: Vec<PathBuf>,
-    pub manifest_hash: blake3::Hash,
-}
-
-pub(crate) fn collect_for_commit(root: &Path, manifest: &Path) -> Result<ScannedBundle> {
-    let mut links = Vec::new();
+// Commit checks the hash of the exact rules used for this scan and reports skipped links.
+pub(crate) fn collect(
+    root: &Path,
+    manifest: &Path,
+    links: Option<&mut Vec<PathBuf>>,
+) -> Result<(Vec<ScannedMember>, blake3::Hash)> {
     let rules = Rules::from_bytes(&read_small(manifest)?)?;
-    let members = inventory_with_links(root, &rules, Some(&mut links))?;
-    Ok(ScannedBundle {
-        members,
-        links,
-        manifest_hash: rules.1,
-    })
+    Ok((inventory(root, &rules, links)?, rules.1))
 }
 
-pub(super) fn inventory(root: &Path, rules: &Rules) -> Result<Vec<ScannedMember>> {
-    inventory_with_links(root, rules, None)
-}
-
-fn inventory_with_links(
+pub(super) fn inventory(
     root: &Path,
     rules: &Rules,
     mut skipped_links: Option<&mut Vec<PathBuf>>,
 ) -> Result<Vec<ScannedMember>> {
     let mut members = Vec::new();
-    scan(
-        root,
-        &LocalPath::parse(".")?,
-        rules,
-        &mut members,
-        &mut skipped_links,
-    )?;
+    let initial = LocalPath::parse(".")?;
+    scan(root, &initial, rules, &mut members, &mut skipped_links)?;
     members.sort_unstable_by(|left, right| left.path.cmp(&right.path));
     Ok(members)
 }

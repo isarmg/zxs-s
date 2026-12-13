@@ -92,12 +92,8 @@ fn tracked_status(
     Ok((status, checked.refreshed))
 }
 
-pub(super) fn local_state(
-    layout: &Layout,
-    track: &Track,
-    verify_contents: bool,
-) -> Result<FileState> {
-    inspect_track(layout, track, false, verify_contents).map(|(state, _)| state)
+pub(super) fn local_state(layout: &Layout, track: &Track, verify: bool) -> Result<FileState> {
+    inspect_track(layout, track, false, verify).map(|(state, _)| state)
 }
 
 #[derive(Default)]
@@ -163,7 +159,7 @@ fn inspect_track(
         (Snapshot::Bundle(previous), Some((EntryKind::Directory, _)))
             if let Some(manifest) = zip_bundle::manifest_path(&target)? =>
         {
-            let members = zip_bundle::collect(&target, &manifest)?;
+            let (members, _) = zip_bundle::collect(&target, &manifest, None)?;
             return inspect_bundle(track, previous, &members, verify);
         }
         _ => return dirty,
